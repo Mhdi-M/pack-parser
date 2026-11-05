@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from .. import export as exporter
 from ..pack import Pack
-from . import theme
 
 
 class ExportWorker(QThread):
