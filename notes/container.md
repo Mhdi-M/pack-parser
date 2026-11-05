@@ -41,6 +41,11 @@ Per frame the pattern is consistent:
 Totals: 320 protobuf records (12.8 MB), 314 JPEGs (6.9 MB), 320 opaque blocks
 (11.9 MB); 314 frames.
 
+All camera JPEGs are **464×234** (previews, not full resolution). The pack
+contains no larger image payload: scanning the whole file for `FF D8 FF` yields
+315 hits — the 314 record payloads and one false positive in the metadata that
+has no SOF segment.
+
 ## Recording header strings
 
 `camera_runtime`, `camera_default`, `vehicle_result`, `ped_result`,

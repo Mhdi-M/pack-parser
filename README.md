@@ -12,7 +12,7 @@ v0.1 reads the container and everything that is currently understood:
 
 | data | status |
 | --- | --- |
-| camera images (JPEG) | **decoded** — exact bytes, every frame |
+| camera images (JPEG) | **decoded** — exact bytes, every frame (464×234 in the reference pack) |
 | recording header (channels) | **decoded** — 78 channel names in the reference pack |
 | frame protobuf messages | **decoded generically** — field numbers, wire types, values, strings |
 | per-frame opaque block (~37 KB) | **not decoded** — detected, exportable as `.bin` |
@@ -109,6 +109,10 @@ record := [u32 tag][u32 length][payload]
 
 * Every image payload starts with `FF D8 FF` and ends with `FF D9`, and the
   length field matches the JPEG exactly for all 314 images.
+* All 314 images are **464×234** — the pack stores camera previews, not
+  full-resolution stills. There is no full-resolution JPEG anywhere in the file
+  (315 `FF D8 FF` markers: 314 record payloads plus one 1-byte-fragment false
+  positive in the metadata).
 * Messages are plain protobuf wire format — the pack is **not encrypted**.
 * The recording header contains the channel names: `camera_runtime`,
   `vehicle_result`, `ped_result`, `boxes_3d_raw`, `cam_freespace`, `ar0220`, …
