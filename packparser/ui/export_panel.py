@@ -1,0 +1,275 @@
+"""Bottom dock: two-step export (choose data, choose frames, save)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import export as exporter
+from ..pack import Pack
+from . import theme
+
+
+class ExportWorker(QThread):
+    progress = Signal(int, int)   # done, total
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, pack: Pack, out_dir: str, channels: list[str], frames: list[int], parent=None):
+        super().__init__(parent)
+        self.pack = pack
+        self.out_dir = out_dir
+        self.channels = channels
+        self.frames = frames
+
+    def run(self) -> None:
+        try:
+            out = Path(self.out_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            total = len(self.frames)
+            # Reuse the library export one frame at a time so the UI can show
+            # progress; the manifest is written by the library afterwards.
+            for i, idx in enumerate(self.frames):
+                frame = self.pack.frame(idx)
+                if "camera" in self.channels and frame.image is not None:
+                    d = out / "camera"
+                    d.mkdir(exist_ok=True)
+                    (d / f"frame_{idx:05d}.jpg").write_bytes(frame.image.payload)
+                if "messages" in self.channels and frame.message is not None:
+                    d = out / "messages"
+                    d.mkdir(exist_ok=True)
+                    (d / f"frame_{idx:05d}.json").write_text(
+                        self.pack.message_json(idx), encoding="utf-8"
+                    )
+                if "raw" in self.channels:
+                    blob = self.pack.opaque_bytes(idx)
+                    if blob:
+                        d = out / "raw"
+                        d.mkdir(exist_ok=True)
+                        (d / f"frame_{idx:05d}.bin").write_bytes(blob)
+                self.progress.emit(i + 1, total)
+            manifest = exporter.export(self.pack, out, self.channels, self.frames)
+            self.done.emit(manifest)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
+class ExportPanel(QFrame):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("panel")
+        self.pack: Pack | None = None
+        self.current_frame = 0
+        self.worker: ExportWorker | None = None
+
+        title = QLabel("Save data")
+        title.setObjectName("sectionTitle")
+        self.hint = QLabel("select data, then frames, then save")
+        self.hint.setObjectName("muted")
+
+        # step 1 - data
+        self.chk_camera = QCheckBox("Camera images (JPEG)")
+        self.chk_camera.setChecked(True)
+        self.chk_messages = QCheckBox("Protobuf messages (JSON)")
+        self.chk_messages.setChecked(True)
+        self.chk_raw = QCheckBox("Opaque blocks (.bin)")
+        step1 = QVBoxLayout()
+        step1.setSpacing(2)
+        step1.addWidget(QLabel("1. data"))
+        step1.addWidget(self.chk_camera)
+        step1.addWidget(self.chk_messages)
+        step1.addWidget(self.chk_raw)
+
+        # step 2 - frames
+        self.rb_all = QRadioButton("All frames")
+        self.rb_all.setChecked(True)
+        self.rb_current = QRadioButton("Current frame")
+        self.rb_range = QRadioButton("Range")
+        self.spin_from = QSpinBox()
+        self.spin_to = QSpinBox()
+        for s in (self.spin_from, self.spin_to):
+            s.setRange(0, 0)
+            s.setFixedWidth(80)
+        range_row = QHBoxLayout()
+        range_row.setSpacing(4)
+        range_row.addWidget(self.spin_from)
+        range_row.addWidget(QLabel("to"))
+        range_row.addWidget(self.spin_to)
+        range_row.addStretch(1)
+        step2 = QVBoxLayout()
+        step2.setSpacing(2)
+        step2.addWidget(QLabel("2. frames"))
+        step2.addWidget(self.rb_all)
+        step2.addWidget(self.rb_current)
+        step2.addWidget(self.rb_range)
+        step2.addLayout(range_row)
+
+        for w in (self.chk_camera, self.chk_messages, self.chk_raw,
+                  self.rb_all, self.rb_current, self.rb_range):
+            w.toggled.connect(self._update_hint)
+        self.spin_from.valueChanged.connect(self._update_hint)
+        self.spin_to.valueChanged.connect(self._update_hint)
+
+        # step 3 - save
+        self.btn_export = QPushButton("Save...")
+        self.btn_export.setObjectName("primary")
+        self.btn_export.clicked.connect(self.choose_and_export)
+        self.btn_open = QPushButton("Open folder")
+        self.btn_open.setEnabled(False)
+        self.btn_open.clicked.connect(self._open_folder)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._cancel)
+
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+
+        step3 = QVBoxLayout()
+        step3.setSpacing(4)
+        step3.addWidget(QLabel("3. save"))
+        row = QHBoxLayout()
+        row.addWidget(self.btn_export)
+        row.addWidget(self.btn_open)
+        row.addWidget(self.btn_cancel)
+        step3.addLayout(row)
+        step3.addWidget(self.progress)
+        step3.addWidget(self.status)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(10, 8, 10, 8)
+        grid.setHorizontalSpacing(24)
+        grid.addWidget(title, 0, 0)
+        grid.addWidget(self.hint, 0, 1, 1, 2, Qt.AlignmentFlag.AlignRight)
+        grid.addLayout(step1, 1, 0)
+        grid.addLayout(step2, 1, 1)
+        grid.addLayout(step3, 1, 2)
+        grid.setColumnStretch(2, 1)
+        self.setLayout(grid)
+        self._last_dir: str | None = None
+
+    # -- api ---------------------------------------------------------------
+
+    def set_pack(self, pack: Pack) -> None:
+        self.pack = pack
+        last = max(0, len(pack.frames) - 1)
+        self.spin_from.setRange(0, last)
+        self.spin_to.setRange(0, last)
+        self.spin_to.setValue(last)
+        self.spin_from.setValue(0)
+        self.btn_export.setEnabled(True)
+        self.status.setText("")
+        self._update_hint()
+
+    def set_current_frame(self, index: int) -> None:
+        self.current_frame = index
+
+    # -- selection ---------------------------------------------------------
+
+    def selected_channels(self) -> list[str]:
+        out = []
+        if self.chk_camera.isChecked():
+            out.append("camera")
+        if self.chk_messages.isChecked():
+            out.append("messages")
+        if self.chk_raw.isChecked():
+            out.append("raw")
+        return out
+
+    def selected_frames(self) -> list[int]:
+        if self.pack is None:
+            return []
+        n = len(self.pack.frames)
+        if self.rb_all.isChecked():
+            return list(range(n))
+        if self.rb_current.isChecked():
+            return [self.current_frame]
+        a, b = sorted((self.spin_from.value(), self.spin_to.value()))
+        return list(range(a, min(b, n - 1) + 1))
+
+    def _update_hint(self) -> None:
+        if self.pack is None:
+            return
+        channels = self.selected_channels()
+        frames = self.selected_frames()
+        self.hint.setText(
+            f"{len(frames)} frames x {len(channels)} data type(s)"
+            if channels else "select at least one data type"
+        )
+
+    # -- export ------------------------------------------------------------
+
+    def choose_and_export(self) -> None:
+        if self.pack is None or self.worker is not None:
+            return
+        if not self.selected_channels():
+            self.status.setText("select at least one data type")
+            return
+        start = str(Path(self._last_dir) if self._last_dir else Path(self.pack.path).parent)
+        folder = QFileDialog.getExistingDirectory(self, "Export to folder", start)
+        if not folder:
+            return
+        self._last_dir = folder
+        self._start(folder)
+
+    def _start(self, folder: str) -> None:
+        frames = self.selected_frames()
+        self.progress.setVisible(True)
+        self.progress.setRange(0, max(1, len(frames)))
+        self.progress.setValue(0)
+        self.btn_export.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+        self.status.setText("exporting...")
+        self.worker = ExportWorker(self.pack, folder, self.selected_channels(), frames, self)
+        self.worker.progress.connect(lambda d, t: self.progress.setValue(d))
+        self.worker.done.connect(lambda m: self._finish(m, folder))
+        self.worker.failed.connect(self._fail)
+        self.worker.start()
+
+    def _finish(self, manifest: dict, folder: str) -> None:
+        self.worker = None
+        self.progress.setVisible(False)
+        self.btn_export.setEnabled(True)
+        self.btn_cancel.setEnabled(False)
+        self.btn_open.setEnabled(True)
+        self._last_dir = folder
+        w = manifest.get("written", {})
+        self.status.setText(
+            f"saved {w.get('files', 0)} files, {w.get('bytes', 0) / 1048576:.1f} MB to {folder}"
+        )
+
+    def _fail(self, message: str) -> None:
+        self.worker = None
+        self.progress.setVisible(False)
+        self.btn_export.setEnabled(True)
+        self.btn_cancel.setEnabled(False)
+        self.status.setText("export failed: " + message)
+
+    def _cancel(self) -> None:
+        if self.worker is not None:
+            self.worker.requestInterruption()
+            self.status.setText("cancelling after current frame...")
+
+    def _open_folder(self) -> None:
+        if not self._last_dir:
+            return
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_dir))

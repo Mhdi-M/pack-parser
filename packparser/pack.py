@@ -1,0 +1,265 @@
+"""Read Matrix `.pack` recordings.
+
+Public surface:
+
+    from packparser import open_pack
+    pack = open_pack(r"D:\\ADAS_20260908-084810_942_0.pack")
+    pack.summary()          # counts, sizes, what is opaque
+    pack.frames             # paired camera image + protobuf message per frame
+    pack.channels()         # channel / message-type names found in the metadata
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import container, proto
+from .container import KIND_GAP, KIND_JPEG, KIND_PROTO, PackData, Record
+
+__version__ = "0.1.0"
+
+MMAP_THRESHOLD = 512 * 1024 * 1024
+
+
+@dataclass
+class Frame:
+    index: int
+    image: Record | None = None
+    message: Record | None = None
+    opaque: Record | None = None
+
+    @property
+    def offset(self) -> int:
+        for r in (self.message, self.image, self.opaque):
+            if r is not None:
+                return r.offset
+        return 0
+
+    @property
+    def tag(self) -> int:
+        return self.image.tag if self.image is not None else 0
+
+    def to_dict(self) -> dict:
+        return {
+            "index": self.index,
+            "offset": self.offset,
+            "tag": self.tag,
+            "image_bytes": self.image.length if self.image else 0,
+            "message_bytes": self.message.length if self.message else 0,
+            "opaque_bytes": self.opaque.length if self.opaque else 0,
+        }
+
+
+@dataclass
+class Channel:
+    name: str
+    count: int = 0
+    first_frame: int | None = None
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "count": self.count, "first_frame": self.first_frame}
+
+
+@dataclass
+class Pack:
+    path: Path
+    data: PackData
+    frames: list[Frame] = field(default_factory=list)
+    _channels: list[Channel] | None = None
+    _meta_fields: list | None = None
+
+    # -- construction -------------------------------------------------------
+
+    @classmethod
+    def open(cls, path: str | os.PathLike, progress=None, cancelled=None) -> "Pack":
+        path = Path(path)
+        data = container.read_pack(path, progress=progress, cancelled=cancelled)
+        pack = cls(path=path, data=data)
+        pack._build_frames()
+        return pack
+
+    def _build_frames(self) -> None:
+        """Pair records by position: each camera image belongs to the protobuf
+        message written just before it, and the opaque block that follows it."""
+        records = self.data.records
+        messages = self.data.messages
+        meta = messages[0] if messages else None
+        current_message: Record | None = None
+        for i, r in enumerate(records):
+            if r.kind == KIND_PROTO:
+                if r is not meta:
+                    current_message = r
+            elif r.kind == KIND_JPEG:
+                opaque = None
+                for nxt in records[i + 1:]:
+                    if nxt.kind == KIND_GAP:
+                        opaque = nxt
+                        break
+                    if nxt.kind in (KIND_PROTO, KIND_JPEG):
+                        break
+                self.frames.append(
+                    Frame(
+                        index=len(self.frames),
+                        image=r,
+                        message=current_message,
+                        opaque=opaque,
+                    )
+                )
+                current_message = None
+
+    # -- metadata -----------------------------------------------------------
+
+    @property
+    def meta(self) -> Record | None:
+        msgs = self.data.messages
+        return msgs[0] if msgs else None
+
+    @property
+    def meta_fields(self) -> list:
+        if self._meta_fields is None:
+            self._meta_fields = list(self.meta.fields) if self.meta else []
+        return self._meta_fields
+
+    def meta_strings(self) -> list[str]:
+        return proto.summarise(self.meta_fields).strings
+
+    def channels(self) -> list[Channel]:
+        """Names advertised by the recording header plus per-message strings."""
+        if self._channels is not None:
+            return self._channels
+        names: dict[str, Channel] = {}
+        for i, s in enumerate(proto.identifiers(self.meta_strings())):
+            names.setdefault(s, Channel(s))
+        # Count how many frame messages mention each name.
+        for frame in self.frames:
+            if frame.message is None:
+                continue
+            seen = set(proto.identifiers(proto.summarise(frame.message.fields).strings))
+            for name in seen:
+                ch = names.get(name)
+                if ch is None:
+                    ch = names[name] = Channel(name)
+                ch.count += 1
+                if ch.first_frame is None:
+                    ch.first_frame = frame.index
+        self._channels = sorted(names.values(), key=lambda c: (-c.count, c.name))
+        return self._channels
+
+    def summary(self) -> dict:
+        st = self.data.stats()
+        channels = self.channels()
+        return {
+            "path": str(self.path),
+            "size": st["size"],
+            "magic": st["magic"],
+            "frames": len(self.frames),
+            "images": len(self.data.images),
+            "messages": len(self.data.messages),
+            "opaque_blocks": len(self.data.gaps),
+            "opaque_bytes": st["gap_bytes"],
+            "image_bytes": st["jpeg_bytes"],
+            "channels": len(channels),
+            "top_channels": [c.to_dict() for c in channels[:12]],
+        }
+
+    # -- frame access -------------------------------------------------------
+
+    def frame(self, index: int) -> Frame:
+        if not 0 <= index < len(self.frames):
+            raise IndexError(f"frame {index} out of range (0..{len(self.frames) - 1})")
+        return self.frames[index]
+
+    def image_bytes(self, index: int) -> bytes:
+        frame = self.frame(index)
+        if frame.image is None:
+            raise ValueError(f"frame {index} has no camera image")
+        return frame.image.payload
+
+    def message_fields(self, index: int) -> list:
+        frame = self.frame(index)
+        if frame.message is None:
+            raise ValueError(f"frame {index} has no protobuf message")
+        return frame.message.fields or []
+
+    def message_dict(self, index: int) -> dict:
+        return {
+            "frame": index,
+            "offset": self.frame(index).message.offset if self.frame(index).message else None,
+            "fields": [f.to_dict() for f in self.message_fields(index)],
+        }
+
+    def message_json(self, index: int) -> str:
+        return json.dumps(self.message_dict(index), indent=2)
+
+    def message_summary(self, index: int) -> dict:
+        fields = self.message_fields(index)
+        s = proto.summarise(fields)
+        return {
+            "frame": index,
+            "fields": s.fields,
+            "max_depth": s.max_depth,
+            "strings": s.strings[:40],
+        }
+
+    def opaque_bytes(self, index: int) -> bytes | None:
+        g = self.frame(index).opaque
+        if g is None:
+            return None
+        start = g.offset
+        return self.raw(start, g.length)
+
+    def raw(self, offset: int, length: int) -> bytes:
+        """Read raw bytes straight from the pack file."""
+        with open(self.path, "rb") as fh:
+            fh.seek(offset)
+            return fh.read(length)
+
+    # -- search -------------------------------------------------------------
+
+    def search(self, query: str, limit: int = 50) -> list[dict]:
+        """Find frames whose decoded message contains `query` (case-insensitive)."""
+        q = query.lower()
+        hits: list[dict] = []
+        for frame in self.frames:
+            if frame.message is None:
+                continue
+            texts = proto.summarise(frame.message.fields).strings
+            matched = [t for t in texts if q in t.lower()]
+            if matched:
+                hits.append({"frame": frame.index, "matches": matched[:5]})
+                if len(hits) >= limit:
+                    break
+        return hits
+
+    # -- image geometry -----------------------------------------------------
+
+    def image_size(self, index: int) -> tuple[int, int] | None:
+        """Parse the JPEG SOF header to get (width, height)."""
+        return jpeg_size(self.image_bytes(index))
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    i = 2
+    n = len(data)
+    while i + 9 < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h, w = struct.unpack_from(">HH", data, i + 5)
+            return w, h
+        if marker in (0xD8, 0xD9):
+            i += 2
+            continue
+        seg = struct.unpack_from(">H", data, i + 2)[0]
+        i += 2 + seg
+    return None
+
+
+def open_pack(path: str | os.PathLike, progress=None, cancelled=None) -> Pack:
+    return Pack.open(path, progress=progress, cancelled=cancelled)

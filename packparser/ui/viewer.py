@@ -1,0 +1,344 @@
+"""Center viewer: camera image, decoded message tree, pack overview."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import proto
+from ..pack import Pack, jpeg_size
+from . import theme
+
+WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
+
+
+def _preview(f: proto.Field) -> str:
+    if isinstance(f.value, list):
+        return f"{len(f.value)} fields"
+    if isinstance(f.value, bytes):
+        txt = f.as_text()
+        if txt is not None:
+            return f'"{txt}"'
+        return f"<{len(f.value)} bytes>"
+    if f.wire == proto.WIRE_FIXED32:
+        return f"{f.value:.6g}"
+    return str(f.value)
+
+
+class FieldItem(QTreeWidgetItem):
+    """One decoded protobuf field. Children are materialised on expansion."""
+
+    def __init__(self, f: proto.Field, parent=None):
+        super().__init__(parent)
+        self.field = f
+        self.loaded = False
+        self.setText(0, f"#{f.number}")
+        self.setText(1, WIRE_NAMES.get(f.wire, str(f.wire)))
+        self.setText(2, _preview(f))
+        self.setToolTip(2, _preview(f))
+        if isinstance(f.value, list) and f.value:
+            QTreeWidgetItem(self)  # placeholder so the expand arrow shows
+
+    def populate(self) -> None:
+        if self.loaded or not isinstance(self.field.value, list):
+            return
+        self.loaded = True
+        self.takeChildren()
+        for child in self.field.value:
+            FieldItem(child, self)
+
+
+class MessageTree(QTreeWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setColumnCount(3)
+        self.setHeaderLabels(["field", "wire", "value"])
+        self.setAlternatingRowColors(True)
+        self.setUniformRowHeights(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.itemExpanded.connect(self._on_expanded)
+
+    def _on_expanded(self, item: QTreeWidgetItem) -> None:
+        if isinstance(item, FieldItem):
+            item.populate()
+
+    def set_fields(self, fields: list, title: str = "") -> None:
+        self.clear()
+        if title:
+            self.setHeaderLabels(["field", "wire", f"value - {title}"])
+        for f in fields:
+            FieldItem(f, self)
+
+
+class ImageCanvas(QWidget):
+    """Zoomable / pannable camera image."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(320, 240)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
+        self._pix: QPixmap | None = None
+        self._zoom = 1.0
+        self._offset = QPointF(0, 0)
+        self._fit = True
+        self._drag_from: QPointF | None = None
+
+    # -- api ---------------------------------------------------------------
+
+    def clear(self) -> None:
+        self._pix = None
+        self._fit = True
+        self._zoom = 1.0
+        self._offset = QPointF(0, 0)
+        self.update()
+
+    def set_jpeg(self, data: bytes) -> bool:
+        img = QImage.fromData(data, "JPG")
+        if img.isNull():
+            return False
+        self._pix = QPixmap.fromImage(img)
+        self.update()
+        return True
+
+    def fit(self) -> None:
+        self._fit = True
+        self._zoom = 1.0
+        self._offset = QPointF(0, 0)
+        self.update()
+
+    def zoom_by(self, factor: float) -> None:
+        self._fit = False
+        self._zoom = max(0.05, min(20.0, self._zoom * factor))
+        self.update()
+
+    def has_image(self) -> bool:
+        return self._pix is not None
+
+    # -- painting ----------------------------------------------------------
+
+    def _scale(self) -> float:
+        if self._pix is None:
+            return 1.0
+        if not self._fit:
+            return self._zoom
+        s = min(self.width() / self._pix.width(), self.height() / self._pix.height())
+        return max(0.01, s)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.BG))
+        if self._pix is None:
+            p.setPen(QColor(theme.MUTED))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "no image")
+            return
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        s = self._scale()
+        w = self._pix.width() * s
+        h = self._pix.height() * s
+        cx = self.width() / 2 + self._offset.x()
+        cy = self.height() / 2 + self._offset.y()
+        p.drawPixmap(int(cx - w / 2), int(cy - h / 2), int(w), int(h), self._pix)
+
+    # -- interaction -------------------------------------------------------
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if self._pix is None:
+            return
+        self._fit = False
+        self._zoom = max(0.05, min(20.0, self._zoom * (1.15 if event.angleDelta().y() > 0 else 1 / 1.15)))
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_from = event.position()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_from is not None:
+            delta = event.position() - self._drag_from
+            self._offset += delta
+            self._drag_from = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_from = None
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.fit()
+
+
+class Overview(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["property", "value"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.table)
+
+    def set_pack(self, pack: Pack) -> None:
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        s = pack.summary()
+        rows = [
+            ("file", pack.path.name),
+            ("size", f"{s['size']:,} bytes"),
+            ("frames", str(s["frames"])),
+            ("camera images", str(s["images"])),
+            ("protobuf messages", str(s["messages"])),
+            ("opaque blocks", f"{s['opaque_blocks']} ({s['opaque_bytes']:,} bytes)"),
+            ("channels", str(s["channels"])),
+            ("image bytes", f"{s['image_bytes']:,}"),
+        ]
+        rows += [(f"channel: {c.name}", f"{c.count} frames") for c in pack.channels()[:40]]
+        self.table.setRowCount(len(rows))
+        for r, (k, v) in enumerate(rows):
+            self.table.setItem(r, 0, QTableWidgetItem(k))
+            self.table.setItem(r, 1, QTableWidgetItem(v))
+
+
+class Viewer(QWidget):
+    frameChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pack: Pack | None = None
+        self.frame_index = 0
+
+        self.canvas = ImageCanvas()
+        self.tree = MessageTree()
+        self.overview = Overview()
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.canvas, "Camera")
+        self.tabs.addTab(self.tree, "Message")
+        self.tabs.addTab(self.overview, "Pack")
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+        self.btn_fit = QPushButton("Fit")
+        self.btn_fit.clicked.connect(self.canvas.fit)
+        self.btn_zoom_out = QPushButton("-")
+        self.btn_zoom_in = QPushButton("+")
+        self.btn_zoom_out.setFixedWidth(32)
+        self.btn_zoom_in.setFixedWidth(32)
+        self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
+        self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
+        self.btn_prev = QPushButton("<")
+        self.btn_next = QPushButton(">")
+        self.btn_prev.setFixedWidth(32)
+        self.btn_next.setFixedWidth(32)
+        self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_next.clicked.connect(lambda: self.step(1))
+        self.lbl_frame = QLabel("no pack")
+        self.lbl_frame.setObjectName("muted")
+        self.lbl_image_info = QLabel("")
+        self.lbl_image_info.setObjectName("muted")
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(QLabel("Camera"))
+        bar.addWidget(self.btn_prev)
+        bar.addWidget(self.btn_next)
+        bar.addSpacing(12)
+        bar.addWidget(self.btn_zoom_out)
+        bar.addWidget(self.btn_zoom_in)
+        bar.addWidget(self.btn_fit)
+        bar.addStretch(1)
+        bar.addWidget(self.lbl_image_info)
+        bar.addSpacing(12)
+        bar.addWidget(self.lbl_frame)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 0)
+        self.slider.valueChanged.connect(self._slider_moved)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(bar)
+        lay.addWidget(self.tabs, 1)
+        lay.addWidget(self.slider)
+
+    # -- api ---------------------------------------------------------------
+
+    def set_pack(self, pack: Pack) -> None:
+        self.pack = pack
+        self.overview.set_pack(pack)
+        self.slider.blockSignals(True)
+        self.slider.setRange(0, max(0, len(pack.frames) - 1))
+        self.slider.setValue(0)
+        self.slider.blockSignals(False)
+        self.tabs.setCurrentIndex(0)
+        self.set_frame(0)
+
+    def step(self, delta: int) -> None:
+        if self.pack is None:
+            return
+        target = max(0, min(len(self.pack.frames) - 1, self.frame_index + delta))
+        if target != self.frame_index:
+            self.set_frame(target)
+
+    def set_frame(self, index: int) -> None:
+        if self.pack is None:
+            return
+        self.frame_index = index
+        frame = self.pack.frame(index)
+        if frame.image is not None:
+            ok = self.canvas.set_jpeg(frame.image.payload)
+            w, h = jpeg_size(frame.image.payload) or (0, 0)
+            self.lbl_image_info.setText(
+                f"{w}x{h}  {frame.image.length / 1024:.1f} KB" if ok else "undecodable JPEG"
+            )
+        else:
+            self.canvas.clear()
+            self.lbl_image_info.setText("no image on this frame")
+
+        self.lbl_frame.setText(f"frame {index} / {len(self.pack.frames) - 1}")
+        self.slider.blockSignals(True)
+        self.slider.setValue(index)
+        self.slider.blockSignals(False)
+        self._load_message(index)
+        self.frameChanged.emit(index)
+
+    def _load_message(self, index: int) -> None:
+        if self.pack is None:
+            return
+        frame = self.pack.frame(index)
+        if frame.message is None:
+            self.tree.clear()
+            self.tree.setHeaderLabels(["field", "wire", "value - no message"])
+            return
+        self.tree.set_fields(frame.message.fields or [], f"frame {index}")
+        if self.tabs.currentIndex() == 1:
+            self.tree.expandToDepth(0)
+
+    def _tab_changed(self, index: int) -> None:
+        if index == 1:
+            self.tree.expandToDepth(0)
+
+    def _slider_moved(self, value: int) -> None:
+        if self.pack is not None and value != self.frame_index:
+            self.set_frame(value)

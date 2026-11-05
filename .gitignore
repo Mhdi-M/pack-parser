@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# recordings and exports are data, not source
+*.pack
+exports/
+out/
+shots/
+*.jpg
+!docs/*.jpg
