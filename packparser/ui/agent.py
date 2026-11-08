@@ -765,6 +765,17 @@ class AgentPanel(QWidget):
     def _system_message(self) -> str:
         pack = self.pack
         text = SYSTEM_PROMPT
+        text += (
+            "\n\nRuntime — this is true and must never be denied:"
+            f"\n- You are the model `{self.model_box.currentText()}` served by the user's own "
+            f"OpenAI-compatible endpoint at {self.base_edit.text()}."
+            "\n- You run inside the Pack Parser desktop app. Your tools are local Python"
+            " functions over the files the user opened; they are not external network calls."
+            "\n- If the user asks whether you are connected to their API or which model you are,"
+            " answer with that endpoint and model. Do not claim to have no API access."
+            " Never print the API key."
+            "\n- General questions are allowed even when no pack or MF4 is open."
+        )
         if pack is not None:
             text += (
                 f"\n\nOpen pack: {pack.path.name}; {len(pack.frames)} frames, "
