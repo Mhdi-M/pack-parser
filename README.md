@@ -13,7 +13,7 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.6.0 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+v0.6.1 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
 MF4 as an optional extra. It adds a **CAN** tab with every decoded channel value
 per frame, selected-row CSV export, MF4-authoritative event windows, a corrected
 3D view, and an agent key that is not stored unless you tick **Remember on this

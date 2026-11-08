@@ -167,6 +167,7 @@ class StartPage(QWidget):
         )
         recent_title = QLabel("Recent")
         recent_title.setObjectName("sectionTitle")
+        recent_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._fill_recent()
 
         notes = QLabel(
@@ -484,7 +485,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.6.0\n\n"
+            "pack-parser 0.6.1\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "

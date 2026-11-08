@@ -1900,6 +1900,7 @@ class AgentPanel(QWidget):
 
         title = QLabel("Agent")
         title.setObjectName("sectionTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.model_box = QComboBox()
         self.model_box.setEditable(True)

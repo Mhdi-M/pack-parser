@@ -27,8 +27,8 @@ QFrame#panel {{
 }}
 QLabel#title {{ font-size: 26px; font-weight: 600; }}
 QLabel#subtitle, QLabel#muted {{ color: {MUTED}; }}
-QLabel#sectionTitle {{ font-size: 12px; font-weight: 600; color: {MUTED};
-    text-transform: uppercase; letter-spacing: 1px; }}
+QLabel#sectionTitle {{ font-size: 14px; font-weight: 700; color: {TEXT};
+    padding: 2px 0 4px 0; }}
 QPushButton {{
     background: {PANEL_ALT};
     border: 1px solid {BORDER};
