@@ -10,8 +10,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDoubleSpinBox,
-    QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -27,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..mf4 import Event, MdfRecording
 from ..pack import Pack
+from .widgets import CollapsibleBox
 
 
 class EventsPanel(QWidget):
@@ -210,8 +209,13 @@ class EventsPanel(QWidget):
         self.lbl_export.setWordWrap(True)
         self.lbl_export.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        opts = QVBoxLayout()
-        opts.setSpacing(3)
+        opts_box = CollapsibleBox(
+            "Export options",
+            "Window padding and which signals to save",
+            expanded=True,
+        )
+        opts_box.setMinimumWidth(280)
+        opts = opts_box.body_layout
         pre_row = QHBoxLayout()
         pre_row.setSpacing(4)
         pre_row.addStretch(1)
@@ -230,9 +234,6 @@ class EventsPanel(QWidget):
         opts.addLayout(signal_row)
         opts.addWidget(self.btn_export, 0, Qt.AlignmentFlag.AlignHCenter)
         opts.addWidget(self.progress)
-        opts_box = QGroupBox("Export options")
-        opts_box.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        opts_box.setLayout(opts)
 
         left = QVBoxLayout()
         left.setSpacing(4)

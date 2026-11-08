@@ -13,6 +13,14 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
+v0.8.1 separates the timeline from the frame controls. The camera toolbar now
+holds only camera tools, while **Timeline** and **Frame** have their own labelled
+boxes with independent **Speed ON/OFF** and **Events ON/OFF** switches, a frame
+number spin box with up/down arrows, and a dedicated scrubber. Section boxes in
+Save data, Events and Code open and close from their own **▲ Hide / ▼ Show**
+switch, so titles, buttons and drawings no longer overlap or trigger each other.
+The all-objects action is one **Boxes ON/OFF** switch.
+
 v0.8.0 adds a **Code** link and stop-distance analysis. Connect the ADAS source
 tree read-only, choose the working tree, a branch, a tag or a commit, and let
 Explain/agent compare code trigger and inhibit references with the MF4 decision
@@ -128,18 +136,21 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
 * **Center** — eleven tabs:
-  * **Camera** — zoom/pan, fit, frame stepping; the pack's boxes are drawn
-    over the preview with their pixel size (`74x63 px`) and 3D wireframes;
-    click a box to select it. A **timeline strip** above the frame slider shows
-    ego speed, AEB/FCW/LDW windows (white outline = reviewed), the playhead and
-    MF4 time; click or drag it to seek;
+  * **Camera** — zoom/pan and fit; the pack's boxes are drawn over the preview
+    with their pixel size (`74x63 px`) and 3D wireframes; click a box to select
+    it. The **Boxes ON/OFF** switch above the tabs shows or hides every box. Below
+    the tabs, **Timeline** shows the ego-speed curve, AEB/FCW/LDW lanes (white
+    outline = reviewed) and playhead; click or drag it to seek, or use its
+    independent **Speed ON/OFF** and **Events ON/OFF** switches. **Frame** is a
+    separate box with a frame number spin box (up/down arrows), previous/next,
+    play and the scrubber, so frame seeking never competes with the timeline;
   * **CAN** — every decoded pack channel for this frame (speed, yaw, yaw rate,
     odometry, objects, lanes, flags) as `channel / field / value`; filter, select
     rows and **Save CSV…** (with nothing selected, every shown row is written);
   * **Objects** — boxes decoded from the pack at the current frame (id, class,
     confidence, label, source channel, size in cm, pixel width×height, distance,
     heading, speed, **track age**). Click a row or a box to select it; untick
-    **show** to hide it; **Show/Hide all boxes** above;
+    **show** to hide it; the **Boxes ON/OFF** switch above shows or hides all;
   * **BEV** — top view: lane boundaries from `lane_result`, ego speed from
     `odometry`, boxes with sizes and distance, click-to-select, and short
     motion trails for tracked objects;
@@ -164,16 +175,17 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
   * **Plots** — tick up to six sources: pack speed, yaw, yaw rate, object count,
     or any MF4 channel from the loaded measurement. Each signal gets its own
     autoscaled stacked panel on a shared time axis; the playhead follows the
-    frame slider, **wheel** zooms around the cursor, **double-click** resets,
+    **Frame** scrubber, **wheel** zooms around the cursor, **double-click** resets,
     **click/drag** seeks, and **Save PNG…** exports the current view. Pack metrics
     work without an MF4; the MF4 list is filterable and loads channels lazily.
     The **Plot** button in the Signals tab sends its selected rows here.
 
-Above the tabs: **Play/Pause** (Space) for the video replay, and the
-**AEB / FCW / LDW** buttons. With an MF4 loaded they follow its safety-decision
-signals (`aeb_aeb_act`, `warning_decision`, `ldw_trigger_side`); without one they
-fall back to the pack's `aeb_flag` channel. Clicking one jumps to its
-first active frame. They are indicators only — the app cannot actuate a car.
+Above the tabs: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
+follow its safety-decision signals (`aeb_aeb_act`, `warning_decision`,
+`ldw_trigger_side`); without one they fall back to the pack's `aeb_flag` channel.
+Clicking one jumps to its first active frame. They are indicators only — the app
+cannot actuate a car. **Play/Pause** (Space) and frame stepping are in the
+separate **Frame** panel below the tabs.
 * **Right** — the agent panel. Enter **your own** OpenAI-compatible API address
   and key, add your **name**, and press **Connect**. No address or key is built
   into the app, so every person connects their own endpoint and nothing is shared
@@ -188,17 +200,19 @@ first active frame. They are indicators only — the app cannot actuate a car.
   calculate statistics; write reports, CSV, JPEG and event folders. A remembered
   key (only when **Remember key on this PC** is ticked) connects automatically at
   startup.
-* **Bottom** — four tabs, each with a centered section title:
-  * **Save data** — two centered steps (**1 · What to save**, **2 · Which frames**),
-    then **Save data…**, **Open folder** and **Cancel** in one centered row, with a
-    live summary of what will be written under the title;
+* **Bottom** — four tabs. Sections are open/close boxes with a clear
+  **▲ Hide / ▼ Show** switch, a title, and a separate subtitle:
+  * **Save data** — **1 · What to save** and **2 · Which frames** are two
+    independent open/close boxes, then **Save data…**, **Open folder** and
+    **Cancel** in one centered row, with a live summary under the title;
   * **Events** — the title carries the window count, **Load MF4...** shows the
     attached file on one line, **Show: AEB / FCW / LDW** with **Detect events**
     lists the windows (centered columns, double-click to jump, **◀ event / event ▶**
     step through them), a **Reviewed** tick and **Note** column, the **Sync:** row
-    holds the clock offset, **Auto-align**, **Center events** and align controls,
-    and the **Export options** box has before/after padding, signal choice and
-    progress. Reviews are stored in `<pack>.review.json` next to the recording;
+    holds the clock offset, **Auto-align**, **Center events** and align controls.
+    The **Export options** open/close box holds before/after padding, the signal
+    choice and progress. Reviews are stored in `<pack>.review.json` next to the
+    recording;
   * **Explain** — **Why flagged?**: choose a window to see the decision signal,
     active samples, ego speed, nearest object and lane margins in plain language,
     plus the stop distance when the pack reaches zero speed. With a code link it
@@ -210,7 +224,7 @@ first active frame. They are indicators only — the app cannot actuate a car.
     **Connect code** loads the chosen version without changing the checkout.
     Search the tree, or press **AEB / FCW / LDW** to inspect trigger/inhibit
     references and the MF4 signals they map to. The same evidence feeds Explain
-    and the agent.
+    and the agent;
 
 * **Panels** — the left column, the viewer and the agent are one draggable
   splitter; the bottom dock is a second one. Sizes are remembered between

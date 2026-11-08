@@ -175,6 +175,18 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
         assert viewer.objects.columnCount() == len(viewer.objects.COLUMNS) == 14
         viewer.set_frame(min(100, len(real.frames) - 1))
         assert viewer.timeline.times, "timeline has no frames"
+        assert viewer.timeline_box is not None and viewer.frame_box is not None
+        assert viewer.events_switch.text().endswith("ON")
+        viewer.events_switch.setChecked(False)
+        assert viewer.timeline.show_events is False
+        viewer.events_switch.setChecked(True)
+        target = min(10, len(real.frames) - 1)
+        viewer.frame_spin.setValue(target)
+        assert viewer.frame_index == target
+        viewer.set_boxes_visible(False)
+        assert viewer.box_switch.text().endswith("OFF")
+        viewer.set_boxes_visible(True)
+        assert viewer.box_switch.text().endswith("ON")
         _wait_plots(viewer.plots)
         print(
             f"ui: opened {real.path.name} "

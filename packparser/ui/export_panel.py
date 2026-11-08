@@ -16,12 +16,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSpinBox,
-    QVBoxLayout,
-    QWidget,
 )
 
 from .. import export as exporter
 from ..pack import Pack
+from .widgets import CollapsibleBox
 
 
 class ExportWorker(QThread):
@@ -85,12 +84,6 @@ class ExportPanel(QFrame):
         self.hint.setMinimumWidth(0)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        def step_title(text: str) -> QLabel:
-            label = QLabel(text)
-            label.setObjectName("stepTitle")
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            return label
-
         # step 1 - data
         self.chk_camera = QCheckBox("Camera images (JPEG)")
         self.chk_camera.setChecked(True)
@@ -100,9 +93,12 @@ class ExportPanel(QFrame):
         self.chk_messages.setToolTip("Write each frame's decoded message tree as JSON")
         self.chk_raw = QCheckBox("Raw blocks (BIN)")
         self.chk_raw.setToolTip("Write the raw protobuf bytes of every frame")
-        step1 = QVBoxLayout()
-        step1.setSpacing(3)
-        step1.addWidget(step_title("1 · What to save"))
+        step1_box = CollapsibleBox(
+            "1 · What to save",
+            "Tick the data types to include",
+            expanded=True,
+        )
+        step1 = step1_box.body_layout
         step1.addWidget(self.chk_camera)
         step1.addWidget(self.chk_messages)
         step1.addWidget(self.chk_raw)
@@ -128,9 +124,12 @@ class ExportPanel(QFrame):
         range_row.addWidget(QLabel("to"))
         range_row.addWidget(self.spin_to)
         range_row.addStretch(1)
-        step2 = QVBoxLayout()
-        step2.setSpacing(3)
-        step2.addWidget(step_title("2 · Which frames"))
+        step2_box = CollapsibleBox(
+            "2 · Which frames",
+            "All frames, the current frame, or a range",
+            expanded=True,
+        )
+        step2 = step2_box.body_layout
         step2.addWidget(self.rb_all)
         step2.addWidget(self.rb_current)
         step2.addWidget(self.rb_range)
@@ -178,22 +177,12 @@ class ExportPanel(QFrame):
         grid = QGridLayout()
         grid.setContentsMargins(14, 10, 14, 10)
         grid.setHorizontalSpacing(32)
-
-        def step_box(step: QVBoxLayout) -> QWidget:
-            holder = QWidget()
-            holder.setObjectName("stepHolder")
-            holder.setLayout(step)
-            return holder
+        grid.setVerticalSpacing(8)
 
         grid.addWidget(title, 0, 0, 1, 2)
         grid.addWidget(self.hint, 1, 0, 1, 2)
-        for column, step in enumerate((step1, step2)):
-            grid.addWidget(
-                step_box(step),
-                2,
-                column,
-                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
-            )
+        grid.addWidget(step1_box, 2, 0)
+        grid.addWidget(step2_box, 2, 1)
         grid.addLayout(actions, 3, 0, 1, 2)
         grid.addWidget(
             self.progress, 4, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter

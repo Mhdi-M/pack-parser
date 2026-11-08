@@ -51,9 +51,13 @@ Left side:
   - MF4: filter and tick measurement signals for export.
 
 Center tabs:
-  - Camera: zoom/pan, fit, frame stepping, pack boxes over the image, click to
-    select an object. The timeline above the slider shows speed, AEB/FCW/LDW
-    windows and the playhead; click or drag it to seek.
+  - Camera: zoom/pan and fit, pack boxes over the image, click to select an
+    object. The Boxes ON/OFF switch above the tabs shows or hides every box.
+    Timeline and Frame are separate boxes below the tabs. Timeline shows speed,
+    AEB/FCW/LDW lanes and the playhead; click or drag it to seek. Its Speed ON/OFF
+    and Events ON/OFF switches hide either layer without moving the playhead.
+    Frame has its own frame-number up/down control, previous/next, play and
+    scrubber, so it never competes with the timeline.
   - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
     objects, lanes, flags), with filtering.
   - Objects: object table, selection and hide/show.
@@ -68,12 +72,16 @@ Center tabs:
   - Plots: up to six pack metrics or MF4 signals on one time axis.
 
 Bottom dock:
+  - Sections are open/close boxes with a title, subtitle and ▲ Hide / ▼ Show
+    switch. Opening or closing one does not select, seek or change another.
   - Save data: objects, lanes, ego, channels, message tree or a frame image as
-    CSV/JSON/PNG.
-  - Events: MF4-detected AEB/FCW/LDW windows with jump-to-frame and review.
+    CSV/JSON/PNG. What to save and Which frames are separate boxes.
+  - Events: MF4-detected AEB/FCW/LDW windows with jump-to-frame and review. The
+    Export options box holds padding, signal choice and progress.
   - Explain: why an event was flagged, decision signal, ego motion, lead object,
     lane margins, stop distance, and (when connected) code evidence.
-  - Code: read-only project source link for trigger/inhibit analysis.
+  - Code: read-only project source link for trigger/inhibit analysis. Repository
+    and Inspect code are separate boxes.
 
 Right side:
   - Agent: your own OpenAI-compatible assistant with tools over the open pack,

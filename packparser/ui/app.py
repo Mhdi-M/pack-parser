@@ -381,8 +381,8 @@ class MainWindow(QMainWindow):
                                     "lead object, lane margins and the reviewer note")
         self.bottom.setTabToolTip(3, "Connect a project source tree, choose a branch/tag/commit "
                                     "and inspect AEB/FCW/LDW trigger and inhibit logic")
-        self.bottom.setMinimumHeight(150)
-        self.bottom.setMaximumHeight(420)
+        self.bottom.setMinimumHeight(300)
+        self.bottom.setMaximumHeight(500)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.left)
@@ -407,7 +407,7 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(0, 1)
         self.vsplit.setStretchFactor(1, 0)
         self._vsplit_sizes = self._saved_sizes(
-            self.settings.value("vsplit_sizes_v2"), [640, 260]
+            self.settings.value("vsplit_sizes_v2"), [600, 300]
         )
         self.vsplit.setSizes(self._vsplit_sizes)
         self._sizes_applied = False
@@ -565,7 +565,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.8.0\n\n"
+            "pack-parser 0.8.1\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -1327,10 +1327,10 @@ class MainWindow(QMainWindow):
             viewer._objects_hidden_changed(uid, action == "show_object")
             return f"{'hid' if action == 'hide_object' else 'showed'} uid {uid}"
         if action == "show_all_boxes":
-            viewer.objects.show_all()
+            viewer.set_boxes_visible(True)
             return "all boxes visible"
         if action == "hide_all_boxes":
-            viewer.objects.hide_all()
+            viewer.set_boxes_visible(False)
             return "all boxes hidden"
         if action == "home":
             self.stack.setCurrentIndex(0)

@@ -23,18 +23,58 @@ QWidget {{
 QMainWindow, QDialog {{ background: {BG}; }}
 QLabel, QCheckBox, QRadioButton, QGroupBox {{ background: transparent; }}
 QLabel {{ padding: 1px 0; }}
-QWidget#stepHolder {{ background: transparent; }}
 QFrame#panel {{
     background: {PANEL};
     border: 1px solid {BORDER};
     border-radius: 9px;
 }}
+QFrame#timelinePanel, QFrame#framePanel {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+}}
+QFrame#boxCard {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+}}
+QFrame#boxHeader {{
+    background: {PANEL_ALT};
+    border: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+}}
+QFrame#boxBody {{ background: transparent; border: none; }}
+QFrame#boxHeader QLabel {{ background: transparent; }}
+QFrame#boxRule {{ color: {BORDER}; background: {BORDER}; max-height: 1px; }}
+QLabel#boxTitle {{ font-size: 14px; font-weight: 700; color: {TEXT}; }}
+QPushButton#boxSwitch {{
+    min-height: 18px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 10px;
+}}
+QPushButton#switchChip {{
+    min-height: 18px;
+    padding: 4px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 11px;
+    color: {MUTED};
+    background: {PANEL_ALT};
+    border: 1px solid {BORDER};
+}}
+QPushButton#switchChip:checked {{
+    color: #b7f3c9;
+    background: #1f4d32;
+    border-color: #3fb950;
+}}
+QPushButton#switchChip:hover {{ border-color: {ACCENT}; }}
 QLabel#title {{ font-size: 27px; font-weight: 650; }}
 QLabel#subtitle, QLabel#muted {{ color: {MUTED}; }}
 QLabel#sectionTitle {{ font-size: 15px; font-weight: 700; color: {TEXT};
     padding: 4px 0 6px 0; }}
-QLabel#stepTitle {{ font-size: 13.5px; font-weight: 650; color: {TEXT};
-    padding: 3px 0; }}
 QPushButton {{
     background: {PANEL_ALT};
     border: 1px solid {BORDER};

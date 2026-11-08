@@ -6,12 +6,14 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -30,7 +32,8 @@ from .compare_panel import ComparePanel
 from .join_panel import JoinPanel
 from .plots_panel import PlotsPanel
 from .signals import SignalsPanel
-from .timeline import TimelineStrip
+from .timeline import EVENT_COLORS, TimelineStrip
+from .widgets import SwitchButton
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
 
@@ -420,18 +423,6 @@ class Viewer(QWidget):
         self.btn_zoom_in.setFixedWidth(32)
         self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
         self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
-        self.btn_prev = QPushButton("<")
-        self.btn_prev.setToolTip("Previous frame")
-        self.btn_next = QPushButton(">")
-        self.btn_next.setToolTip("Next frame")
-        self.btn_prev.setFixedWidth(32)
-        self.btn_next.setFixedWidth(32)
-        self.btn_prev.clicked.connect(lambda: self.step(-1))
-        self.btn_next.clicked.connect(lambda: self.step(1))
-        self.btn_play = QPushButton("Play")
-        self.btn_play.setCheckable(True)
-        self.btn_play.setToolTip("Start / stop video replay (Space)")
-        self.btn_play.toggled.connect(self._toggle_play)
         self.btn_mf4 = QPushButton("Load MF4")
         self.btn_mf4.setToolTip(
             "Optional: load an MDF recording for the decoded signal browser. "
@@ -443,13 +434,12 @@ class Viewer(QWidget):
         self.lbl_image_info = QLabel("")
         self.lbl_image_info.setObjectName("muted")
 
+        # Camera toolbar: zoom and image tools only.  Frame navigation lives in
+        # the separate Frame panel below, so the two control groups never fight.
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(QLabel("Camera"))
-        bar.addWidget(self.btn_prev)
-        bar.addWidget(self.btn_play)
-        bar.addWidget(self.btn_next)
-        bar.addSpacing(12)
+        bar.addSpacing(10)
         bar.addWidget(self.btn_zoom_out)
         bar.addWidget(self.btn_zoom_in)
         bar.addWidget(self.btn_fit)
@@ -457,25 +447,121 @@ class Viewer(QWidget):
         bar.addWidget(self.btn_mf4)
         bar.addStretch(1)
         bar.addWidget(self.lbl_image_info)
-        bar.addSpacing(12)
-        bar.addWidget(self.lbl_frame)
+
+        # -- frame controls -------------------------------------------------
+        self.btn_prev = QPushButton("▲")
+        self.btn_prev.setToolTip("Previous frame (Up arrow)")
+        self.btn_next = QPushButton("▼")
+        self.btn_next.setToolTip("Next frame (Down arrow)")
+        self.btn_prev.setFixedWidth(34)
+        self.btn_next.setFixedWidth(34)
+        self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_next.clicked.connect(lambda: self.step(1))
+        self.btn_play = QPushButton("Play")
+        self.btn_play.setCheckable(True)
+        self.btn_play.setToolTip("Start / stop video replay (Space)")
+        self.btn_play.toggled.connect(self._toggle_play)
 
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setToolTip("Drag to move through the recording frame by frame")
         self.slider.setRange(0, 0)
         self.slider.valueChanged.connect(self._slider_moved)
 
-        self.btn_show_all = QPushButton("Show all boxes")
-        self.btn_show_all.setToolTip("Draw every box on the camera, BEV and 3D views")
-        self.btn_hide_all = QPushButton("Hide all boxes")
-        self.btn_hide_all.setToolTip("Hide every box without removing it from the table")
-        self.btn_show_all.clicked.connect(self.objects.show_all)
-        self.btn_hide_all.clicked.connect(self.objects.hide_all)
+        self.frame_spin = QSpinBox()
+        self.frame_spin.setRange(0, 0)
+        self.frame_spin.setKeyboardTracking(False)
+        self.frame_spin.setFixedWidth(92)
+        self.frame_spin.setToolTip(
+            "Frame number. Use the small up/down arrows for one-frame steps."
+        )
+        self.frame_spin.valueChanged.connect(self._frame_spin_changed)
+
+        frame_head_text = QVBoxLayout()
+        frame_head_text.setContentsMargins(0, 0, 0, 0)
+        frame_head_text.setSpacing(2)
+        frame_title = QLabel("Frame")
+        frame_title.setObjectName("sectionTitle")
+        frame_hint = QLabel("Frame number, playback and scrubber")
+        frame_hint.setObjectName("muted")
+        frame_head_text.addWidget(frame_title)
+        frame_head_text.addWidget(frame_hint)
+        frame_head = QHBoxLayout()
+        frame_head.setContentsMargins(0, 0, 0, 0)
+        frame_head.addLayout(frame_head_text, 1)
+        frame_head.addWidget(self.lbl_frame)
+
+        frame_nav = QHBoxLayout()
+        frame_nav.setContentsMargins(0, 0, 0, 0)
+        frame_nav.setSpacing(6)
+        frame_nav.addWidget(self.btn_prev)
+        frame_nav.addWidget(self.btn_play)
+        frame_nav.addWidget(self.btn_next)
+        frame_nav.addSpacing(10)
+        frame_nav.addWidget(QLabel("Frame"))
+        frame_nav.addWidget(self.frame_spin)
+        frame_nav.addSpacing(8)
+        frame_nav.addWidget(self.slider, 1)
+
+        self.frame_box = QFrame()
+        self.frame_box.setObjectName("framePanel")
+        frame_lay = QVBoxLayout(self.frame_box)
+        frame_lay.setContentsMargins(10, 8, 10, 8)
+        frame_lay.setSpacing(6)
+        frame_lay.addLayout(frame_head)
+        frame_lay.addLayout(frame_nav)
+
+        # -- timeline -------------------------------------------------------
+        timeline_title = QLabel("Timeline")
+        timeline_title.setObjectName("sectionTitle")
+        timeline_hint = QLabel("Speed curve, AEB/FCW/LDW windows and playhead")
+        timeline_hint.setObjectName("muted")
+        timeline_text = QVBoxLayout()
+        timeline_text.setContentsMargins(0, 0, 0, 0)
+        timeline_text.setSpacing(2)
+        timeline_text.addWidget(timeline_title)
+        timeline_text.addWidget(timeline_hint)
+
+        legend = QLabel("   ".join(
+            f"<span style='color:{colour}'>■</span> {kind}"
+            for kind, colour in EVENT_COLORS.items()
+        ))
+        legend.setObjectName("muted")
+        legend.setTextFormat(Qt.TextFormat.RichText)
+        legend.setToolTip("Coloured bars in the event lanes")
+
+        self.speed_switch = SwitchButton("Speed", checked=True)
+        self.speed_switch.setToolTip("Show or hide the ego-speed curve")
+        self.speed_switch.toggled.connect(self.timeline.set_speed_visible)
+        self.events_switch = SwitchButton("Events", checked=True)
+        self.events_switch.setToolTip("Show or hide the AEB/FCW/LDW event lanes")
+        self.events_switch.toggled.connect(self.timeline.set_events_visible)
+
+        timeline_head = QHBoxLayout()
+        timeline_head.setContentsMargins(0, 0, 0, 0)
+        timeline_head.setSpacing(8)
+        timeline_head.addLayout(timeline_text, 1)
+        timeline_head.addWidget(legend)
+        timeline_head.addWidget(self.speed_switch)
+        timeline_head.addWidget(self.events_switch)
+
+        self.timeline_box = QFrame()
+        self.timeline_box.setObjectName("timelinePanel")
+        timeline_lay = QVBoxLayout(self.timeline_box)
+        timeline_lay.setContentsMargins(10, 8, 10, 8)
+        timeline_lay.setSpacing(6)
+        timeline_lay.addLayout(timeline_head)
+        timeline_lay.addWidget(self.timeline)
+
+        # -- all-boxes switch ----------------------------------------------
+        self.box_switch = SwitchButton("Boxes", checked=True)
+        self.box_switch.setToolTip(
+            "Show or hide every object box on the camera, BEV and 3D views"
+        )
+        self.box_switch.toggled.connect(self._toggle_all_boxes)
         box_row = QHBoxLayout()
         box_row.setContentsMargins(0, 0, 0, 0)
         box_row.addWidget(self.event_bar, 1)
-        box_row.addWidget(self.btn_show_all)
-        box_row.addWidget(self.btn_hide_all)
+        box_row.addWidget(self.box_switch)
 
         # object selection is shared by the table and both drawings
         self.objects.visibilityToggled.connect(self._objects_hidden_changed)
@@ -499,14 +585,21 @@ class Viewer(QWidget):
         self._space.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._space.activated.connect(self.toggle_play)
 
+        self._prev_key = QShortcut(QKeySequence(Qt.Key.Key_Up), self)
+        self._prev_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._prev_key.activated.connect(lambda: self.step(-1))
+        self._next_key = QShortcut(QKeySequence(Qt.Key.Key_Down), self)
+        self._next_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._next_key.activated.connect(lambda: self.step(1))
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(8)
         lay.addLayout(bar)
         lay.addLayout(box_row)
         lay.addWidget(self.tabs, 1)
-        lay.addWidget(self.timeline)
-        lay.addWidget(self.slider)
+        lay.addWidget(self.timeline_box)
+        lay.addWidget(self.frame_box)
 
     # -- api ---------------------------------------------------------------
 
@@ -526,6 +619,10 @@ class Viewer(QWidget):
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
         self.slider.setValue(0)
         self.slider.blockSignals(False)
+        self.frame_spin.blockSignals(True)
+        self.frame_spin.setRange(0, max(0, len(pack.frames) - 1))
+        self.frame_spin.setValue(0)
+        self.frame_spin.blockSignals(False)
         self.tabs.setCurrentIndex(0)
         self.tabs.setTabEnabled(5, self.mf4 is not None)
         self.tabs.setTabEnabled(10, pack is not None)
@@ -592,12 +689,13 @@ class Viewer(QWidget):
         times = self.pack.frame_times()
         t = times[index] if 0 <= index < len(times) else None
         stamp = f"   {t:6.3f} s" if t is not None else ""
-        self.lbl_frame.setText(
-            f"frame {index} / {len(self.pack.frames) - 1}{stamp}"
-        )
+        self.lbl_frame.setText(f"/ {len(self.pack.frames) - 1}{stamp}")
         self.slider.blockSignals(True)
         self.slider.setValue(index)
         self.slider.blockSignals(False)
+        self.frame_spin.blockSignals(True)
+        self.frame_spin.setValue(index)
+        self.frame_spin.blockSignals(False)
         self._load_objects(index)
         self.timeline.set_frame(index)
         if self.tabs.currentIndex() == 9:
@@ -643,6 +741,20 @@ class Viewer(QWidget):
         self.canvas.set_hidden(hidden)
         self.bev.set_hidden(hidden)
         self.scene3d.set_hidden(hidden)
+
+    def _toggle_all_boxes(self, visible: bool) -> None:
+        if visible:
+            self.objects.show_all()
+        else:
+            self.objects.hide_all()
+
+    def set_boxes_visible(self, visible: bool) -> None:
+        """Show/hide every box and keep the Boxes ON/OFF switch in sync."""
+        visible = bool(visible)
+        if self.box_switch.isChecked() != visible:
+            self.box_switch.setChecked(visible)
+        else:
+            self._toggle_all_boxes(visible)
 
     def _select_object(self, object_id) -> None:
         if object_id is not None and int(object_id) >= 0:
@@ -828,5 +940,9 @@ class Viewer(QWidget):
                 self.signals.refresh()
 
     def _slider_moved(self, value: int) -> None:
+        if self.pack is not None and value != self.frame_index:
+            self.set_frame(value)
+
+    def _frame_spin_changed(self, value: int) -> None:
         if self.pack is not None and value != self.frame_index:
             self.set_frame(value)

@@ -13,7 +13,6 @@ from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..code_link import connect_code
+from .widgets import CollapsibleBox
 
 SETTING_ROOT = "code_root"
 SETTING_REF = "code_ref"
@@ -89,9 +89,12 @@ class CodePanel(QWidget):
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
 
-        repo_box = QGroupBox("Repository")
-        repo_lay = QVBoxLayout(repo_box)
-        repo_lay.setSpacing(7)
+        repo_box = CollapsibleBox(
+            "Repository",
+            "Source folder, code version and connection state",
+            expanded=True,
+        )
+        repo_lay = repo_box.body_layout
         path_row = QHBoxLayout()
         path_row.setContentsMargins(0, 0, 0, 0)
         path_row.setSpacing(7)
@@ -107,9 +110,12 @@ class CodePanel(QWidget):
         repo_lay.addLayout(row)
         repo_lay.addWidget(self.status)
 
-        search_box = QGroupBox("Inspect code")
-        search_lay = QVBoxLayout(search_box)
-        search_lay.setSpacing(7)
+        search_box = CollapsibleBox(
+            "Inspect code",
+            "Search the selected version and compare AEB, FCW and LDW logic",
+            expanded=True,
+        )
+        search_lay = search_box.body_layout
         self.query_edit = QLineEdit()
         self.query_edit.setPlaceholderText(
             "Search the selected version, e.g. aeb trigger, inhibit, ttc, ldw"
@@ -149,8 +155,12 @@ class CodePanel(QWidget):
         lay.setSpacing(8)
         lay.addWidget(title)
         lay.addWidget(hint)
-        lay.addWidget(repo_box)
-        lay.addWidget(search_box)
+        boxes = QHBoxLayout()
+        boxes.setContentsMargins(0, 0, 0, 0)
+        boxes.setSpacing(8)
+        boxes.addWidget(repo_box, 1)
+        boxes.addWidget(search_box, 1)
+        lay.addLayout(boxes)
         lay.addWidget(self.result, 1)
 
         saved = self.path_edit.text().strip()

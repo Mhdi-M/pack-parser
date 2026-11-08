@@ -23,8 +23,8 @@ class TimelineStrip(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(46)
-        self.setMaximumHeight(78)
+        self.setMinimumHeight(74)
+        self.setMaximumHeight(104)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self.setToolTip(
@@ -40,6 +40,8 @@ class TimelineStrip(QWidget):
         self.events: list[dict] = []
         self.reviewed: set[tuple[str, int, int]] = set()
         self._dragging = False
+        self.show_speed = True
+        self.show_events = True
 
     # -- data ---------------------------------------------------------------
 
@@ -102,13 +104,25 @@ class TimelineStrip(QWidget):
         self.reviewed = marks
         self.update()
 
+    def set_speed_visible(self, visible: bool) -> None:
+        self.show_speed = bool(visible)
+        self.update()
+
+    def set_events_visible(self, visible: bool) -> None:
+        self.show_events = bool(visible)
+        self.update()
+
     def clear(self) -> None:
         self.set_pack(None)
 
     # -- geometry -----------------------------------------------------------
 
     def _plot_rect(self) -> QRectF:
-        return QRectF(8.0, 4.0, max(1.0, self.width() - 16.0), max(1.0, self.height() - 22.0))
+        label_height = 18.0
+        event_height = len(EVENT_ROWS) * 7.0 if self.show_events else 0.0
+        top = 6.0
+        bottom = max(top + 8.0, self.height() - label_height - event_height - 2.0)
+        return QRectF(8.0, top, max(1.0, self.width() - 16.0), bottom - top)
 
     def _x_for(self, pack_time: float) -> float:
         rect = self._plot_rect()
@@ -137,7 +151,7 @@ class TimelineStrip(QWidget):
 
         # speed curve
         values = [v for v in self.speeds if v is not None]
-        if values and self.times:
+        if self.show_speed and values and self.times:
             top = max(values)
             bottom = min(0.0, min(values))
             span = max(1.0, top - bottom)
@@ -154,43 +168,45 @@ class TimelineStrip(QWidget):
             p.setPen(QColor(theme.MUTED))
             p.drawText(QPointF(rect.left() + 3, rect.top() + 11), f"{top:.0f} km/h")
 
-        # event rows
-        row_height = 5.0
-        gap = 2.0
-        base = self.height() - 4.0
-        for row, kind in enumerate(EVENT_ROWS):
-            y = base - (len(EVENT_ROWS) - row) * (row_height + gap)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#1a222d"))
-            p.drawRect(QRectF(rect.left(), y, rect.width(), row_height))
-            for entry in self.events:
-                if entry["kind"] != kind:
-                    continue
-                x0 = self._x_for(entry["start"] - self.offset)
-                x1 = self._x_for(entry["end"] - self.offset)
-                if x1 <= x0:
-                    x1 = x0 + 1.0
-                colour = QColor(EVENT_COLORS.get(kind, "#e6e8ea"))
-                p.setBrush(colour)
-                p.drawRect(QRectF(x0, y, max(1.0, x1 - x0), row_height))
-                mark = (
-                    kind,
-                    int(round(entry["start"] * 100)),
-                    int(round(entry["end"] * 100)),
-                )
-                if mark in self.reviewed:
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.setPen(QPen(QColor("#ffffff"), 1.0))
-                    p.drawRect(QRectF(x0, y - 0.5, max(1.0, x1 - x0), row_height + 1))
-                    p.setPen(Qt.PenStyle.NoPen)
-            p.setPen(QColor(theme.MUTED))
-            p.drawText(QPointF(rect.right() - 34, y + row_height), kind)
+        # Event lanes live in their own band under the plot, never on top of the
+        # time labels.  The coloured legend is in the timeline header above.
+        label_height = 18.0
+        event_height = len(EVENT_ROWS) * 7.0 if self.show_events else 0.0
+        event_bottom = self.height() - label_height - 2.0
+        if self.show_events:
+            row_height = 5.0
+            gap = 2.0
+            for row, kind in enumerate(EVENT_ROWS):
+                y = event_bottom - (len(EVENT_ROWS) - row) * (row_height + gap)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#1a222d"))
+                p.drawRect(QRectF(rect.left(), y, rect.width(), row_height))
+                for entry in self.events:
+                    if entry["kind"] != kind:
+                        continue
+                    x0 = self._x_for(entry["start"] - self.offset)
+                    x1 = self._x_for(entry["end"] - self.offset)
+                    if x1 <= x0:
+                        x1 = x0 + 1.0
+                    colour = QColor(EVENT_COLORS.get(kind, "#e6e8ea"))
+                    p.setBrush(colour)
+                    p.drawRect(QRectF(x0, y, max(1.0, x1 - x0), row_height))
+                    mark = (
+                        kind,
+                        int(round(entry["start"] * 100)),
+                        int(round(entry["end"] * 100)),
+                    )
+                    if mark in self.reviewed:
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.setPen(QPen(QColor("#ffffff"), 1.0))
+                        p.drawRect(QRectF(x0, y - 0.5, max(1.0, x1 - x0), row_height + 1))
+                        p.setPen(Qt.PenStyle.NoPen)
 
-        # playhead
+        # Playhead stops above the time label row so the two never overlap.
         if 0 <= self.frame_index < len(self.times) and self.times[self.frame_index] is not None:
             x = self._x_for(float(self.times[self.frame_index]))
             p.setPen(QPen(QColor("#ffffff"), 1.2))
-            p.drawLine(QPointF(x, rect.top()), QPointF(x, self.height() - 2))
+            p.drawLine(QPointF(x, rect.top()), QPointF(x, event_bottom))
             p.setBrush(QColor("#ffffff"))
             p.setPen(Qt.PenStyle.NoPen)
             p.drawPolygon(QPolygonF([
@@ -198,11 +214,16 @@ class TimelineStrip(QWidget):
                 QPointF(x, rect.top() + 6),
             ]))
 
-        # time labels
+        # Time labels in a reserved bottom row, separated from the event lanes.
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.drawLine(
+            QPointF(rect.left(), self.height() - label_height),
+            QPointF(rect.right(), self.height() - label_height),
+        )
         p.setPen(QColor(theme.MUTED))
-        p.drawText(QPointF(rect.left(), self.height() - 15), "0 s")
+        p.drawText(QPointF(rect.left(), self.height() - 4), "0 s")
         p.drawText(
-            QPointF(max(rect.left(), rect.right() - 46), self.height() - 15),
+            QPointF(max(rect.left(), rect.right() - 46), self.height() - 4),
             f"{self.duration:.1f} s",
         )
 
