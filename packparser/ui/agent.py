@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -519,6 +519,7 @@ class AgentPanel(QWidget):
         self.context = AgentContext()
         self._status_kind = "hint"
         self._status_text = ""
+        self.connected = False
 
         title = QLabel("Agent")
         title.setObjectName("sectionTitle")
@@ -592,8 +593,17 @@ class AgentPanel(QWidget):
         lay.addLayout(send_row)
 
         self._update_ready()
+        QTimer.singleShot(150, self._auto_connect)
 
     # -- lifecycle ---------------------------------------------------------
+
+    def _auto_connect(self) -> None:
+        """Verify a saved key on startup so the panel never looks disconnected."""
+        if self.connected or self.connector is not None:
+            return
+        key, _ = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
+        if key:
+            self.connect_agent()
 
     def eventFilter(self, obj, event):  # noqa: N802
         if obj is self.input and event.type() == event.Type.KeyPress:
@@ -648,15 +658,19 @@ class AgentPanel(QWidget):
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
-        if self.pack is None:
-            self._set_status("no pack open")
-        elif not key and not local:
+        if not key and not local:
             self._set_status(
                 "paste an API key and press Connect — or put a custom address above "
                 "(the key field also accepts a URL if you paste the address by mistake)"
             )
+        elif self.connected:
+            self._set_status(
+                f"connected · {self.model_box.currentText()} @ {base}", "ok"
+            )
+        elif self.pack is None:
+            self._set_status(f"key set · press Connect to verify ({base})")
         else:
-            self._set_status(f"ready · {self.model_box.currentText()} @ {base}")
+            self._set_status(f"key set · press Connect ({base})")
 
     # -- actions -----------------------------------------------------------
 
@@ -686,6 +700,7 @@ class AgentPanel(QWidget):
 
     def _connected(self, error: str) -> None:
         self.connector = None
+        self.connected = not error
         if error:
             hint = ""
             if getattr(self, "_moved_address", False):
