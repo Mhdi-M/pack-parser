@@ -80,6 +80,8 @@ class ExportPanel(QFrame):
         title.setObjectName("sectionTitle")
         self.hint = QLabel("select data, then frames, then save")
         self.hint.setObjectName("muted")
+        self.hint.setWordWrap(True)
+        self.hint.setMinimumWidth(0)
 
         # step 1 - data
         self.chk_camera = QCheckBox("Camera images (JPEG)")
@@ -139,6 +141,8 @@ class ExportPanel(QFrame):
         self.progress.setVisible(False)
         self.status = QLabel("")
         self.status.setObjectName("muted")
+        self.status.setWordWrap(True)
+        self.status.setMinimumWidth(0)
 
         step3 = QVBoxLayout()
         step3.setSpacing(4)

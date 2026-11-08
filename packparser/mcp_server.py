@@ -14,10 +14,12 @@ import traceback
 from pathlib import Path
 
 from . import export as exporter
+from .event_export import export_events
+from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.1.0"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.2.0"}
 
 
 TOOLS = [
@@ -128,12 +130,91 @@ TOOLS = [
             "required": ["out_dir"],
         },
     },
+    {
+        "name": "mf4_open",
+        "description": "Open an ASAM MDF4 (.mf4) recording next to the pack. Returns channel count and duration.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Absolute path to a .mf4 file"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "mf4_info",
+        "description": "Summary of the loaded MF4: path, start time, duration, channel count, sync offset.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "mf4_signals",
+        "description": "Search MF4 channel names (e.g. 'aeb', 'lane', 'objects._0_.geometry').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "default": ""},
+                "limit": {"type": "integer", "default": 100},
+            },
+        },
+    },
+    {
+        "name": "mf4_objects",
+        "description": "Bounding boxes at an MF4 time: id, class, inferred label, length/width, distance and corners.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"time": {"type": "number", "description": "MF4 time in seconds"}},
+            "required": ["time"],
+        },
+    },
+    {
+        "name": "mf4_events",
+        "description": "Detect AEB / FCW / LDW events and map them to pack frames using a sync offset "
+                       "(MF4 time of pack frame 0).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                },
+                "offset": {"type": "number", "default": 0},
+            },
+        },
+    },
+    {
+        "name": "mf4_export_events",
+        "description": "Export each event as a folder: camera frames, signals.csv (all or selected "
+                       "signals), objects.csv (box sizes/labels) and event.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_dir": {"type": "string"},
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                },
+                "offset": {"type": "number", "default": 0,
+                           "description": "MF4 time that corresponds to pack frame 0"},
+                "pre": {"type": "number", "default": 1.5},
+                "post": {"type": "number", "default": 1.5},
+                "signals": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Omit for every MF4 signal",
+                },
+            },
+            "required": ["out_dir"],
+        },
+    },
 ]
 
 
 class PackServer:
     def __init__(self) -> None:
         self.pack: Pack | None = None
+        self.mf4: MdfRecording | None = None
+        self.offset: float = 0.0
 
     # -- helpers ------------------------------------------------------------
 
@@ -141,6 +222,11 @@ class PackServer:
         if self.pack is None:
             raise RuntimeError("no pack open; call pack_open first")
         return self.pack
+
+    def _require_mf4(self) -> MdfRecording:
+        if self.mf4 is None:
+            raise RuntimeError("no MF4 open; call mf4_open first")
+        return self.mf4
 
     def _text(self, value) -> dict:
         if not isinstance(value, str):
@@ -160,7 +246,11 @@ class PackServer:
             found += sorted(str(p) for p in root.glob("*/*.pack"))
             return self._text({"directory": str(root), "packs": found[:500], "count": len(found)})
         if name == "pack_info":
-            return self._text(self._require_pack().summary())
+            p = self._require_pack()
+            out = p.summary()
+            out["fps"] = round(p.fps(), 3)
+            out["duration_s"] = round(p.duration(), 3)
+            return self._text(out)
         if name == "list_channels":
             limit = int(args.get("limit", 200))
             chans = self._require_pack().channels()
@@ -208,6 +298,57 @@ class PackServer:
                 args["out_dir"],
                 channels=args.get("channels"),
                 frames=args.get("frames"),
+            )
+            return self._text(manifest)
+        if name == "mf4_open":
+            if self.mf4 is not None:
+                self.mf4.close()
+            self.mf4 = MdfRecording(args["path"])
+            return self._text(self.mf4.summary())
+        if name == "mf4_info":
+            m = self._require_mf4()
+            out = m.summary()
+            out["sync_offset"] = self.offset
+            return self._text(out)
+        if name == "mf4_signals":
+            m = self._require_mf4()
+            names = m.signal_names(str(args.get("query", "")))
+            limit = int(args.get("limit", 100))
+            return self._text({"count": len(names), "signals": names[:limit]})
+        if name == "mf4_objects":
+            m = self._require_mf4()
+            boxes = m.objects_at(float(args["time"]))
+            return self._text({
+                "time": args["time"],
+                "count": len(boxes),
+                "objects": [b.to_dict() for b in boxes],
+            })
+        if name == "mf4_events":
+            m = self._require_mf4()
+            kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
+            self.offset = float(args.get("offset", self.offset))
+            events = m.detect_events(kinds)
+            p = self.pack
+            for event in events:
+                if p is None:
+                    continue
+                fps = p.fps()
+                frame = int(round((event.start - self.offset) * fps)) if fps > 0 else None
+                event.frame = frame if frame is not None and 0 <= frame < len(p.frames) else None
+            return self._text([e.to_dict() for e in events])
+        if name == "mf4_export_events":
+            p = self._require_pack()
+            m = self._require_mf4()
+            kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
+            events = m.detect_events(kinds)
+            if not events:
+                return self._text({"events": [], "message": "no events found"})
+            manifest = export_events(
+                p, m, events, args["out_dir"],
+                offset=float(args.get("offset", self.offset)),
+                pre=float(args.get("pre", 1.5)),
+                post=float(args.get("post", 1.5)),
+                signals=args.get("signals"),
             )
             return self._text(manifest)
         raise RuntimeError(f"unknown tool: {name}")

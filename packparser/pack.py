@@ -212,6 +212,53 @@ class Pack:
         start = g.offset
         return self.raw(start, g.length)
 
+    # -- timing -------------------------------------------------------------
+
+    def frame_times(self) -> list[float | None]:
+        """Seconds per frame relative to the first timestamped frame.
+
+        The frame protobuf carries a microsecond clock at field path 7.4.3.2.22
+        (a millisecond copy at 4.4). Values are relative to an arbitrary boot
+        epoch, so only differences are meaningful.
+        """
+        if getattr(self, "_frame_times", None) is not None:
+            return self._frame_times
+        raw: list[int | None] = []
+        for frame in self.frames:
+            raw.append(self._frame_clock(frame.message.fields) if frame.message else None)
+        first = next((v for v in raw if v is not None), None)
+        if first is None:
+            # No clock field (e.g. a synthetic pack): assume the reference frame
+            # rate so frame indices still map to sensible times.
+            self._frame_times = [i / 25.0 for i in range(len(self.frames))]
+            return self._frame_times
+        self._frame_times = [
+            None if v is None else (v - first) / 1_000_000.0 for v in raw
+        ]
+        return self._frame_times
+
+    @staticmethod
+    def _frame_clock(fields: list) -> int | None:
+        # 7.4.3.2.22 in microseconds, 4.4 in milliseconds.
+        for path, scale in (([7, 4, 3, 2, 22], 1), ([4, 4], 1000)):
+            value = _descend(fields, path)
+            if isinstance(value, int) and value > 0:
+                return value * scale
+        return None
+
+    def fps(self) -> float:
+        times = [t for t in self.frame_times() if t is not None]
+        if len(times) < 3:
+            return 25.0
+        deltas = sorted(b - a for a, b in zip(times, times[1:]) if b > a)
+        if not deltas:
+            return 25.0
+        return 1.0 / deltas[len(deltas) // 2]
+
+    def duration(self) -> float:
+        times = [t for t in self.frame_times() if t is not None]
+        return (max(times) - min(times)) if times else 0.0
+
     def raw(self, offset: int, length: int) -> bytes:
         """Read raw bytes straight from the pack file."""
         with open(self.path, "rb") as fh:
@@ -240,6 +287,23 @@ class Pack:
     def image_size(self, index: int) -> tuple[int, int] | None:
         """Parse the JPEG SOF header to get (width, height)."""
         return jpeg_size(self.image_bytes(index))
+
+
+def _descend(fields, path: list[int]):
+    """Follow a chain of field numbers, tolerating repeated fields."""
+    if not path or not isinstance(fields, list):
+        return None
+    head, rest = path[0], path[1:]
+    for f in fields:
+        if f.number != head:
+            continue
+        if not rest:
+            return f.value if not isinstance(f.value, list) else None
+        if isinstance(f.value, list):
+            found = _descend(f.value, rest)
+            if found is not None:
+                return found
+    return None
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:

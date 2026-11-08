@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from .. import proto
 from ..pack import Pack, jpeg_size
 from . import theme
+from .bev import BevWidget, ObjectTable
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
 
@@ -222,18 +223,26 @@ class Overview(QWidget):
 
 class Viewer(QWidget):
     frameChanged = Signal(int)
+    mf4Requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pack: Pack | None = None
+        self.mf4 = None
+        self.offset = 0.0
         self.frame_index = 0
+        self._objects_cache: dict[int, list] = {}
 
         self.canvas = ImageCanvas()
         self.tree = MessageTree()
         self.overview = Overview()
+        self.objects = ObjectTable()
+        self.bev = BevWidget()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
+        self.tabs.addTab(self.objects, "Objects")
+        self.tabs.addTab(self.bev, "BEV")
         self.tabs.addTab(self.tree, "Message")
         self.tabs.addTab(self.overview, "Pack")
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -252,6 +261,12 @@ class Viewer(QWidget):
         self.btn_next.setFixedWidth(32)
         self.btn_prev.clicked.connect(lambda: self.step(-1))
         self.btn_next.clicked.connect(lambda: self.step(1))
+        self.btn_play = QPushButton("Play")
+        self.btn_play.setCheckable(True)
+        self.btn_play.toggled.connect(self._toggle_play)
+        self.btn_mf4 = QPushButton("Load MF4")
+        self.btn_mf4.setToolTip("Load an MDF recording to show bounding boxes and events")
+        self.btn_mf4.clicked.connect(self.mf4Requested)
         self.lbl_frame = QLabel("no pack")
         self.lbl_frame.setObjectName("muted")
         self.lbl_image_info = QLabel("")
@@ -261,11 +276,14 @@ class Viewer(QWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(QLabel("Camera"))
         bar.addWidget(self.btn_prev)
+        bar.addWidget(self.btn_play)
         bar.addWidget(self.btn_next)
         bar.addSpacing(12)
         bar.addWidget(self.btn_zoom_out)
         bar.addWidget(self.btn_zoom_in)
         bar.addWidget(self.btn_fit)
+        bar.addSpacing(12)
+        bar.addWidget(self.btn_mf4)
         bar.addStretch(1)
         bar.addWidget(self.lbl_image_info)
         bar.addSpacing(12)
@@ -274,6 +292,12 @@ class Viewer(QWidget):
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 0)
         self.slider.valueChanged.connect(self._slider_moved)
+
+        from PySide6.QtCore import QTimer
+
+        self.play_timer = QTimer(self)
+        self.play_timer.setInterval(40)
+        self.play_timer.timeout.connect(self._tick)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -286,6 +310,9 @@ class Viewer(QWidget):
 
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
+        self._objects_cache.clear()
+        self.play_timer.stop()
+        self.btn_play.setChecked(False)
         self.overview.set_pack(pack)
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
@@ -293,6 +320,14 @@ class Viewer(QWidget):
         self.slider.blockSignals(False)
         self.tabs.setCurrentIndex(0)
         self.set_frame(0)
+
+    def set_context(self, mf4, offset: float) -> None:
+        """Attach an MF4 recording; boxes are sampled at offset + frame time."""
+        self.mf4 = mf4
+        self.offset = offset
+        self._objects_cache.clear()
+        if self.pack is not None:
+            self._load_objects(self.frame_index)
 
     def step(self, delta: int) -> None:
         if self.pack is None:
@@ -316,12 +351,64 @@ class Viewer(QWidget):
             self.canvas.clear()
             self.lbl_image_info.setText("no image on this frame")
 
-        self.lbl_frame.setText(f"frame {index} / {len(self.pack.frames) - 1}")
+        times = self.pack.frame_times()
+        t = times[index] if 0 <= index < len(times) else None
+        stamp = f"   {t:6.3f} s" if t is not None else ""
+        self.lbl_frame.setText(
+            f"frame {index} / {len(self.pack.frames) - 1}{stamp}"
+        )
         self.slider.blockSignals(True)
         self.slider.setValue(index)
         self.slider.blockSignals(False)
         self._load_message(index)
+        self._load_objects(index)
         self.frameChanged.emit(index)
+
+    def _toggle_play(self, playing: bool) -> None:
+        self.btn_play.setText("Pause" if playing else "Play")
+        if not playing:
+            self.play_timer.stop()
+            return
+        if self.pack is None:
+            self.btn_play.setChecked(False)
+            return
+        if self.frame_index >= len(self.pack.frames) - 1:
+            self.set_frame(0)
+        self.play_timer.start()
+
+    def _tick(self) -> None:
+        if self.pack is None:
+            self.play_timer.stop()
+            return
+        if self.frame_index >= len(self.pack.frames) - 1:
+            self.btn_play.setChecked(False)
+            return
+        self.step(1)
+
+    def _load_objects(self, index: int) -> None:
+        if self.mf4 is None or self.pack is None:
+            self.objects.set_objects([])
+            self.bev.clear()
+            self.tabs.setTabText(1, "Objects")
+            return
+        times = self.pack.frame_times()
+        t = None
+        if 0 <= index < len(times) and times[index] is not None:
+            t = self.offset + times[index]
+        if t is None or not (0.0 <= t <= self.mf4.duration()):
+            self.objects.set_objects([])
+            self.bev.set_objects([], None, "frame outside the MF4 window — adjust sync")
+            self.tabs.setTabText(1, "Objects")
+            return
+        if index not in self._objects_cache:
+            try:
+                self._objects_cache[index] = self.mf4.objects_at(t)
+            except Exception:  # noqa: BLE001
+                self._objects_cache[index] = []
+        boxes = self._objects_cache[index]
+        self.objects.set_objects(boxes)
+        self.bev.set_objects(boxes, t)
+        self.tabs.setTabText(1, f"Objects ({len(boxes)})")
 
     def _load_message(self, index: int) -> None:
         if self.pack is None:

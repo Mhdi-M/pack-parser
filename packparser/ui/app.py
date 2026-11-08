@@ -31,10 +31,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..event_export import export_events
+from ..mf4 import MdfRecording
 from ..pack import Pack, open_pack
 from . import theme
 from .agent import AgentPanel
+from .events_panel import EventsPanel
 from .export_panel import ExportPanel
+from .mf4_panel import Mf4Panel
 from .viewer import Viewer
 
 
@@ -59,6 +63,52 @@ class LoadWorker(QThread):
                 cancelled=lambda: self._cancel,
             )
             self.loaded.emit(pack)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
+class Mf4LoadWorker(QThread):
+    loaded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.path = path
+
+    def run(self) -> None:
+        try:
+            self.loaded.emit(MdfRecording(self.path))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
+class EventExportWorker(QThread):
+    progress = Signal(int, int)
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, pack: Pack, mdf: MdfRecording, events: list, folder: str,
+                 offset: float, pre: float, post: float,
+                 signals: list[str] | None, parent=None):
+        super().__init__(parent)
+        self.pack = pack
+        self.mdf = mdf
+        self.events = events
+        self.folder = folder
+        self.offset = offset
+        self.pre = pre
+        self.post = post
+        self.signals = signals
+
+    def run(self) -> None:
+        try:
+            manifest = export_events(
+                self.pack, self.mdf, self.events, self.folder,
+                offset=self.offset, pre=self.pre, post=self.post,
+                signals=self.signals,
+                progress=lambda done, total: self.progress.emit(done, total),
+            )
+            self.done.emit(manifest)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
@@ -178,8 +228,10 @@ class LeftPanel(QWidget):
         self.channels.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.channels.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.frames = QListWidget()
+        self.mf4 = Mf4Panel()
         self.tabs.addTab(self.channels, "Channels")
         self.tabs.addTab(self.frames, "Frames")
+        self.tabs.addTab(self.mf4, "MF4")
         self.frames.currentRowChanged.connect(self.frameSelected)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -225,7 +277,9 @@ class McpDialog(QDialog):
             "<p>Tools exposed: <code>pack_open</code>, <code>pack_info</code>, "
             "<code>list_channels</code>, <code>list_frames</code>, <code>get_frame</code>, "
             "<code>get_message</code>, <code>get_image</code>, <code>save_image</code>, "
-            "<code>search</code>, <code>export</code>.</p>"
+            "<code>search</code>, <code>export</code>, <code>mf4_open</code>, "
+            "<code>mf4_info</code>, <code>mf4_signals</code>, <code>mf4_objects</code>, "
+            "<code>mf4_events</code>, <code>mf4_export_events</code>.</p>"
         )
         ok = QPushButton("Close")
         ok.clicked.connect(self.accept)
@@ -243,7 +297,12 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("pack-parser")
         self.resize(1500, 940)
         self.pack: Pack | None = None
+        self.mf4: MdfRecording | None = None
+        self.events: list = []
+        self.offset = 0.0
         self.worker: LoadWorker | None = None
+        self.mf4_worker: Mf4LoadWorker | None = None
+        self.events_worker: EventExportWorker | None = None
         self.progress: QProgressDialog | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
 
@@ -253,14 +312,18 @@ class MainWindow(QMainWindow):
         self.agent.setMinimumWidth(330)
         self.left = LeftPanel()
         self.export_panel = ExportPanel()
-        self.export_panel.setVisible(False)
+        self.events_panel = EventsPanel()
+        self.bottom = QTabWidget()
+        self.bottom.addTab(self.export_panel, "Save data")
+        self.bottom.addTab(self.events_panel, "Events")
+        self.bottom.setMaximumHeight(280)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.left)
         split.addWidget(self.viewer)
         split.addWidget(self.agent)
         split.setStretchFactor(1, 1)
-        split.setSizes([240, 900, 380])
+        split.setSizes([250, 900, 380])
         self.split = split
 
         self.viewer_page = QWidget()
@@ -268,7 +331,7 @@ class MainWindow(QMainWindow):
         vlay.setContentsMargins(8, 8, 8, 8)
         vlay.setSpacing(8)
         vlay.addWidget(split, 1)
-        vlay.addWidget(self.export_panel)
+        vlay.addWidget(self.bottom)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
@@ -280,6 +343,16 @@ class MainWindow(QMainWindow):
         self.start.recentRequested.connect(self.load_pack)
         self.left.frameSelected.connect(self.on_frame_selected)
         self.viewer.frameChanged.connect(self.export_panel.set_current_frame)
+        self.viewer.frameChanged.connect(self._on_frame_changed)
+        self.viewer.mf4Requested.connect(self.pick_mf4)
+        self.left.mf4.loadRequested.connect(self.pick_mf4)
+        self.events_panel.loadRequested.connect(self.pick_mf4)
+        self.events_panel.detectRequested.connect(self.detect_events)
+        self.events_panel.exportRequested.connect(self.export_events)
+        self.events_panel.frameActivated.connect(self._jump_to_frame)
+        self.events_panel.offsetEdited.connect(self.set_offset)
+        self.events_panel.centerRequested.connect(self.center_events)
+        self.events_panel.alignFrameRequested.connect(self.align_to_frame)
 
         self._build_menu()
         self.statusBar().showMessage("ready")
@@ -299,6 +372,11 @@ class MainWindow(QMainWindow):
         act_folder.triggered.connect(self.pick_folder)
         file_menu.addAction(act_folder)
         file_menu.addSeparator()
+        act_mf4 = QAction("Load MF4...", self)
+        act_mf4.setShortcut("Ctrl+M")
+        act_mf4.triggered.connect(self.pick_mf4)
+        file_menu.addAction(act_mf4)
+        file_menu.addSeparator()
         act_home = QAction("Start screen", self)
         act_home.triggered.connect(lambda: self.stack.setCurrentIndex(0))
         file_menu.addAction(act_home)
@@ -316,6 +394,14 @@ class MainWindow(QMainWindow):
         act_export.setShortcut("Ctrl+E")
         act_export.triggered.connect(self._export_current)
         tools_menu.addAction(act_export)
+        act_detect = QAction("Detect events (AEB/FCW/LDW)", self)
+        act_detect.triggered.connect(lambda: self.detect_events(["AEB", "FCW", "LDW"]))
+        tools_menu.addAction(act_detect)
+        act_events = QAction("Export events...", self)
+        act_events.triggered.connect(
+            lambda: self.events_panel._export() if self.mf4 else self.pick_mf4()
+        )
+        tools_menu.addAction(act_events)
 
         help_menu = self.menuBar().addMenu("&Help")
         act_about = QAction("About", self)
@@ -326,11 +412,15 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.1.0\n\n"
-            "Reads Matrix Client .pack recordings: camera JPEGs, generic protobuf "
-            "messages, channel names, and exports.\n\n"
-            "The pack protobuf schema is not available yet, so messages are decoded "
-            "as field numbers. The per-frame ~37 KB opaque block is reported, not decoded.",
+            "pack-parser 0.2.0\n\n"
+            "Reads Matrix Client .pack recordings (camera JPEGs, generic protobuf "
+            "messages, channel names) and ASAM MDF4 measurements (signals, bounding "
+            "boxes, AEB/FCW/LDW events).\n\n"
+            "Events export as folders with frame pictures, all signal values and the "
+            "bounding boxes at that moment.\n\n"
+            "The pack protobuf schema is not available yet, so pack messages are shown "
+            "as field numbers; boxes and events come from the MF4. The per-frame "
+            "~37 KB opaque block is reported, not decoded.",
         )
 
     # -- loading -----------------------------------------------------------
@@ -417,7 +507,8 @@ class MainWindow(QMainWindow):
         self.viewer.set_pack(pack)
         self.agent.set_pack(pack)
         self.export_panel.set_pack(pack)
-        self.export_panel.setVisible(True)
+        self.events_panel.set_pack(pack)
+        self.events_panel.set_fps(pack.fps())
         self.stack.setCurrentIndex(1)
         s = pack.summary()
         self.setWindowTitle(f"pack-parser - {pack.path.name}")
@@ -425,6 +516,213 @@ class MainWindow(QMainWindow):
             f"{pack.path.name}  |  {s['frames']} frames  |  {s['channels']} channels  |  "
             f"{s['size'] / 1048576:.1f} MB  |  {s['opaque_bytes'] / 1048576:.1f} MB opaque"
         )
+        if self.mf4 is not None:
+            self._apply_offset_bounds()
+            self.offset = self._default_offset(self.mf4)
+            self.events_panel.set_offset(self.offset)
+            self.viewer.set_context(self.mf4, self.offset)
+            self.agent.set_mf4(self.mf4, self.offset)
+            self.detect_events(
+                [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
+            )
+
+    # -- MF4 / events ------------------------------------------------------
+
+    def pick_mf4(self) -> None:
+        start = self.settings.value("last_mf4_dir", str(Path.home()), type=str)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load MF4", start,
+            "MDF files (*.mf4 *.MF4 *.mdf *.MDF);;All files (*)",
+        )
+        if path:
+            self.settings.setValue("last_mf4_dir", str(Path(path).parent))
+            self.load_mf4(path)
+
+    def load_mf4(self, path: str) -> None:
+        if self.mf4_worker is not None:
+            return
+        self.statusBar().showMessage(f"reading {path} ...")
+        self.left.mf4.set_loading(True, f"reading {Path(path).name} ...")
+        self.events_panel.set_busy(True, "reading MF4 ...")
+        self.mf4_worker = Mf4LoadWorker(path, self)
+        self.mf4_worker.loaded.connect(self._on_mf4_loaded)
+        self.mf4_worker.failed.connect(self._on_mf4_failed)
+        self.mf4_worker.start()
+
+    def _on_mf4_failed(self, message: str) -> None:
+        self.mf4_worker = None
+        self.left.mf4.set_loading(False, "no MF4 loaded")
+        self.events_panel.set_busy(False)
+        QMessageBox.critical(self, "pack-parser", f"Could not read MF4:\n{message}")
+
+    def _on_mf4_loaded(self, mdf: MdfRecording) -> None:
+        self.mf4_worker = None
+        if self.mf4 is not None:
+            self.mf4.close()
+        self.mf4 = mdf
+        self.left.mf4.set_recording(mdf)
+        self.events_panel.set_recording(mdf)
+        self.events_panel.set_busy(False)
+        self._apply_offset_bounds()
+        self.offset = self._default_offset(mdf)
+        self.events_panel.set_offset(self.offset)
+        self.viewer.set_context(mdf, self.offset)
+        self.agent.set_mf4(mdf, self.offset)
+        self.statusBar().showMessage(
+            f"{mdf.path.name}  |  {len(mdf.signal_names())} channels  |  "
+            f"{mdf.duration():.1f} s"
+        )
+        self.detect_events(
+            [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
+        )
+
+    def _apply_offset_bounds(self) -> None:
+        if self.mf4 is None or self.pack is None:
+            return
+        self.events_panel.set_offset_range(
+            max(0.0, self.mf4.duration() - self.pack.duration())
+        )
+
+    def _default_offset(self, mdf: MdfRecording) -> float:
+        if self.pack is None:
+            return 0.0
+        maximum = max(0.0, mdf.duration() - self.pack.duration())
+        try:
+            events = mdf.detect_events()
+        except Exception:  # noqa: BLE001
+            events = []
+        if events:
+            # Put the first event in the middle of the pack; the two clocks are
+            # unrelated, so this is a starting point the user can nudge.
+            return max(0.0, min(maximum, events[0].start - self.pack.duration() / 2))
+        return maximum
+
+    def detect_events(self, kinds: list) -> None:
+        if self.mf4 is None:
+            self.pick_mf4()
+            return
+        try:
+            self.events = self.mf4.detect_events(kinds)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "pack-parser", f"Event detection failed:\n{exc}")
+            return
+        self.events_panel.set_events(
+            self.events, self.pack.fps() if self.pack else 25.0
+        )
+        if self.events:
+            summary = ", ".join(f"{e.kind} {e.start:.1f}s" for e in self.events[:6])
+            self.statusBar().showMessage(f"{len(self.events)} event(s): {summary}")
+        else:
+            self.statusBar().showMessage("no events found for the selected kinds")
+
+    def set_offset(self, value: float) -> None:
+        self.offset = float(value)
+        if self.mf4 is None:
+            return
+        self.viewer.set_context(self.mf4, self.offset)
+        self.agent.set_offset(self.offset)
+        self.events_panel.set_offset_frames(self.pack.fps() if self.pack else 25.0)
+        self._sync_align_value()
+
+    def center_events(self) -> None:
+        if self.mf4 is None or self.pack is None or not self.events:
+            return
+        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
+        target = max(0.0, min(maximum, self.events[0].start - self.pack.duration() / 2))
+        self.events_panel.spin_offset.setValue(target)
+        self.set_offset(target)
+
+    def align_to_frame(self, mf4_time: float) -> None:
+        if self.pack is None or self.mf4 is None:
+            return
+        times = self.pack.frame_times()
+        idx = self.viewer.frame_index
+        if not (0 <= idx < len(times)) or times[idx] is None:
+            return
+        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
+        target = max(0.0, min(maximum, mf4_time - times[idx]))
+        self.events_panel.spin_offset.setValue(target)
+        self.set_offset(target)
+        self.statusBar().showMessage(
+            f"synced: frame {idx} ↔ MF4 {mf4_time:.2f} s (offset {target:.2f} s)"
+        )
+
+    def _on_frame_changed(self, index: int) -> None:
+        self._sync_align_value()
+
+    def _sync_align_value(self) -> None:
+        if self.pack is None or self.mf4 is None:
+            return
+        spin = self.events_panel.spin_align
+        if spin.hasFocus():
+            return
+        times = self.pack.frame_times()
+        idx = self.viewer.frame_index
+        if 0 <= idx < len(times) and times[idx] is not None:
+            spin.blockSignals(True)
+            spin.setValue(self.offset + times[idx])
+            spin.blockSignals(False)
+
+    def _jump_to_frame(self, frame: int) -> None:
+        if self.pack is None:
+            return
+        frame = max(0, min(len(self.pack.frames) - 1, frame))
+        self.viewer.set_frame(frame)
+        self.left.select_frame(frame)
+
+    def export_events(self, options: dict) -> None:
+        if self.pack is None or self.mf4 is None or self.events_worker is not None:
+            return
+        events = options.get("events") or self.events
+        if not events:
+            QMessageBox.information(self, "pack-parser", "Detect events first.")
+            return
+        signals = None
+        if not options.get("all_signals", True):
+            signals = self.left.mf4.selected_signals()
+            if not signals:
+                QMessageBox.information(
+                    self, "pack-parser",
+                    "Tick the signals to export in the MF4 tab on the left, "
+                    "or choose “all MF4 signals”.",
+                )
+                return
+        start = str(Path(self.pack.path).parent)
+        folder = QFileDialog.getExistingDirectory(self, "Export events to folder", start)
+        if not folder:
+            return
+        self.events_panel.set_busy(True, "reading signals — this can take ~30 s ...")
+        self.events_panel.set_progress(0, len(events))
+        self.events_worker = EventExportWorker(
+            self.pack, self.mf4, events, folder, self.offset,
+            options.get("pre", 1.5), options.get("post", 1.5), signals, self,
+        )
+        self.events_worker.progress.connect(self.events_panel.set_progress)
+        self.events_worker.done.connect(self._events_exported)
+        self.events_worker.failed.connect(self._events_export_failed)
+        self.events_worker.start()
+
+    def _events_exported(self, manifest: dict) -> None:
+        self.events_worker = None
+        self.events_panel.set_busy(False)
+        self.events_panel.export_finished(manifest)
+        total = sum(e.get("frames", 0) for e in manifest.get("events", []))
+        self.statusBar().showMessage(
+            f"exported {len(manifest.get('events', []))} event(s), {total} frames"
+        )
+        if manifest.get("events") and total == 0:
+            QMessageBox.warning(
+                self, "pack-parser",
+                "The event windows contain no pack frames.\n\n"
+                "Pack and MF4 use different clocks: set “MF4 time at frame 0” "
+                "(or use Align to frame) so the event window overlaps the pack.",
+            )
+
+    def _events_export_failed(self, message: str) -> None:
+        self.events_worker = None
+        self.events_panel.set_busy(False)
+        self.events_panel.export_failed(message)
+        self.statusBar().showMessage("event export failed")
 
     def _close_progress(self) -> None:
         if self.worker is not None:
@@ -444,6 +742,16 @@ class MainWindow(QMainWindow):
         if self.pack is None:
             return
         self.export_panel.choose_and_export()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        for thread in (self.worker, self.mf4_worker, self.events_worker):
+            if thread is not None and thread.isRunning():
+                thread.requestInterruption()
+                thread.wait(2000)
+        if self.mf4 is not None:
+            self.mf4.close()
+            self.mf4 = None
+        super().closeEvent(event)
 
 
 def main(pack_path: str | None = None) -> int:
