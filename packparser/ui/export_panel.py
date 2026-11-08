@@ -79,23 +79,30 @@ class ExportPanel(QFrame):
         title = QLabel("Save data")
         title.setObjectName("sectionTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hint = QLabel("select data, then frames, then save")
+        self.hint = QLabel("Pick what to save, then the frames, then press Save data")
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         self.hint.setMinimumWidth(0)
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        def step_title(text: str) -> QLabel:
+            label = QLabel(text)
+            label.setObjectName("stepTitle")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            return label
 
         # step 1 - data
         self.chk_camera = QCheckBox("Camera images (JPEG)")
         self.chk_camera.setChecked(True)
         self.chk_camera.setToolTip("Write each frame's camera image as a .jpg")
-        self.chk_messages = QCheckBox("Protobuf messages (JSON)")
+        self.chk_messages = QCheckBox("Decoded messages (JSON)")
         self.chk_messages.setChecked(True)
         self.chk_messages.setToolTip("Write each frame's decoded message tree as JSON")
-        self.chk_raw = QCheckBox("Opaque blocks (.bin)")
+        self.chk_raw = QCheckBox("Raw blocks (BIN)")
         self.chk_raw.setToolTip("Write the raw protobuf bytes of every frame")
         step1 = QVBoxLayout()
-        step1.setSpacing(2)
-        step1.addWidget(QLabel("1. data"))
+        step1.setSpacing(3)
+        step1.addWidget(step_title("1 · What to save"))
         step1.addWidget(self.chk_camera)
         step1.addWidget(self.chk_messages)
         step1.addWidget(self.chk_raw)
@@ -106,7 +113,7 @@ class ExportPanel(QFrame):
         self.rb_all.setToolTip("Export every frame in the recording")
         self.rb_current = QRadioButton("Current frame")
         self.rb_current.setToolTip("Export only the frame shown in the viewer")
-        self.rb_range = QRadioButton("Range")
+        self.rb_range = QRadioButton("Frame range")
         self.rb_range.setToolTip("Export the inclusive frame range below")
         self.spin_from = QSpinBox()
         self.spin_to = QSpinBox()
@@ -116,13 +123,14 @@ class ExportPanel(QFrame):
             s.setToolTip("First and last frame of the range to export")
         range_row = QHBoxLayout()
         range_row.setSpacing(4)
+        range_row.addStretch(1)
         range_row.addWidget(self.spin_from)
         range_row.addWidget(QLabel("to"))
         range_row.addWidget(self.spin_to)
         range_row.addStretch(1)
         step2 = QVBoxLayout()
-        step2.setSpacing(2)
-        step2.addWidget(QLabel("2. frames"))
+        step2.setSpacing(3)
+        step2.addWidget(step_title("2 · Which frames"))
         step2.addWidget(self.rb_all)
         step2.addWidget(self.rb_current)
         step2.addWidget(self.rb_range)
@@ -135,7 +143,7 @@ class ExportPanel(QFrame):
         self.spin_to.valueChanged.connect(self._update_hint)
 
         # step 3 - save
-        self.btn_export = QPushButton("Save...")
+        self.btn_export = QPushButton("Save data…")
         self.btn_export.setObjectName("primary")
         self.btn_export.setToolTip(
             "Choose a destination folder and write the selected data"
@@ -157,26 +165,42 @@ class ExportPanel(QFrame):
         self.status.setWordWrap(True)
         self.status.setMinimumWidth(0)
 
-        step3 = QVBoxLayout()
-        step3.setSpacing(4)
-        step3.addWidget(QLabel("3. save"))
-        row = QHBoxLayout()
-        row.addWidget(self.btn_export)
-        row.addWidget(self.btn_open)
-        row.addWidget(self.btn_cancel)
-        step3.addLayout(row)
-        step3.addWidget(self.progress)
-        step3.addWidget(self.status)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        actions.addWidget(self.btn_export)
+        actions.addWidget(self.btn_open)
+        actions.addWidget(self.btn_cancel)
+        actions.addStretch(1)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.progress.setMaximumWidth(520)
 
         grid = QGridLayout()
-        grid.setContentsMargins(10, 8, 10, 8)
-        grid.setHorizontalSpacing(24)
-        grid.addWidget(title, 0, 0, 1, 3, Qt.AlignmentFlag.AlignHCenter)
-        grid.addWidget(self.hint, 1, 0, 1, 3, Qt.AlignmentFlag.AlignRight)
-        grid.addLayout(step1, 2, 0)
-        grid.addLayout(step2, 2, 1)
-        grid.addLayout(step3, 2, 2)
-        grid.setColumnStretch(2, 1)
+        grid.setContentsMargins(14, 10, 14, 10)
+        grid.setHorizontalSpacing(32)
+
+        def step_box(step: QVBoxLayout) -> QWidget:
+            holder = QWidget()
+            holder.setObjectName("stepHolder")
+            holder.setLayout(step)
+            return holder
+
+        grid.addWidget(title, 0, 0, 1, 2)
+        grid.addWidget(self.hint, 1, 0, 1, 2)
+        for column, step in enumerate((step1, step2)):
+            grid.addWidget(
+                step_box(step),
+                2,
+                column,
+                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
+            )
+        grid.addLayout(actions, 3, 0, 1, 2)
+        grid.addWidget(
+            self.progress, 4, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter
+        )
+        grid.addWidget(self.status, 5, 0, 1, 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         self.setLayout(grid)
         self._last_dir: str | None = None
 
@@ -224,10 +248,13 @@ class ExportPanel(QFrame):
             return
         channels = self.selected_channels()
         frames = self.selected_frames()
-        self.hint.setText(
-            f"{len(frames)} frames x {len(channels)} data type(s)"
-            if channels else "select at least one data type"
-        )
+        if not channels:
+            self.hint.setText("Tick at least one data type to save")
+            return
+        names = {"camera": "images", "messages": "messages", "raw": "raw blocks"}
+        data = " + ".join(names[channel] for channel in channels)
+        frames_text = "1 frame" if len(frames) == 1 else f"{len(frames)} frames"
+        self.hint.setText(f"{frames_text} · {data}")
 
     # -- export ------------------------------------------------------------
 
@@ -235,7 +262,7 @@ class ExportPanel(QFrame):
         if self.pack is None or self.worker is not None:
             return
         if not self.selected_channels():
-            self.status.setText("select at least one data type")
+            self.status.setText("Tick at least one data type before saving")
             return
         start = str(Path(self._last_dir) if self._last_dir else Path(self.pack.path).parent)
         folder = QFileDialog.getExistingDirectory(self, "Export to folder", start)
@@ -251,7 +278,7 @@ class ExportPanel(QFrame):
         self.progress.setValue(0)
         self.btn_export.setEnabled(False)
         self.btn_cancel.setEnabled(True)
-        self.status.setText("exporting...")
+        self.status.setText("Saving…")
         self.worker = ExportWorker(self.pack, folder, self.selected_channels(), frames, self)
         self.worker.progress.connect(lambda d, t: self.progress.setValue(d))
         self.worker.done.connect(lambda m: self._finish(m, folder))
@@ -267,7 +294,7 @@ class ExportPanel(QFrame):
         self._last_dir = folder
         w = manifest.get("written", {})
         self.status.setText(
-            f"saved {w.get('files', 0)} files, {w.get('bytes', 0) / 1048576:.1f} MB to {folder}"
+            f"Saved {w.get('files', 0)} files · {w.get('bytes', 0) / 1048576:.1f} MB\n{folder}"
         )
 
     def _fail(self, message: str) -> None:
@@ -275,12 +302,12 @@ class ExportPanel(QFrame):
         self.progress.setVisible(False)
         self.btn_export.setEnabled(True)
         self.btn_cancel.setEnabled(False)
-        self.status.setText("export failed: " + message)
+        self.status.setText("Export failed: " + message)
 
     def _cancel(self) -> None:
         if self.worker is not None:
             self.worker.requestInterruption()
-            self.status.setText("cancelling after current frame...")
+            self.status.setText("Cancelling after the current frame…")
 
     def _open_folder(self) -> None:
         if not self._last_dir:

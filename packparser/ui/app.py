@@ -339,7 +339,7 @@ class MainWindow(QMainWindow):
                                     "or a frame image to CSV/JSON/PNG")
         self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
                                     "signals, with jump-to-frame")
-        self.bottom.setMinimumHeight(110)
+        self.bottom.setMinimumHeight(150)
         self.bottom.setMaximumHeight(420)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -365,7 +365,7 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(0, 1)
         self.vsplit.setStretchFactor(1, 0)
         self._vsplit_sizes = self._saved_sizes(
-            self.settings.value("vsplit_sizes"), [690, 200]
+            self.settings.value("vsplit_sizes_v2"), [640, 260]
         )
         self.vsplit.setSizes(self._vsplit_sizes)
         self._sizes_applied = False
@@ -485,7 +485,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.6.1\n\n"
+            "pack-parser 0.6.2\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -928,7 +928,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         if self._sizes_applied:
             self.settings.setValue("split_sizes", self.split.sizes())
-            self.settings.setValue("vsplit_sizes", self.vsplit.sizes())
+            self.settings.setValue("vsplit_sizes_v2", self.vsplit.sizes())
         for thread in (self.worker, self.mf4_worker, self.events_worker):
             if thread is None or not thread.isRunning():
                 continue

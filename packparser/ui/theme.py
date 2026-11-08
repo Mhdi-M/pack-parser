@@ -20,6 +20,8 @@ QWidget {{
     font-size: 13px;
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
+QLabel, QCheckBox, QRadioButton, QGroupBox {{ background: transparent; }}
+QWidget#stepHolder {{ background: transparent; }}
 QFrame#panel {{
     background: {PANEL};
     border: 1px solid {BORDER};
@@ -29,6 +31,8 @@ QLabel#title {{ font-size: 26px; font-weight: 600; }}
 QLabel#subtitle, QLabel#muted {{ color: {MUTED}; }}
 QLabel#sectionTitle {{ font-size: 14px; font-weight: 700; color: {TEXT};
     padding: 2px 0 4px 0; }}
+QLabel#stepTitle {{ font-size: 13px; font-weight: 600; color: {TEXT};
+    padding: 2px 0; }}
 QPushButton {{
     background: {PANEL_ALT};
     border: 1px solid {BORDER};
@@ -67,6 +71,19 @@ QHeaderView::section {{
     border-right: 1px solid {BORDER};
     border-bottom: 1px solid {BORDER};
     padding: 4px 6px;
+}}
+QGroupBox {{
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    margin-top: 12px;
+    padding: 8px 8px 4px 8px;
+}}
+QGroupBox::title {{
+    subcontrol-origin: margin;
+    subcontrol-position: top center;
+    padding: 0 6px;
+    color: {TEXT};
+    font-weight: 600;
 }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; border-radius: 6px; }}
 QTabBar::tab {{

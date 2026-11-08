@@ -13,7 +13,7 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.6.1 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+v0.6.2 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
 MF4 as an optional extra. It adds a **CAN** tab with every decoded channel value
 per frame, selected-row CSV export, MF4-authoritative event windows, a corrected
 3D view, and an agent key that is not stored unless you tick **Remember on this
@@ -127,12 +127,17 @@ first active frame. They are indicators only — the app cannot actuate a car.
   itself: jump to a frame by index, time, AEB/FCW/LDW, speed, distance or any
   channel value; switch tabs; play/pause; select or hide objects; open packs and
   MF4 files; calculate statistics; write reports, CSV, JPEG and event folders.
-  A saved key connects automatically at startup.
-* **Bottom** — two tabs:
-  * **Save data** — choose data (camera / messages / opaque blocks), choose frames
-    (all / current / range), then **Save...**;
-  * **Events** — detect AEB/FCW/LDW, jump to the mapped frame, sync the clocks and
-    **Export events...**.
+  A remembered key (only when **Remember key on this PC** is ticked) connects
+  automatically at startup.
+* **Bottom** — two tabs, each with a centered section title:
+  * **Save data** — two centered steps (**1 · What to save**, **2 · Which frames**),
+    then **Save data…**, **Open folder** and **Cancel** in one centered row, with a
+    live summary of what will be written under the title;
+  * **Events** — the title carries the window count, **Load MF4...** shows the
+    attached file on one line, **Show: AEB / FCW / LDW** with **Detect events**
+    lists the windows (centered columns, double-click to jump), the **Sync:** row
+    holds the clock offset and align controls, and the **Export options** box has
+    before/after padding, signal choice and progress.
 
 * **Panels** — the left column, the viewer and the agent are one draggable
   splitter; the bottom dock is a second one. Sizes are remembered between

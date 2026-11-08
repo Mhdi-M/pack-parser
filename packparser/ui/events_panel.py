@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -45,6 +46,10 @@ class EventsPanel(QWidget):
         self._frames: dict[int, int] = {}
         self._offset = 0.0
 
+        self.title = QLabel("Events")
+        self.title.setObjectName("sectionTitle")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         # -- header row ----------------------------------------------------
         self.btn_load = QPushButton("Load MF4...")
         self.btn_load.setObjectName("primary")
@@ -53,10 +58,16 @@ class EventsPanel(QWidget):
             "signal values come from it."
         )
         self.btn_load.clicked.connect(self.loadRequested)
-        self.lbl_file = QLabel("no MF4 loaded — load one to detect and export events")
+        self.lbl_file = QLabel("No MF4 loaded — load one to detect and export events")
         self.lbl_file.setObjectName("muted")
         self.lbl_file.setWordWrap(True)
         self.lbl_file.setMinimumWidth(0)
+        self.lbl_file.setWordWrap(False)
+        self.lbl_file.setMaximumWidth(420)
+        self.lbl_file.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+        )
+        self.lbl_file.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.spin_offset = QDoubleSpinBox()
         self.spin_offset.setRange(0.0, 10000.0)
@@ -90,8 +101,11 @@ class EventsPanel(QWidget):
         # -- detection row -------------------------------------------------
         self.kind_boxes: dict[str, QCheckBox] = {}
         kinds_row = QHBoxLayout()
-        kinds_row.setSpacing(6)
-        kinds_row.addWidget(QLabel("events:"))
+        kinds_row.setSpacing(10)
+        kinds_row.addStretch(1)
+        kinds_label = QLabel("Show:")
+        kinds_label.setObjectName("muted")
+        kinds_row.addWidget(kinds_label)
         for kind in ("AEB", "FCW", "LDW"):
             box = QCheckBox(kind)
             box.setChecked(True)
@@ -101,7 +115,8 @@ class EventsPanel(QWidget):
             )
             self.kind_boxes[kind] = box
             kinds_row.addWidget(box)
-        self.btn_detect = QPushButton("Detect")
+        self.btn_detect = QPushButton("Detect events")
+        self.btn_detect.setEnabled(False)
         self.btn_detect.setToolTip(
             "Find interventions in the MF4 decision signals; each row is one window"
         )
@@ -110,19 +125,18 @@ class EventsPanel(QWidget):
                 [k for k, b in self.kind_boxes.items() if b.isChecked()]
             )
         )
-        self.lbl_detect = QLabel("")
-        self.lbl_detect.setObjectName("muted")
         kinds_row.addWidget(self.btn_detect)
-        kinds_row.addWidget(self.lbl_detect)
         kinds_row.addStretch(1)
 
         # -- table ----------------------------------------------------------
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            ["event", "source signal", "start s", "end s", "duration s",
-             "samples", "frame", "frames exported"]
+            ["Event", "Source signal", "Start s", "End s", "Duration s",
+             "Samples", "Frame", "Frames saved"]
         )
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -136,6 +150,7 @@ class EventsPanel(QWidget):
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
         self.table.cellDoubleClicked.connect(self._jump)
+        self.table.setMinimumHeight(70)
 
         # -- export column ---------------------------------------------------
         self.spin_pre = QDoubleSpinBox()
@@ -174,29 +189,36 @@ class EventsPanel(QWidget):
         self.lbl_export = QLabel("")
         self.lbl_export.setObjectName("muted")
         self.lbl_export.setWordWrap(True)
+        self.lbl_export.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         opts = QVBoxLayout()
         opts.setSpacing(3)
         pre_row = QHBoxLayout()
         pre_row.setSpacing(4)
+        pre_row.addStretch(1)
         pre_row.addWidget(QLabel("before"))
         pre_row.addWidget(self.spin_pre)
         pre_row.addWidget(QLabel("after"))
         pre_row.addWidget(self.spin_post)
         pre_row.addStretch(1)
         opts.addLayout(pre_row)
-        opts.addWidget(self.rb_all)
-        opts.addWidget(self.rb_sel)
-        opts.addWidget(self.btn_export)
+        signal_row = QHBoxLayout()
+        signal_row.setSpacing(12)
+        signal_row.addStretch(1)
+        signal_row.addWidget(self.rb_all)
+        signal_row.addWidget(self.rb_sel)
+        signal_row.addStretch(1)
+        opts.addLayout(signal_row)
+        opts.addWidget(self.btn_export, 0, Qt.AlignmentFlag.AlignHCenter)
         opts.addWidget(self.progress)
-        opts.addWidget(self.lbl_export)
-        opts_box = QGroupBox("export")
+        opts_box = QGroupBox("Export options")
+        opts_box.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         opts_box.setLayout(opts)
 
         left = QVBoxLayout()
         left.setSpacing(4)
-        left.addLayout(kinds_row)
         left.addWidget(self.table, 1)
+        left.addWidget(self.lbl_export)
 
         body = QHBoxLayout()
         body.setSpacing(10)
@@ -204,14 +226,22 @@ class EventsPanel(QWidget):
         body.addWidget(opts_box)
 
         head = QHBoxLayout()
-        head.setSpacing(6)
+        head.setSpacing(8)
+        head.addStretch(1)
         head.addWidget(self.btn_load)
-        head.addWidget(self.lbl_file, 1)
+        head.addWidget(self.lbl_file)
+        head.addStretch(1)
 
         sync = QHBoxLayout()
         sync.setSpacing(6)
+        sync.addStretch(1)
+        sync_label = QLabel("Sync:")
+        sync_label.setObjectName("muted")
+        sync.addWidget(sync_label)
         sync.addWidget(btn_center)
-        sync.addWidget(QLabel("MF4 time at frame 0"))
+        offset_label = QLabel("offset")
+        offset_label.setToolTip("MF4 time that corresponds to pack frame 0")
+        sync.addWidget(offset_label)
         sync.addWidget(self.spin_offset)
         sync.addSpacing(8)
         sync.addWidget(QLabel("align:"))
@@ -220,9 +250,11 @@ class EventsPanel(QWidget):
         sync.addStretch(1)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setContentsMargins(8, 4, 8, 4)
         lay.setSpacing(4)
+        lay.addWidget(self.title)
         lay.addLayout(head)
+        lay.addLayout(kinds_row)
         lay.addLayout(sync)
         lay.addLayout(body, 1)
 
@@ -241,17 +273,21 @@ class EventsPanel(QWidget):
         self.events = []
         self._frames = {}
         self.table.setRowCount(0)
+        self.btn_detect.setEnabled(recording is not None)
+        self.title.setText("Events")
         if recording is None:
-            self.lbl_file.setText("no MF4 loaded — load one to detect and export events")
+            self.lbl_file.setText("No MF4 loaded — load one to detect and export events")
+            self.lbl_file.setToolTip("")
         else:
             start = recording.start_time
-            self.lbl_file.setText(
-                f"{recording.path.name} · {recording.duration():.1f} s · "
-                f"{len(recording.signal_names())} channels"
-                + (f" · start {start:%H:%M:%S}" if start else "")
-            )
+            seconds = recording.duration()
+            channels = len(recording.signal_names())
+            details = f"{recording.path.name} · {seconds:.1f} s · {channels} channels"
+            if start:
+                details += f" · start {start:%H:%M:%S}"
+            self.lbl_file.setText(recording.path.name)
+            self.lbl_file.setToolTip(details)
         self.btn_export.setEnabled(False)
-        self.lbl_detect.setText("")
         self.lbl_export.setText("")
         self._update_export_hint()
 
@@ -282,10 +318,12 @@ class EventsPanel(QWidget):
             ]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if col in (2, 3, 4, 5, 6):
+                if col == 1:
                     item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
                     )
+                else:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == 0:
                     item.setForeground(QColor(
                         {"AEB": "#ff7b72", "FCW": "#e3b341", "LDW": "#4f9cf9"}.get(
@@ -298,7 +336,10 @@ class EventsPanel(QWidget):
                         f"({event.samples} active samples)"
                     )
                 self.table.setItem(row, col, item)
-        self.lbl_detect.setText(f"{len(events)} event(s)")
+        if events:
+            self.title.setText(f"Events · {len(events)} window(s)")
+        else:
+            self.title.setText("Events · no windows found")
         self.btn_export.setEnabled(bool(events))
         self._update_export_hint()
 
@@ -325,7 +366,7 @@ class EventsPanel(QWidget):
         self._fill_frames()
 
     def set_busy(self, busy: bool, text: str = "") -> None:
-        self.btn_detect.setEnabled(not busy)
+        self.btn_detect.setEnabled(not busy and self.recording is not None)
         self.btn_load.setEnabled(not busy)
         self.btn_export.setEnabled(bool(self.events) and not busy)
         if text:
@@ -341,7 +382,7 @@ class EventsPanel(QWidget):
         self.btn_export.setEnabled(bool(self.events))
         for row, entry in enumerate(manifest.get("events", [])):
             if row < self.table.rowCount():
-                item = self.table.item(row, 5)
+                item = self.table.item(row, 7)
                 if item is not None:
                     item.setText(str(entry.get("frames", 0)))
         total = sum(e.get("frames", 0) for e in manifest.get("events", []))
