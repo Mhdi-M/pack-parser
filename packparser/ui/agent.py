@@ -14,7 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -37,8 +39,12 @@ from ..pack import Pack
 #: variables when the company moves the endpoint.
 COMPANY_BASE = os.environ.get("PACKPARSER_AI_BASE", "http://220.248.29.42:23040/v1")
 COMPANY_MODEL = os.environ.get("PACKPARSER_AI_MODEL", "deepseek/deepseek-flash")
+#: Where each person signs in to copy their own token.
+COMPANY_PORTAL = os.environ.get("PACKPARSER_AI_PORTAL", "https://litellm.sw-motion.cn/")
 PUBLIC_BASE = "https://api.deepseek.com"
 PUBLIC_MODEL = "deepseek-chat"
+PUBLIC_SIGNUP = "https://platform.deepseek.com/sign_up"
+PUBLIC_KEYS = "https://platform.deepseek.com/api_keys"
 
 DEFAULT_BASE = COMPANY_BASE
 DEFAULT_MODEL = COMPANY_MODEL
@@ -66,6 +72,20 @@ def default_user_name() -> str:
     if value.islower():
         value = value[:1].upper() + value[1:]
     return value
+
+
+def signup_url(base: str) -> str:
+    """Where to create a key for this address, or an empty string if unknown."""
+    value = (base or "").lower()
+    if "deepseek.com" in value:
+        return PUBLIC_SIGNUP
+    if (
+        "sw-motion" in value
+        or "litellm" in value
+        or "220.248.29.42" in value
+    ):
+        return COMPANY_PORTAL
+    return ""
 
 
 # -- frame conditions -------------------------------------------------------
@@ -1520,6 +1540,10 @@ def _opener():
     return urllib.request.build_opener()
 
 
+class NonJsonResponse(Exception):
+    """The server answered 200 but with a web page instead of API JSON."""
+
+
 def _request(url: str, key: str, payload: dict | None = None, timeout: int = 30):
     headers = {"Content-Type": "application/json"}
     if key:
@@ -1528,7 +1552,19 @@ def _request(url: str, key: str, payload: dict | None = None, timeout: int = 30)
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method="POST" if data else "GET")
     with _opener().open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        body = resp.read().decode("utf-8", "replace")
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as exc:
+        head = body.lstrip()[:200].lower()
+        if head.startswith("<!doctype") or "<html" in head:
+            raise NonJsonResponse(
+                f"{url} answered with a web page, not the API. "
+                "Check the address (the API usually ends in /v1)."
+            ) from exc
+        raise NonJsonResponse(
+            f"{url} answered with something that is not JSON."
+        ) from exc
 
 
 def probe_connection(key: str, base: str, model: str = "") -> str:
@@ -1542,6 +1578,9 @@ def probe_connection(key: str, base: str, model: str = "") -> str:
         try:
             _request(url, key, timeout=20)
             return ""
+        except NonJsonResponse as exc:
+            last = str(exc)
+            continue
         except urllib.error.HTTPError as exc:
             last = describe_error(exc, base)
             if exc.code == 404:
@@ -1707,7 +1746,8 @@ class AgentPanel(QWidget):
         self.base_edit.setPlaceholderText("company gateway, or https://api.deepseek.com")
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key_edit.setPlaceholderText("API key (sk-...)")
+        self.key_edit.setPlaceholderText("your personal API key (sk-...)")
+        self.key_edit.setClearButtonEnabled(True)
         self.key_edit.setText(
             self.settings.value("api_key", "", type=str) or os.environ.get("DEEPSEEK_API_KEY", "")
         )
@@ -1737,22 +1777,41 @@ class AgentPanel(QWidget):
         key_row.addWidget(self.btn_show)
 
         self.btn_company = QPushButton("Company")
-        self.btn_company.setToolTip("Fill the SW Motion gateway and its DeepSeek model")
+        self.btn_company.setToolTip(
+            "SW Motion gateway — get your personal token at litellm.sw-motion.cn"
+        )
         self.btn_company.clicked.connect(lambda: self._preset(COMPANY_BASE, COMPANY_MODEL))
         self.btn_public = QPushButton("DeepSeek")
-        self.btn_public.setToolTip("Fill the public DeepSeek API")
+        self.btn_public.setToolTip("Public DeepSeek API with your own key")
         self.btn_public.clicked.connect(lambda: self._preset(PUBLIC_BASE, PUBLIC_MODEL))
+        self.btn_get_key = QPushButton("Get key")
+        self.btn_get_key.setToolTip(
+            "Open the company portal or the DeepSeek signup page to create your own key"
+        )
+        self.btn_get_key.clicked.connect(self._get_key)
+        self.btn_forget = QPushButton("Forget key")
+        self.btn_forget.setToolTip("Remove this key from this Windows account")
+        self.btn_forget.clicked.connect(self._forget_key)
         self.btn_connect = QPushButton("Connect")
         self.btn_connect.setObjectName("primary")
         self.btn_connect.clicked.connect(self.connect_agent)
+        self.base_edit.returnPressed.connect(self.connect_agent)
+        self.key_edit.returnPressed.connect(self.connect_agent)
 
         preset_row = QHBoxLayout()
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.setSpacing(6)
         preset_row.addWidget(self.btn_company)
         preset_row.addWidget(self.btn_public)
+        preset_row.addWidget(self.btn_get_key)
         preset_row.addStretch(1)
-        preset_row.addWidget(self.btn_connect)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(6)
+        action_row.addWidget(self.btn_forget)
+        action_row.addStretch(1)
+        action_row.addWidget(self.btn_connect)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -1769,6 +1828,7 @@ class AgentPanel(QWidget):
         form_lay.setSpacing(6)
         form_lay.addLayout(form)
         form_lay.addLayout(preset_row)
+        form_lay.addLayout(action_row)
         self.form_box = form_box
 
         card = QFrame()
@@ -1785,10 +1845,13 @@ class AgentPanel(QWidget):
         self.chat.setOpenExternalLinks(True)
         self.chat.setStyleSheet("QTextBrowser { padding: 8px; }")
         self.chat.setHtml(
-            "<p style='color:#9aa2ad'>Paste the company DeepSeek key above and press "
-            "<b>Connect</b>. The agent can read every pack and MF4 value, move the viewer, "
-            "switch tabs, select or hide objects, search frames by condition, calculate "
-            "statistics and write files.</p>"
+            "<p style='color:#9aa2ad'>Paste <b>your own</b> API key above and press "
+            "<b>Connect</b>: a personal SW Motion token from litellm.sw-motion.cn, or "
+            "your free DeepSeek account key. No key ships with the app — each person "
+            "connects their own, and <b>Forget key</b> removes it from this PC. The "
+            "agent can read every pack and MF4 value, move the viewer, switch tabs, "
+            "select or hide objects, search frames by condition, calculate statistics "
+            "and write files.</p>"
         )
 
         self.input = QPlainTextEdit()
@@ -1878,9 +1941,10 @@ class AgentPanel(QWidget):
     def _preset(self, base: str, model: str) -> None:
         self.base_edit.setText(base)
         self.model_box.setCurrentText(model)
+        self.form_box.setVisible(True)
         self._status_kind = "hint"
         self._update_ready()
-        self._set_status(f"preset: {model} @ {base} — paste the key and press Connect")
+        self._set_status(f"preset: {model} @ {base} — paste your key and press Connect")
 
     def _paint_dot(self) -> None:
         color = {
@@ -1896,6 +1960,55 @@ class AgentPanel(QWidget):
         self.btn_settings.setText("Done" if shown else "Change")
         if shown:
             self.key_edit.setFocus()
+
+    def _open_url(self, url: str) -> None:
+        if QDesktopServices.openUrl(QUrl(url)):
+            self._set_status(
+                f"opened {url} — sign in, copy your personal token and paste it here"
+            )
+        else:
+            self._set_status(f"could not open a browser; visit {url}", "error")
+
+    def _get_key(self) -> None:
+        url = signup_url(self.base_edit.text())
+        if url:
+            self._open_url(url)
+        else:
+            self._set_status(
+                "open your provider's dashboard, create a key and paste it in the key field"
+            )
+
+    def _forget_key(self) -> None:
+        self.key_edit.clear()
+        self.settings.remove("api_key")
+        self.settings.sync()
+        self.connected = False
+        self.form_box.setVisible(True)
+        self.btn_settings.setVisible(False)
+        self._update_ready()
+        self._set_status(
+            "key removed from this PC — paste your own key to connect again"
+        )
+
+    def _no_key_help(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Connect your own API key")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
+            "No API key yet — every person connects their own.\n\n"
+            "Company: sign in with your SW Motion account at litellm.sw-motion.cn, "
+            "copy your personal token, paste it here and press Connect.\n\n"
+            "No company account? Create a free DeepSeek account and API key at "
+            "platform.deepseek.com, then use the DeepSeek preset."
+        )
+        company = box.addButton("Company portal", QMessageBox.ButtonRole.AcceptRole)
+        free = box.addButton("DeepSeek signup", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is company:
+            self._open_url(COMPANY_PORTAL)
+        elif box.clickedButton() is free:
+            self._open_url(PUBLIC_SIGNUP)
 
     def _refresh_identity(self) -> None:
         name = self.name_edit.text().strip() or default_user_name()
@@ -1929,17 +2042,20 @@ class AgentPanel(QWidget):
         self.btn_company.setEnabled(not busy)
         self.btn_public.setEnabled(not busy)
         self._refresh_identity()
+        if self.connected:
+            self._set_status(
+                f"connected · {self.model_box.currentText()} @ "
+                f"{self.base_edit.text().rstrip('/')}",
+                "ok",
+            )
+            return
         if self._status_kind not in ("hint", "busy"):
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
-        if self.connected:
+        if not key and not local:
             self._set_status(
-                f"connected · {self.model_box.currentText()} @ {base}", "ok"
-            )
-        elif not key and not local:
-            self._set_status(
-                "paste the company API key (or your own), then press Connect"
+                "paste your personal API key — or press Get key to create one"
             )
         elif base == COMPANY_BASE:
             self._set_status("company gateway ready · press Connect")
@@ -1958,12 +2074,13 @@ class AgentPanel(QWidget):
         self.settings.setValue("base_url", base)
         self.settings.setValue("model", self.model_box.currentText())
         self.settings.setValue("user_name", self.name_edit.text().strip())
-        if not key and "api.deepseek.com" in base:
+        local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
+        if not key and not local:
             self._set_status(
-                "enter an API key first (platform.deepseek.com → API keys), then press Connect",
-                "error",
+                "paste your own API key, or press Get key to create one", "error"
             )
-            self._update_ready()
+            self.form_box.setVisible(True)
+            self._no_key_help()
             return
         self._set_status(f"checking {base} ...", "busy")
         self.connector = ConnectWorker(key, base, self.model_box.currentText(), self)
@@ -2060,7 +2177,8 @@ class AgentPanel(QWidget):
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
         if not key and not local:
-            self._set_status("paste the API key first, then press Connect", "error")
+            self._set_status("paste your own API key, or press Get key to create one", "error")
+            self._no_key_help()
             return
         self.input.clear()
         self._append("you", text, "#4f9cf9")

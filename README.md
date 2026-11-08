@@ -13,8 +13,9 @@ lane-departure events.
 
 ## Status
 
-v0.5 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
-MF4 as an optional extra:
+v0.5.1 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+MF4 as an optional extra. Each user connects the agent with their own API key —
+see [Agent connection](#agent-connection).
 
 | data | status |
 | --- | --- |
@@ -105,9 +106,13 @@ Above the tabs: **Play/Pause** (Space) for the video replay, and the
 **AEB / FCW / LDW** buttons. AEB and FCW light up from the pack's `aeb_flag`
 channel; LDW comes from the MF4 when one is loaded. Clicking one jumps to its
 first active frame. They are indicators only — the app cannot actuate a car.
-* **Right** — the agent panel. A connection card takes the company DeepSeek
-  key (**Company** preset), a personal key (**DeepSeek** preset) or any
-  OpenAI-compatible gateway, plus your **name**. Press **Connect**; the dot turns
+* **Right** — the agent panel. The connection card takes **your own** API key:
+  paste a personal SW Motion token from <https://litellm.sw-motion.cn/> (the
+  **Company** preset) or your free DeepSeek account key (**DeepSeek** preset), add
+  your **name** and press **Connect**. No key is built into the app, so every person
+  connects their own and nothing is shared through the repository. **Get key** opens
+  the right signup/portal page; **Forget key** removes the key from this Windows
+  account. Pressing **Connect** without a key offers both routes. The dot turns
   green and the header reads **Hello <name>@SWMotion**. The agent then answers
   general questions, reads every pack value and MF4 signal, and operates the app
   itself: jump to a frame by index, time, AEB/FCW/LDW, speed, distance or any
@@ -137,7 +142,27 @@ model:
 | **Company** | `http://220.248.29.42:23040/v1` (SW Motion gateway) | `deepseek/deepseek-flash` |
 | **DeepSeek** | `https://api.deepseek.com` | `deepseek-chat` |
 
-Override the company preset with `PACKPARSER_AI_BASE` / `PACKPARSER_AI_MODEL`.
+Overriding the company preset with `PACKPARSER_AI_BASE` / `PACKPARSER_AI_MODEL` /
+`PACKPARSER_AI_PORTAL` is optional — the defaults work out of the box.
+
+**Each person connects their own key.** Nothing is shipped in the repository or
+the executable: the key is written only to that Windows user's `QSettings`
+(HKCU registry) and is never shown in the chat, the status line or the greeting.
+Use **Forget key** before handing the machine to someone else, or delete the value
+from the registry. To get a key:
+
+| who | where | how |
+| --- | --- | --- |
+| SW Motion staff | <https://litellm.sw-motion.cn/> | sign in, copy **your** token |
+| anyone | <https://platform.deepseek.com/sign_up> | create an account, then a key at `/api_keys` |
+
+| button | what it does |
+| --- | --- |
+| **Company** | fills the SW Motion gateway and `deepseek/deepseek-flash` |
+| **DeepSeek** | fills `https://api.deepseek.com` and `deepseek-chat` |
+| **Get key** | opens the portal or signup page for the current address |
+| **Forget key** | clears the key from this Windows account and disconnects |
+| **Connect** | verifies the address, key and model; with no key it offers both routes |
 
 | field | meaning |
 | --- | --- |
@@ -151,9 +176,11 @@ the address and tells you to paste the key itself. Errors are reported with a
 hint: 401 (key rejected), 402 (balance), 403 (permission), 404 (wrong base, try
 `/v1`), 429 (rate limit), DNS/TLS/timeout. `PROXY_URL` / `HTTPS_PROXY` are used
 automatically. If a model rejects function calling, the panel retries as plain chat.
-The key is stored in `QSettings` for the next session. The name is stored too:
-after a successful probe the dot is green and the header reads
-`Hello <name>@SWMotion`, with the model and endpoint on the line below.
+The key is stored in that Windows user's `QSettings` only — never in the repo —
+for the next session. The name is stored too: after a successful probe the dot is
+green and the header reads `Hello <name>@SWMotion`, with the model and endpoint on
+the line below. Responses that are HTML (a web page instead of API JSON) are
+rejected, so the SPA portal cannot be mistaken for a working API.
 
 The agent drives the app through tools — ask for the action instead of doing the
 clicks yourself:
