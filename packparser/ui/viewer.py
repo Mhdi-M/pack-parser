@@ -22,10 +22,14 @@ from PySide6.QtWidgets import (
 from .. import proto
 from ..objects import BOX3D_EDGES
 from ..pack import Pack, jpeg_size
+from ..tracks import TrackIndex
 from . import theme
 from .bev import CLASS_COLORS, BevWidget, EventBar, ObjectTable, Scene3D, box_uid
 from .can_panel import CanPanel
+from .compare_panel import ComparePanel
+from .join_panel import JoinPanel
 from .signals import SignalsPanel
+from .timeline import TimelineStrip
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
 
@@ -330,6 +334,7 @@ class Viewer(QWidget):
     frameChanged = Signal(int)
     mf4Requested = Signal()
     objectSelected = Signal(object)
+    compareRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -339,6 +344,7 @@ class Viewer(QWidget):
         self.frame_index = 0
         self._objects_cache: dict[int, list] = {}
         self.selected_id: int | None = None
+        self.track_index: TrackIndex | None = None
 
         self.canvas = ImageCanvas()
         self.tree = MessageTree()
@@ -349,6 +355,9 @@ class Viewer(QWidget):
         self.signals = SignalsPanel()
         self.can_panel = CanPanel()
         self.event_bar = EventBar()
+        self.timeline = TimelineStrip()
+        self.compare_panel = ComparePanel()
+        self.join_panel = JoinPanel()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
@@ -359,6 +368,8 @@ class Viewer(QWidget):
         self.tabs.addTab(self.signals, "Signals")
         self.tabs.addTab(self.tree, "Message")
         self.tabs.addTab(self.overview, "Pack")
+        self.tabs.addTab(self.compare_panel, "Compare")
+        self.tabs.addTab(self.join_panel, "Join")
         self.tabs.setTabToolTip(0, "Camera image with the pack's pixel boxes and 3D box edges.")
         self.tabs.setTabToolTip(1, "Every decoded pack channel value for this frame "
                                    "(speed, yaw, objects, lanes, flags); filter and save to CSV.")
@@ -368,6 +379,8 @@ class Viewer(QWidget):
         self.tabs.setTabToolTip(5, "MF4 signals: search 5k+ channels, see live values and save CSV.")
         self.tabs.setTabToolTip(6, "Raw protobuf field tree of the current frame message.")
         self.tabs.setTabToolTip(7, "Recording summary: frames, channels, gaps and sizes.")
+        self.tabs.setTabToolTip(8, "Compare two packs: speed, yaw, objects and event windows.")
+        self.tabs.setTabToolTip(9, "Joined table: pack values plus selected CAN and MF4 signals.")
         self.tabs.currentChanged.connect(self._tab_changed)
 
         self.btn_fit = QPushButton("Fit")
@@ -445,6 +458,8 @@ class Viewer(QWidget):
         self.bev.objectClicked.connect(self._select_object)
         self.scene3d.objectClicked.connect(self._select_object)
         self.event_bar.jumpRequested.connect(self._jump_event)
+        self.timeline.seekRequested.connect(self._seek_time)
+        self.compare_panel.openRequested.connect(self.compareRequested)
 
         from PySide6.QtCore import QTimer
 
@@ -464,6 +479,7 @@ class Viewer(QWidget):
         lay.addLayout(bar)
         lay.addLayout(box_row)
         lay.addWidget(self.tabs, 1)
+        lay.addWidget(self.timeline)
         lay.addWidget(self.slider)
 
     # -- api ---------------------------------------------------------------
@@ -471,10 +487,14 @@ class Viewer(QWidget):
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
         self._objects_cache.clear()
+        self.track_index = TrackIndex(pack) if pack is not None else None
         self.play_timer.stop()
         self.btn_play.setChecked(False)
         self.overview.set_pack(pack)
         self.can_panel.set_pack(pack)
+        self.timeline.set_pack(pack)
+        self.compare_panel.set_pack(pack)
+        self.join_panel.set_pack(pack)
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
         self.slider.setValue(0)
@@ -490,8 +510,33 @@ class Viewer(QWidget):
         self._objects_cache.clear()
         self.tabs.setTabEnabled(5, mf4 is not None)
         self.can_panel.set_context(mf4, offset)
+        self.timeline.set_offset(offset)
+        self.join_panel.set_context(mf4, offset)
         if self.pack is not None:
             self._load_objects(self.frame_index)
+
+    def set_events(self, events, offset: float | None = None) -> None:
+        self.timeline.set_events(events, offset)
+
+    def set_reviews(self, reviews: dict | None) -> None:
+        self.timeline.set_reviews(reviews)
+
+    def set_tab(self, index: int) -> None:
+        self.tabs.setCurrentIndex(max(0, min(self.tabs.count() - 1, int(index))))
+
+    def _seek_time(self, pack_time: float) -> None:
+        if self.pack is None:
+            return
+        times = self.pack.frame_times()
+        best = None
+        for index, stamp in enumerate(times):
+            if stamp is None:
+                continue
+            delta = abs(float(stamp) - float(pack_time))
+            if best is None or delta < best[0]:
+                best = (delta, index)
+        if best is not None:
+            self.set_frame(best[1])
 
     def step(self, delta: int) -> None:
         if self.pack is None:
@@ -525,6 +570,9 @@ class Viewer(QWidget):
         self.slider.setValue(index)
         self.slider.blockSignals(False)
         self._load_objects(index)
+        self.timeline.set_frame(index)
+        if self.tabs.currentIndex() == 9:
+            self.join_panel.set_current_frame(index)
         current = self.tabs.currentIndex()
         if current == 1 and not self.play_timer.isActive():
             self.can_panel.set_frame(index)
@@ -617,6 +665,7 @@ class Viewer(QWidget):
         self.scene3d.clear()
         self.event_bar.set_state({}, {})
         self.signals.set_time(None)
+        self.timeline.set_pack(None)
         self.tabs.setTabText(2, "Objects")
         self.tabs.setTabText(3, "BEV")
         self.tabs.setTabText(4, "3D")
@@ -674,17 +723,34 @@ class Viewer(QWidget):
         signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
         self.signals.set_time(signal_time)
 
-        self.objects.set_objects(boxes)
+        ages: dict[int, float] = {}
+        trails: dict[int, list] = {}
+        if boxes and self.track_index is not None:
+            try:
+                for box in boxes:
+                    uid = box_uid(box)
+                    age = self.track_index.age_seconds(index, uid, max_seconds=3.0)
+                    if age is not None:
+                        ages[uid] = age
+                    trail = self.track_index.trail(index, uid, seconds=2.0, step=2)
+                    if len(trail) >= 2:
+                        trails[uid] = trail
+            except Exception:  # noqa: BLE001 - trails must never blank the view
+                ages, trails = {}, {}
+
+        self.objects.set_objects(boxes, ages)
         hidden = self.objects.hidden_ids()
         self.canvas.set_boxes(boxes)
         self.canvas.set_hidden(hidden)
         self.canvas.set_selected(self.selected_id)
         self.bev.set_scene(boxes, t, lanes=lanes, ego=ego,
                            margins=margins, active=active)
+        self.bev.set_trails(trails)
         self.bev.set_hidden(hidden)
         self.bev.set_selected(self.selected_id)
         self.scene3d.set_scene(boxes, t, lanes=lanes, ego=ego,
                                margins=margins, active=active)
+        self.scene3d.set_trails(trails)
         self.scene3d.set_hidden(hidden)
         self.scene3d.set_selected(self.selected_id)
         self.event_bar.set_state(active, counts)

@@ -15,6 +15,7 @@ as `gap` records instead of guessing. That is deliberate - a gap is a known unkn
 
 from __future__ import annotations
 
+import os
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,9 +161,19 @@ class ScanCancelled(RuntimeError):
     pass
 
 
-def read_pack(path: str | Path, progress=None, cancelled=None) -> PackData:
+def read_pack(path: str | Path, progress=None, cancelled=None, use_cache: bool = True,
+              index_dir: str | Path | None = None) -> PackData:
     path = Path(path)
     size = path.stat().st_size
+    if use_cache and not os.environ.get("PACK_PARSER_NO_INDEX"):
+        from . import pack_index
+
+        cached = pack_index.load(path, directory=index_dir)
+        if cached is not None:
+            _fill_payloads(path, cached, size)
+            if progress is not None:
+                progress(size, size)
+            return cached
     # Large recordings are scanned through a memory map; payload bytes are still
     # copied out record by record, so the map can be released afterwards.
     fh = None
@@ -176,8 +187,42 @@ def read_pack(path: str | Path, progress=None, cancelled=None) -> PackData:
         data = path.read_bytes()
     try:
         if size >= PARALLEL_SCAN_BYTES and mm is None:
-            return _scan_parallel(path, size, data, progress, cancelled)
-        return _scan(path, data, progress, cancelled)
+            result = _scan_parallel(path, size, data, progress, cancelled)
+        else:
+            result = _scan(path, data, progress, cancelled)
+        if use_cache and not os.environ.get("PACK_PARSER_NO_INDEX"):
+            from . import pack_index
+
+            pack_index.save(path, result, directory=index_dir)
+        return result
+    finally:
+        if mm is not None:
+            mm.close()
+        if fh is not None:
+            fh.close()
+
+
+def _fill_payloads(path: Path, data: PackData, size: int) -> None:
+    """Read cached record payloads from the file (no re-scan)."""
+    fh = None
+    mm = None
+    if size > 256 * 1024 * 1024:
+        import mmap
+
+        fh = open(path, "rb")
+        mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        raw = mm
+    else:
+        raw = path.read_bytes()
+    try:
+        for record in data.records:
+            if record.kind in (KIND_JPEG, KIND_PROTO):
+                start = record.offset + 8
+                end = start + record.length
+                record.payload = bytes(raw[start:end])
+                record.fields = None
+            else:
+                record.payload = b""
     finally:
         if mm is not None:
             mm.close()

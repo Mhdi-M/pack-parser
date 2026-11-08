@@ -864,6 +864,209 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "auto_align",
+            "description": "Cross-correlate the pack ego-speed profile with the MF4 speed to find "
+                           "the clock offset. Returns offset, confidence and method; optionally apply it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "apply": {"type": "boolean", "description": "Apply the offset in the viewer"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "derived_signal",
+            "description": "Evaluate a safe arithmetic expression over MF4 channels, for example "
+                           "'speed_mps * 3.6' with variables {'speed_mps': '<channel>'}. Returns t/v.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {"type": "string"},
+                    "variables": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Expression variable -> MF4 channel name",
+                    },
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "step": {"type": "number"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_html_report",
+            "description": "Write a self-contained HTML report of the detected event windows "
+                           "(explanation, objects, decision signal, embedded frames).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "max_images": {"type": "integer"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "batch_detect",
+            "description": "Detect AEB/FCW/LDW windows for every .pack in a folder and optionally "
+                           "write a CSV summary. Uses one MF4 if given, else pack flags.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "folder": {"type": "string"},
+                    "out_csv": {"type": "string"},
+                    "mf4": {"type": "string"},
+                    "kinds": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer"},
+                    "auto_align": {"type": "boolean"},
+                },
+                "required": ["folder"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_view",
+            "description": "Save the current pack/MF4/offset/frame/tabs/compare/favourites as a "
+                           "shareable JSON session file.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_view",
+            "description": "Open a view/session JSON file saved by save_view.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "signal_crossings",
+            "description": "Times where an MF4 signal crosses a target value (linearly interpolated).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "target": {"type": "number"},
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["name", "target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "explain_event",
+            "description": "Explain why one event window was flagged: decision signal, ego speed, "
+                           "nearest object, lane margins and reviewer note.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "start": {"type": "number"},
+                    "event_index": {"type": "integer"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_packs",
+            "description": "Compare two .pack files: frames, speed, yaw, object counts and event "
+                           "windows. Returns a metric table and speed series.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path_a": {"type": "string"},
+                    "path_b": {"type": "string"},
+                },
+                "required": ["path_a", "path_b"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "join_signals",
+            "description": "One row per pack frame with pack speed/yaw plus selected MF4 signals "
+                           "sampled at offset + frame time.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "signals": {"type": "array", "items": {"type": "string"}},
+                    "start": {"type": "integer"},
+                    "end": {"type": "integer"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["signals"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "review_event",
+            "description": "Mark an event window reviewed/not reviewed and store an optional note "
+                           "in <pack>.review.json.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "reviewed": {"type": "boolean"},
+                    "note": {"type": "string"},
+                },
+                "required": ["kind", "start", "end", "reviewed"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "track_history",
+            "description": "Track history and age of one object uid: previous positions in the "
+                           "current ego frame over the last seconds.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "uid": {"type": "integer"},
+                    "frame": {"type": "integer"},
+                    "seconds": {"type": "number"},
+                },
+                "required": ["uid"],
+            },
+        },
+    },
 ]
 
 MAX_TOOL_CHARS = 6000
@@ -1646,6 +1849,209 @@ class AgentContext:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(str(args["text"]), encoding="utf-8")
                 return json.dumps({"path": str(path), "bytes": path.stat().st_size})
+            if name == "auto_align":
+                if pack is None or mf4 is None:
+                    return "open a pack and load an MF4 first"
+                from ..align import auto_align as run_align
+
+                result = run_align(pack, mf4)
+                if args.get("apply") and result.get("ok") and self.on_set_offset is not None:
+                    self.on_set_offset(float(result.get("offset", 0.0)))
+                    result["applied"] = True
+                return json.dumps(result, indent=2)
+            if name == "derived_signal":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                from ..derived import derived_series
+
+                result = derived_series(
+                    mf4,
+                    str(args["expression"]),
+                    args.get("variables") or {},
+                    start=float(args.get("start", 0.0)),
+                    end=args.get("end"),
+                    step=float(args.get("step", 0.05)),
+                    limit=int(args.get("limit", 2000)),
+                )
+                return json.dumps(result, indent=2)
+            if name == "export_html_report":
+                if pack is None:
+                    return "no pack open"
+                from ..report import export_html_report as write_report
+                from ..session import load_reviews
+
+                events = mf4.detect_events() if mf4 is not None else []
+                result = write_report(
+                    pack, mf4, events, str(args["path"]),
+                    offset=self.offset,
+                    reviews=load_reviews(pack.path),
+                    max_images=int(args.get("max_images", 2)),
+                )
+                return json.dumps(result, indent=2)
+            if name == "batch_detect":
+                from ..batch import batch_detect as run_batch
+                from ..mf4 import MdfRecording
+
+                folder = str(args["folder"])
+                mdf = mf4
+                owned = None
+                if args.get("mf4"):
+                    if mf4 is None or str(mf4.path) != str(args["mf4"]):
+                        owned = MdfRecording(str(args["mf4"]))
+                        mdf = owned
+                try:
+                    result = run_batch(
+                        folder,
+                        mdf,
+                        kinds=args.get("kinds") or ("AEB", "FCW", "LDW"),
+                        out_csv=args.get("out_csv"),
+                        limit=int(args.get("limit", 100)),
+                        offset=self.offset,
+                        auto_align_mf4=bool(args.get("auto_align", False)),
+                    )
+                finally:
+                    if owned is not None:
+                        owned.close()
+                return json.dumps(result, indent=2)
+            if name == "save_view":
+                if self.on_action is None:
+                    return "no UI context"
+                return self.on_action("save_view", str(args["path"]))
+            if name == "load_view":
+                if self.on_action is None:
+                    return "no UI context"
+                return self.on_action("load_view", str(args["path"]))
+            if name == "signal_crossings":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                from ..signal_tools import crossings
+
+                signal_name = str(args["name"])
+                ts, samples = mf4.signal(signal_name)
+                if ts is None:
+                    return f"signal not found: {signal_name}"
+                entries = crossings(
+                    ts, samples, float(args["target"]),
+                    start=args.get("start"), end=args.get("end"),
+                    limit=int(args.get("limit", 100)),
+                )
+                return json.dumps({"signal": signal_name, "target": args["target"],
+                                   "crossings": entries}, indent=2)
+            if name == "explain_event":
+                from ..explain import explain_event as explain
+                from ..session import load_reviews
+
+                events = []
+                if mf4 is not None:
+                    events = list(mf4.detect_events())
+                if not events and pack is not None:
+                    from types import SimpleNamespace
+                    from ..align import pack_event_windows
+
+                    for kind in ("AEB", "FCW", "LDW"):
+                        for start, end, samples in pack_event_windows(pack, kind):
+                            events.append(SimpleNamespace(
+                                kind=kind, start=start, end=end,
+                                source="pack flags", samples=samples,
+                            ))
+                if not events:
+                    return "no event windows available"
+                chosen = None
+                if args.get("event_index") is not None:
+                    index = int(args["event_index"])
+                    if 0 <= index < len(events):
+                        chosen = events[index]
+                if chosen is None:
+                    kind = str(args.get("kind", "")).upper()
+                    start = args.get("start")
+                    for event in events:
+                        if kind and event.kind.upper() != kind:
+                            continue
+                        if start is not None and abs(float(event.start) - float(start)) > 0.05:
+                            continue
+                        chosen = event
+                        break
+                if chosen is None:
+                    return "no matching event window"
+                reviews = load_reviews(pack.path) if pack is not None else {}
+                result = explain(pack, mf4, chosen, self.offset, reviews)
+                return json.dumps(result, indent=2)
+            if name == "compare_packs":
+                from ..compare import compare_packs as run_compare
+
+                a = open_pack(str(args["path_a"]))
+                b = open_pack(str(args["path_b"]))
+                result = run_compare(a, b)
+                return json.dumps(result, indent=2)
+            if name == "join_signals":
+                if pack is None:
+                    return "no pack open"
+                from ..joined import join_table
+
+                frames = None
+                start = args.get("start")
+                end = args.get("end")
+                if start is not None or end is not None:
+                    count = len(pack.frames)
+                    first = max(0, int(start or 0))
+                    last = min(count - 1, int(end if end is not None else count - 1))
+                    frames = list(range(first, last + 1))
+                result = join_table(
+                    pack, mf4, self.offset,
+                    [str(name_) for name_ in (args.get("signals") or [])],
+                    frames=frames,
+                    limit=int(args.get("limit", 200)),
+                )
+                return json.dumps(result, indent=2)
+            if name == "review_event":
+                if pack is None:
+                    return "no pack open"
+                from datetime import datetime
+                from types import SimpleNamespace
+                from ..session import load_reviews, review_key, save_reviews
+
+                event = SimpleNamespace(
+                    kind=str(args["kind"]).upper(),
+                    start=float(args["start"]),
+                    end=float(args["end"]),
+                )
+                reviews = load_reviews(pack.path)
+                key = review_key(event)
+                entry = dict(reviews.get(key, {}))
+                entry.update({
+                    "reviewed": bool(args["reviewed"]),
+                    "note": str(args.get("note", "") or ""),
+                    "kind": event.kind,
+                    "start": event.start,
+                    "end": event.end,
+                    "updated": datetime.now().isoformat(timespec="seconds"),
+                })
+                if not entry["reviewed"] and not entry["note"]:
+                    reviews.pop(key, None)
+                else:
+                    reviews[key] = entry
+                save_reviews(pack.path, reviews)
+                if self.on_action is not None:
+                    self.on_action("reviews_changed", reviews)
+                return json.dumps({"key": key, "reviewed": bool(args["reviewed"]),
+                                   "note": entry["note"]}, indent=2)
+            if name == "track_history":
+                if pack is None:
+                    return "no pack open"
+                from ..tracks import TrackIndex
+
+                uid = int(args["uid"])
+                index = int(args.get("frame", self.current_frame))
+                seconds = float(args.get("seconds", 3.0))
+                tracks = TrackIndex(pack)
+                history = tracks.history(index, seconds)
+                points = history.get(uid, [])
+                return json.dumps({
+                    "uid": uid,
+                    "frame": index,
+                    "age_s": tracks.age_seconds(index, uid),
+                    "history": points,
+                }, indent=2)
             return f"error: unknown tool {name}"
         except Exception as exc:  # noqa: BLE001
             return f"error: {type(exc).__name__}: {exc}"

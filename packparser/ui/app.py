@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -31,12 +32,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..align import auto_align
 from ..event_export import export_events
 from ..mf4 import MdfRecording
 from ..pack import Pack, open_pack
+from ..report import export_html_report as write_html_report
+from ..session import (
+    Session,
+    load_reviews,
+    load_session,
+    review_key,
+    save_reviews,
+    save_session,
+)
 from . import theme
 from .agent import AgentPanel
 from .events_panel import EventsPanel
+from .explain_panel import ExplainPanel
 from .export_panel import ExportPanel
 from .mf4_panel import Mf4Panel
 from .viewer import Viewer
@@ -63,6 +75,21 @@ class LoadWorker(QThread):
                 cancelled=lambda: self._cancel,
             )
             self.loaded.emit(pack)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
+class CompareLoadWorker(QThread):
+    loaded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.path = path
+
+    def run(self) -> None:
+        try:
+            self.loaded.emit(open_pack(self.path))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
@@ -314,14 +341,19 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1180, 740)
         self.pack: Pack | None = None
         self.mf4: MdfRecording | None = None
+        self.compare_pack: Pack | None = None
         self.events: list = []
+        self.reviews: dict = {}
         self.offset = 0.0
         self.worker: LoadWorker | None = None
         self.mf4_worker: Mf4LoadWorker | None = None
+        self.compare_worker: CompareLoadWorker | None = None
         self.events_worker: EventExportWorker | None = None
         self.progress: QProgressDialog | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
         self._closing = False
+        self._restore_after_load: dict | None = None
+        self._pending_restore: dict | None = None
 
         self.start = StartPage()
         self.viewer = Viewer()
@@ -332,13 +364,17 @@ class MainWindow(QMainWindow):
         self.agent.setMinimumWidth(360)
         self.export_panel = ExportPanel()
         self.events_panel = EventsPanel()
+        self.explain_panel = ExplainPanel()
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
         self.bottom.addTab(self.events_panel, "Events")
+        self.bottom.addTab(self.explain_panel, "Explain")
         self.bottom.setTabToolTip(0, "Save objects, lanes, ego, channels, the message tree "
                                     "or a frame image to CSV/JSON/PNG")
         self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
-                                    "signals, with jump-to-frame")
+                                    "signals, with jump-to-frame and review columns")
+        self.bottom.setTabToolTip(2, "Why a window was flagged: decision signal, ego motion, "
+                                    "lead object, lane margins and the reviewer note")
         self.bottom.setMinimumHeight(150)
         self.bottom.setMaximumHeight(420)
 
@@ -403,12 +439,21 @@ class MainWindow(QMainWindow):
         self.events_panel.offsetEdited.connect(self.set_offset)
         self.events_panel.centerRequested.connect(self.center_events)
         self.events_panel.alignFrameRequested.connect(self.align_to_frame)
+        self.events_panel.autoAlignRequested.connect(self.auto_align_clocks)
+        self.events_panel.reviewToggled.connect(self._toggle_review)
+        self.viewer.compareRequested.connect(self.pick_compare_pack)
+        self.viewer.signals.timeRequested.connect(self._jump_mf4_time)
+        self.explain_panel.frameActivated.connect(self._jump_to_frame)
+        self.explain_panel.reviewsChanged.connect(self._reviews_changed)
+        self.explain_panel.reportRequested.connect(self.export_html_report)
 
         self._build_menu()
         self.statusBar().showMessage("ready")
 
         if pack_path:
             self.load_pack(pack_path)
+        else:
+            QTimer.singleShot(0, self._restore_last_session)
 
     # -- menu --------------------------------------------------------------
 
@@ -445,6 +490,15 @@ class MainWindow(QMainWindow):
         act_folder.triggered.connect(self.pick_folder)
         file_menu.addAction(act_folder)
         file_menu.addSeparator()
+        act_open_view = QAction("Open view/session...", self)
+        act_open_view.setShortcut("Ctrl+Shift+O")
+        act_open_view.triggered.connect(self.load_view_dialog)
+        file_menu.addAction(act_open_view)
+        act_save_view = QAction("Save view/session...", self)
+        act_save_view.setShortcut("Ctrl+Shift+S")
+        act_save_view.triggered.connect(self.save_view_dialog)
+        file_menu.addAction(act_save_view)
+        file_menu.addSeparator()
         act_mf4 = QAction("Load MF4...", self)
         act_mf4.setShortcut("Ctrl+M")
         act_mf4.triggered.connect(self.pick_mf4)
@@ -470,6 +524,22 @@ class MainWindow(QMainWindow):
         act_detect = QAction("Detect events (AEB/FCW/LDW)", self)
         act_detect.triggered.connect(lambda: self.detect_events(["AEB", "FCW", "LDW"]))
         tools_menu.addAction(act_detect)
+        act_auto = QAction("Auto-align pack and MF4 clocks", self)
+        act_auto.setShortcut("Ctrl+Shift+A")
+        act_auto.triggered.connect(self.auto_align_clocks)
+        tools_menu.addAction(act_auto)
+        act_report = QAction("Export HTML event report...", self)
+        act_report.setShortcut("Ctrl+Shift+E")
+        act_report.triggered.connect(self.export_html_report)
+        tools_menu.addAction(act_report)
+        act_prev = QAction("Previous event", self)
+        act_prev.setShortcut("Alt+Left")
+        act_prev.triggered.connect(lambda: self.events_panel._step_event(-1))
+        tools_menu.addAction(act_prev)
+        act_next = QAction("Next event", self)
+        act_next.setShortcut("Alt+Right")
+        act_next.triggered.connect(lambda: self.events_panel._step_event(1))
+        tools_menu.addAction(act_next)
         act_events = QAction("Export events...", self)
         act_events.triggered.connect(
             lambda: self.events_panel._export() if self.mf4 else self.pick_mf4()
@@ -485,7 +555,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.6.2\n\n"
+            "pack-parser 0.7.0\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -493,6 +563,11 @@ class MainWindow(QMainWindow):
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
+            "New in 0.7: speed timeline with event windows, automatic clock "
+            "alignment, event review notes, per-event HTML reports, derived "
+            "signals, two-pack compare, a joined pack/CAN/MF4 table, stable track "
+            "ages and motion trails, a \"why flagged?\" panel, shareable session "
+            "files and a cached pack index for near-instant reopen.\n\n"
             "The agent panel connects to an OpenAI-compatible endpoint (the company "
             "DeepSeek gateway by default), shows a green dot and Hello <name>@SWMotion, "
             "and can operate the app: jump to frames by event, speed, distance or any "
@@ -592,6 +667,9 @@ class MainWindow(QMainWindow):
         self.export_panel.set_pack(pack)
         self.events_panel.set_pack(pack)
         self.events_panel.set_fps(pack.fps())
+        self.explain_panel.set_pack(pack)
+        self.reviews = load_reviews(pack.path)
+        self._apply_reviews(self.reviews)
         self.stack.setCurrentIndex(1)
         QTimer.singleShot(0, self._apply_split_sizes)
         s = pack.summary()
@@ -606,9 +684,22 @@ class MainWindow(QMainWindow):
             self.events_panel.set_offset(self.offset)
             self.viewer.set_context(self.mf4, self.offset)
             self.agent.set_mf4(self.mf4, self.offset)
+            self.explain_panel.set_mf4(self.mf4)
+            self.explain_panel.set_offset(self.offset)
             self.detect_events(
                 [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
             )
+
+        restore = self._restore_after_load
+        self._restore_after_load = None
+        if restore:
+            self._pending_restore = restore
+            mf4_path = restore.get("mf4") or ""
+            if mf4_path and Path(mf4_path).exists():
+                self.load_mf4(mf4_path)
+            else:
+                self._apply_restore(restore)
+                self._pending_restore = None
 
     # -- MF4 / events ------------------------------------------------------
 
@@ -652,6 +743,9 @@ class MainWindow(QMainWindow):
         self.events_panel.set_offset(self.offset)
         self.viewer.set_context(mdf, self.offset)
         self.agent.set_mf4(mdf, self.offset)
+        self.explain_panel.set_mf4(mdf)
+        self.explain_panel.set_offset(self.offset)
+        self.settings.setValue("last_mf4", str(mdf.path))
         self.statusBar().showMessage(
             f"{mdf.path.name}  |  {len(mdf.signal_names())} channels  |  "
             f"{mdf.duration():.1f} s"
@@ -659,6 +753,10 @@ class MainWindow(QMainWindow):
         self.detect_events(
             [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
         )
+        restore = self._pending_restore
+        if restore:
+            self._pending_restore = None
+            self._apply_restore(restore)
 
     def _apply_offset_bounds(self) -> None:
         if self.mf4 is None or self.pack is None:
@@ -693,6 +791,10 @@ class MainWindow(QMainWindow):
         self.events_panel.set_events(
             self.events, self.pack.fps() if self.pack else 25.0
         )
+        self.events_panel.set_reviews(self.reviews)
+        self.viewer.set_events(self.events, self.offset)
+        self.explain_panel.set_events(self.events)
+        self.explain_panel.set_offset(self.offset)
         if self.events:
             summary = ", ".join(f"{e.kind} {e.start:.1f}s" for e in self.events[:6])
             self.statusBar().showMessage(f"{len(self.events)} event(s): {summary}")
@@ -704,7 +806,9 @@ class MainWindow(QMainWindow):
         if self.mf4 is None:
             return
         self.viewer.set_context(self.mf4, self.offset)
+        self.viewer.set_events(self.events, self.offset)
         self.agent.set_offset(self.offset)
+        self.explain_panel.set_offset(self.offset)
         self.events_panel.set_offset_frames(self.pack.fps() if self.pack else 25.0)
         self._sync_align_value()
 
@@ -753,6 +857,293 @@ class MainWindow(QMainWindow):
         frame = max(0, min(len(self.pack.frames) - 1, frame))
         self.viewer.set_frame(frame)
         self.left.select_frame(frame)
+
+    def _jump_mf4_time(self, mf4_time: float) -> None:
+        if self.pack is None:
+            return
+        self.viewer._seek_time(float(mf4_time) - self.offset)
+        self.left.select_frame(self.viewer.frame_index)
+
+    # -- automatic clock alignment -----------------------------------------
+
+    def auto_align_clocks(self) -> None:
+        if self.pack is None or self.mf4 is None:
+            QMessageBox.information(
+                self, "Auto-align", "Open a pack and load its MF4 recording first."
+            )
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = auto_align(self.pack, self.mf4)
+        except Exception as exc:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Auto-align", f"Alignment failed:\n{exc}")
+            return
+        finally:
+            if QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+        if not result.get("ok"):
+            QMessageBox.information(
+                self, "Auto-align",
+                "The clocks could not be matched automatically.\n\n"
+                + str(result.get("reason", "No usable speed profile.")),
+            )
+            return
+        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
+        offset = max(0.0, min(maximum, float(result.get("offset", 0.0))))
+        self.events_panel.spin_offset.blockSignals(True)
+        self.events_panel.spin_offset.setValue(offset)
+        self.events_panel.spin_offset.blockSignals(False)
+        self.set_offset(offset)
+        if self.mf4 is not None:
+            self.viewer.set_context(self.mf4, self.offset)
+        confidence = result.get("confidence")
+        self.statusBar().showMessage(
+            f"auto-align: offset {offset:.2f} s · "
+            f"{result.get('method', '')} · confidence "
+            f"{confidence if confidence is not None else 'n/a'}"
+        )
+
+    def export_html_report(self) -> None:
+        if self.pack is None:
+            QMessageBox.information(self, "HTML report", "Open a pack first.")
+            return
+        if not self.events and self.mf4 is not None:
+            self.detect_events(
+                [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
+            )
+        default = str(self.pack.path.with_name(self.pack.path.stem + "-events.html"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export HTML report", default, "HTML (*.html)"
+        )
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            manifest = write_html_report(
+                self.pack,
+                self.mf4,
+                self.events,
+                path,
+                offset=self.offset,
+                reviews=self.reviews,
+            )
+        except Exception as exc:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "HTML report", f"Could not write the report:\n{exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(
+            f"HTML report: {manifest.get('events', 0)} event(s), "
+            f"{manifest.get('bytes', 0) / 1024:.0f} KB"
+        )
+        QMessageBox.information(
+            self, "HTML report",
+            f"Wrote {manifest.get('events', 0)} event(s) to\n{path}",
+        )
+
+    # -- compare ------------------------------------------------------------
+
+    def pick_compare_pack(self) -> None:
+        start = self.settings.value("last_dir", str(Path.home()), type=str)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open pack B", start, "Pack files (*.pack);;All files (*)"
+        )
+        if path:
+            self.settings.setValue("last_dir", str(Path(path).parent))
+            self.load_compare_pack(path)
+
+    def load_compare_pack(self, path: str) -> None:
+        if self.compare_worker is not None:
+            return
+        self.statusBar().showMessage(f"opening comparison pack {Path(path).name} ...")
+        self.compare_worker = CompareLoadWorker(path, self)
+        self.compare_worker.loaded.connect(self._on_compare_loaded)
+        self.compare_worker.failed.connect(self._on_compare_failed)
+        self.compare_worker.start()
+
+    def _on_compare_loaded(self, pack: Pack) -> None:
+        self.compare_worker = None
+        self.compare_pack = pack
+        self.viewer.compare_panel.set_compare_pack(pack)
+        self.viewer.set_tab(8)
+        self.statusBar().showMessage(
+            f"comparing {self.pack.path.name if self.pack else 'A'} with {pack.path.name}"
+        )
+
+    def _on_compare_failed(self, message: str) -> None:
+        self.compare_worker = None
+        QMessageBox.critical(self, "Compare", f"Could not open pack B:\n{message}")
+
+    # -- reviews ------------------------------------------------------------
+
+    def _apply_reviews(self, reviews: dict) -> None:
+        self.reviews = dict(reviews or {})
+        self.events_panel.set_reviews(self.reviews)
+        self.explain_panel.set_reviews(self.reviews)
+        self.viewer.set_reviews(self.reviews)
+
+    def _toggle_review(self, row: int, reviewed: bool) -> None:
+        if self.pack is None or not (0 <= row < len(self.events)):
+            return
+        from datetime import datetime
+
+        event = self.events[row]
+        key = review_key(event)
+        entry = dict(self.reviews.get(key, {}))
+        entry.update({
+            "reviewed": bool(reviewed),
+            "note": str(entry.get("note", "")),
+            "kind": event.kind,
+            "start": float(event.start),
+            "end": float(event.end),
+            "updated": datetime.now().isoformat(timespec="seconds"),
+        })
+        if not entry["reviewed"] and not entry["note"]:
+            self.reviews.pop(key, None)
+        else:
+            self.reviews[key] = entry
+        try:
+            save_reviews(self.pack.path, self.reviews)
+        except OSError as exc:
+            QMessageBox.warning(self, "Review", f"Could not save the review:\n{exc}")
+        self._apply_reviews(self.reviews)
+        self.statusBar().showMessage(
+            f"{'reviewed' if reviewed else 'unreviewed'} {event.kind} "
+            f"{event.start:.2f}–{event.end:.2f} s"
+        )
+
+    def _reviews_changed(self, reviews: dict) -> None:
+        self._apply_reviews(reviews)
+
+    # -- session files and last-state restore ------------------------------
+
+    def _session_state(self) -> dict:
+        return {
+            "pack": str(self.pack.path) if self.pack is not None else "",
+            "mf4": str(self.mf4.path) if self.mf4 is not None else "",
+            "offset": float(self.offset),
+            "frame": int(self.viewer.frame_index),
+            "viewer_tab": int(self.viewer.tabs.currentIndex()),
+            "bottom_tab": int(self.bottom.currentIndex()),
+            "compare_pack": (
+                str(self.compare_pack.path) if self.compare_pack is not None else ""
+            ),
+            "favorites": sorted(self.viewer.signals.favorites),
+            "kinds": [
+                k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()
+            ],
+        }
+
+    def save_view(self, path: str) -> str:
+        session = Session.from_dict(self._session_state())
+        save_session(path, session)
+        return str(path)
+
+    def save_view_dialog(self) -> None:
+        if self.pack is None:
+            QMessageBox.information(self, "Save view", "Open a pack first.")
+            return
+        default = str(self.pack.path) + ".view.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save view/session", default, "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            self.save_view(path)
+            self.statusBar().showMessage(f"saved view {Path(path).name}")
+        except OSError as exc:
+            QMessageBox.warning(self, "Save view", f"Could not write the file:\n{exc}")
+
+    def load_view(self, path: str) -> str:
+        session = load_session(path)
+        state = session.to_dict()
+        target = Path(session.pack)
+        if not target.exists():
+            raise FileNotFoundError(f"pack not found: {target}")
+        if self.pack is None or Path(self.pack.path) != target:
+            self._restore_after_load = state
+            self.load_pack(str(target))
+            return f"opening {target.name}"
+        mf4_path = session.mf4
+        if mf4_path and Path(mf4_path).exists():
+            if self.mf4 is None or Path(self.mf4.path) != Path(mf4_path):
+                self._pending_restore = state
+                self.load_mf4(mf4_path)
+                return f"opening {Path(mf4_path).name}"
+        self._apply_restore(state)
+        return f"applied view {Path(path).name}"
+
+    def load_view_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open view/session", str(Path.home()), "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            message = self.load_view(path)
+            self.statusBar().showMessage(message)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Open view", f"Could not open the session:\n{exc}")
+
+    def _apply_restore(self, state: dict) -> None:
+        if self.pack is None:
+            return
+        try:
+            offset = float(state.get("offset", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            offset = 0.0
+        if self.mf4 is not None:
+            maximum = max(0.0, self.mf4.duration() - self.pack.duration())
+            offset = max(0.0, min(maximum, offset))
+            self.events_panel.spin_offset.blockSignals(True)
+            self.events_panel.spin_offset.setValue(offset)
+            self.events_panel.spin_offset.blockSignals(False)
+            self.set_offset(offset)
+            if not self.events:
+                self.detect_events(
+                    [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
+                )
+        favorites = state.get("favorites") or []
+        if favorites:
+            self.viewer.signals.favorites = {str(name) for name in favorites}
+            self.viewer.signals.model.set_favorites(self.viewer.signals.favorites)
+        try:
+            tab = int(state.get("viewer_tab", 0) or 0)
+            self.viewer.set_tab(tab)
+            bottom = int(state.get("bottom_tab", 0) or 0)
+            self.bottom.setCurrentIndex(max(0, min(self.bottom.count() - 1, bottom)))
+        except (TypeError, ValueError):
+            pass
+        try:
+            frame = int(state.get("frame", 0) or 0)
+        except (TypeError, ValueError):
+            frame = 0
+        self._jump_to_frame(frame)
+        compare_path = state.get("compare_pack") or ""
+        if compare_path and Path(compare_path).exists():
+            if self.compare_pack is None or str(self.compare_pack.path) != compare_path:
+                self.load_compare_pack(compare_path)
+
+    def _restore_last_session(self) -> None:
+        if os.environ.get("PACK_PARSER_NO_RESTORE"):
+            return
+        last_pack = self.settings.value("last_pack", "", type=str)
+        if not last_pack or not Path(last_pack).exists():
+            return
+        state = {
+            "pack": last_pack,
+            "mf4": self.settings.value("last_mf4", "", type=str),
+            "offset": self.settings.value("last_offset", 0.0, type=float),
+            "frame": self.settings.value("last_frame", 0, type=int),
+            "viewer_tab": self.settings.value("last_viewer_tab", 0, type=int),
+            "bottom_tab": self.settings.value("last_bottom_tab", 0, type=int),
+            "compare_pack": self.settings.value("last_compare_pack", "", type=str),
+            "favorites": sorted(self.viewer.signals.favorites),
+        }
+        self._restore_after_load = state
+        self.load_pack(last_pack)
 
     def export_events(self, options: dict) -> None:
         if self.pack is None or self.mf4 is None or self.events_worker is not None:
@@ -856,7 +1247,7 @@ class MainWindow(QMainWindow):
         viewer = self.viewer
         tabs = {
             "camera": 0, "can": 1, "objects": 2, "bev": 3, "3d": 4,
-            "signals": 5, "message": 6, "pack": 7,
+            "signals": 5, "message": 6, "pack": 7, "compare": 8, "join": 9,
         }
         action = str(action or "").strip().lower()
         if action in tabs:
@@ -916,9 +1307,39 @@ class MainWindow(QMainWindow):
         if action == "open_export":
             self.bottom.setCurrentIndex(0)
             return "showing the export dock"
+        if action == "reviews_changed":
+            self._apply_reviews(value or {})
+            return "reviews refreshed"
         if action == "open_events":
             self.bottom.setCurrentIndex(1)
             return "showing the events dock"
+        if action == "open_explain":
+            self.bottom.setCurrentIndex(2)
+            return "showing the explain dock"
+        if action == "auto_align":
+            self.auto_align_clocks()
+            return "ran automatic clock alignment"
+        if action == "export_report":
+            self.export_html_report()
+            return "opened the HTML report path picker"
+        if action == "save_view":
+            if not value:
+                return "save_view needs a file path"
+            try:
+                path = self.save_view(str(value))
+            except OSError as exc:
+                return f"could not save the view: {exc}"
+            return f"saved view {path}"
+        if action == "load_view":
+            if not value:
+                return "load_view needs a file path"
+            try:
+                return self.load_view(str(value))
+            except (OSError, ValueError) as exc:
+                return f"could not load the view: {exc}"
+        if action == "open_compare":
+            self.pick_compare_pack()
+            return "opened the comparison pack picker"
         if action == "load_mf4":
             self.pick_mf4()
             return "opened the MF4 file picker"
@@ -929,7 +1350,21 @@ class MainWindow(QMainWindow):
         if self._sizes_applied:
             self.settings.setValue("split_sizes", self.split.sizes())
             self.settings.setValue("vsplit_sizes_v2", self.vsplit.sizes())
-        for thread in (self.worker, self.mf4_worker, self.events_worker):
+        if self.pack is not None:
+            self.settings.setValue("last_pack", str(self.pack.path))
+            self.settings.setValue(
+                "last_mf4", str(self.mf4.path) if self.mf4 is not None else ""
+            )
+            self.settings.setValue("last_offset", float(self.offset))
+            self.settings.setValue("last_frame", int(self.viewer.frame_index))
+            self.settings.setValue("last_viewer_tab", int(self.viewer.tabs.currentIndex()))
+            self.settings.setValue("last_bottom_tab", int(self.bottom.currentIndex()))
+            self.settings.setValue(
+                "last_compare_pack",
+                str(self.compare_pack.path) if self.compare_pack is not None else "",
+            )
+        for thread in (self.worker, self.mf4_worker, self.compare_worker,
+                       self.events_worker):
             if thread is None or not thread.isRunning():
                 continue
             thread.requestInterruption()

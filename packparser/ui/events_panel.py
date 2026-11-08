@@ -37,6 +37,8 @@ class EventsPanel(QWidget):
     offsetEdited = Signal(float)
     centerRequested = Signal()
     alignFrameRequested = Signal(float)     # MF4 time to give the current frame
+    autoAlignRequested = Signal()
+    reviewToggled = Signal(int, bool)       # table row, reviewed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,6 +47,8 @@ class EventsPanel(QWidget):
         self.events: list[Event] = []
         self._frames: dict[int, int] = {}
         self._offset = 0.0
+        self._syncing = False
+        self.reviews: dict[str, dict] = {}
 
         self.title = QLabel("Events")
         self.title.setObjectName("sectionTitle")
@@ -83,6 +87,12 @@ class EventsPanel(QWidget):
         btn_center = QPushButton("Center events")
         btn_center.setToolTip("Put the first detected event in the middle of the pack")
         btn_center.clicked.connect(self.centerRequested)
+        self.btn_auto_align = QPushButton("Auto-align")
+        self.btn_auto_align.setToolTip(
+            "Match the pack and MF4 clocks automatically from the ego-speed profile"
+        )
+        self.btn_auto_align.clicked.connect(self.autoAlignRequested)
+        self.btn_auto_align.setEnabled(False)
 
         self.spin_align = QDoubleSpinBox()
         self.spin_align.setRange(0.0, 10000.0)
@@ -126,13 +136,21 @@ class EventsPanel(QWidget):
             )
         )
         kinds_row.addWidget(self.btn_detect)
+        self.btn_prev_event = QPushButton("◀ event")
+        self.btn_prev_event.setToolTip("Select the previous detected event")
+        self.btn_prev_event.clicked.connect(lambda: self._step_event(-1))
+        self.btn_next_event = QPushButton("event ▶")
+        self.btn_next_event.setToolTip("Select the next detected event")
+        self.btn_next_event.clicked.connect(lambda: self._step_event(1))
+        kinds_row.addWidget(self.btn_prev_event)
+        kinds_row.addWidget(self.btn_next_event)
         kinds_row.addStretch(1)
 
         # -- table ----------------------------------------------------------
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             ["Event", "Source signal", "Start s", "End s", "Duration s",
-             "Samples", "Frame", "Frames saved"]
+             "Samples", "Frame", "Frames saved", "Reviewed", "Note"]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
@@ -145,11 +163,12 @@ class EventsPanel(QWidget):
         )
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        for column in (2, 3, 4, 5, 6, 7):
+        for column in (2, 3, 4, 5, 6, 7, 8):
             self.table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
         self.table.cellDoubleClicked.connect(self._jump)
+        self.table.itemChanged.connect(self._review_item_changed)
         self.table.setMinimumHeight(70)
 
         # -- export column ---------------------------------------------------
@@ -239,6 +258,7 @@ class EventsPanel(QWidget):
         sync_label.setObjectName("muted")
         sync.addWidget(sync_label)
         sync.addWidget(btn_center)
+        sync.addWidget(self.btn_auto_align)
         offset_label = QLabel("offset")
         offset_label.setToolTip("MF4 time that corresponds to pack frame 0")
         sync.addWidget(offset_label)
@@ -263,7 +283,29 @@ class EventsPanel(QWidget):
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
         self.spin_align.setValue(0.0)
+        self.btn_auto_align.setEnabled(self.recording is not None and pack is not None)
         self._update_export_hint()
+
+    def set_reviews(self, reviews: dict | None) -> None:
+        self.reviews = dict(reviews or {})
+        self._fill_reviews()
+
+    def set_review_entry(self, event, reviewed: bool, note: str) -> None:
+        from ..session import review_key
+
+        key = review_key(event)
+        entry = {
+            "reviewed": bool(reviewed),
+            "note": str(note or "").strip(),
+            "kind": event.kind,
+            "start": float(event.start),
+            "end": float(event.end),
+        }
+        if not entry["reviewed"] and not entry["note"]:
+            self.reviews.pop(key, None)
+        else:
+            self.reviews[key] = entry
+        self._fill_reviews()
 
     def set_offset_range(self, maximum: float) -> None:
         self.spin_offset.setRange(0.0, max(0.0, maximum))
@@ -274,6 +316,7 @@ class EventsPanel(QWidget):
         self._frames = {}
         self.table.setRowCount(0)
         self.btn_detect.setEnabled(recording is not None)
+        self.btn_auto_align.setEnabled(recording is not None and self.pack is not None)
         self.title.setText("Events")
         if recording is None:
             self.lbl_file.setText("No MF4 loaded — load one to detect and export events")
@@ -342,10 +385,73 @@ class EventsPanel(QWidget):
             self.title.setText("Events · no windows found")
         self.btn_export.setEnabled(bool(events))
         self._update_export_hint()
+        self._fill_reviews()
 
     def set_offset_frames(self, fps: float) -> None:
         """Recompute the frame column after the sync offset changed."""
         self._fill_frames(fps)
+
+    # -- reviews ------------------------------------------------------------
+
+    def _fill_reviews(self) -> None:
+        from ..session import review_for
+
+        self._syncing = True
+        try:
+            for row, event in enumerate(self.events):
+                review = review_for(self.reviews, event)
+                check = QTableWidgetItem("")
+                check.setFlags(
+                    Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                )
+                check.setCheckState(
+                    Qt.CheckState.Checked if review["reviewed"] else Qt.CheckState.Unchecked
+                )
+                check.setToolTip("Tick when a reviewer has checked this window")
+                self.table.setItem(row, 8, check)
+                note = QTableWidgetItem(review["note"])
+                note.setToolTip(review["note"] or "No reviewer note")
+                self.table.setItem(row, 9, note)
+        finally:
+            self._syncing = False
+
+    def _review_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._syncing or item.column() != 8:
+            return
+        if not (0 <= item.row() < len(self.events)):
+            return
+        self.reviewToggled.emit(item.row(), item.checkState() == Qt.CheckState.Checked)
+
+    def select_event(self, event) -> None:
+        from ..session import review_key
+
+        key = review_key(event)
+        for row, candidate in enumerate(self.events):
+            if review_key(candidate) == key:
+                self.table.selectRow(row)
+                self.table.scrollToItem(
+                    self.table.item(row, 0),
+                    QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+                return
+
+    def current_row(self) -> int:
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        return rows[0] if rows else -1
+
+    def _step_event(self, delta: int) -> None:
+        if not self.events:
+            return
+        row = self.current_row()
+        if row < 0:
+            row = 0 if delta > 0 else len(self.events) - 1
+        else:
+            row = max(0, min(len(self.events) - 1, row + delta))
+        self.table.selectRow(row)
+        frame = self._frames.get(row)
+        if frame is not None and frame >= 0:
+            self.frameActivated.emit(frame)
 
     def _fill_frames(self, fps: float | None = None) -> None:
         if fps is None:
@@ -367,6 +473,9 @@ class EventsPanel(QWidget):
 
     def set_busy(self, busy: bool, text: str = "") -> None:
         self.btn_detect.setEnabled(not busy and self.recording is not None)
+        self.btn_auto_align.setEnabled(
+            not busy and self.recording is not None and self.pack is not None
+        )
         self.btn_load.setEnabled(not busy)
         self.btn_export.setEnabled(bool(self.events) and not busy)
         if text:

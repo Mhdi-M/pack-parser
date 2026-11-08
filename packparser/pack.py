@@ -82,9 +82,13 @@ class Pack:
     # -- construction -------------------------------------------------------
 
     @classmethod
-    def open(cls, path: str | os.PathLike, progress=None, cancelled=None) -> "Pack":
+    def open(cls, path: str | os.PathLike, progress=None, cancelled=None,
+             use_cache: bool = True, index_dir: str | os.PathLike | None = None) -> "Pack":
         path = Path(path)
-        data = container.read_pack(path, progress=progress, cancelled=cancelled)
+        data = container.read_pack(
+            path, progress=progress, cancelled=cancelled,
+            use_cache=use_cache, index_dir=index_dir,
+        )
         pack = cls(path=path, data=data)
         pack._build_frames()
         return pack
@@ -434,5 +438,9 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-def open_pack(path: str | os.PathLike, progress=None, cancelled=None) -> Pack:
-    return Pack.open(path, progress=progress, cancelled=cancelled)
+def open_pack(path: str | os.PathLike, progress=None, cancelled=None,
+              use_cache: bool = True, index_dir: str | os.PathLike | None = None) -> Pack:
+    return Pack.open(
+        path, progress=progress, cancelled=cancelled,
+        use_cache=use_cache, index_dir=index_dir,
+    )

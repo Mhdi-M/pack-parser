@@ -5,18 +5,23 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QTableView,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +52,8 @@ class SignalsModel(QAbstractTableModel):
         self.units: dict[str, str] = {}
         self._filter = ""
         self._nonzero = False
+        self.favorites: set[str] = set()
+        self._favorites_only = False
 
     # -- model -------------------------------------------------------------
 
@@ -70,7 +77,7 @@ class SignalsModel(QAbstractTableModel):
             if col == 0:
                 return name.split(".")[0]
             if col == 1:
-                return name
+                return ("★ " if name in self.favorites else "") + name
             if col == 2:
                 return _fmt(self.values.get(name))
             return self.units.get(name, "")
@@ -113,13 +120,70 @@ class SignalsModel(QAbstractTableModel):
         self._apply_filter()
         self.endResetModel()
 
+    def set_favorites(self, favorites) -> None:
+        self.beginResetModel()
+        self.favorites = {str(name) for name in (favorites or [])}
+        self._apply_filter()
+        self.endResetModel()
+
+    def set_favorites_only(self, on: bool) -> None:
+        self.beginResetModel()
+        self._favorites_only = bool(on)
+        self._apply_filter()
+        self.endResetModel()
+
     def _apply_filter(self) -> None:
         names = self.all_names
         if self._filter:
             names = [n for n in names if self._filter in n.lower()]
+        if self._favorites_only:
+            names = [n for n in names if n in self.favorites]
         if self._nonzero:
             names = [n for n in names if self.values.get(n) not in (None, 0, 0.0)]
         self.rows = names
+
+
+class CrossingsDialog(QDialog):
+    """Crossing list for one signal; double-click a row to jump there."""
+
+    timeActivated = Signal(float)
+
+    def __init__(self, name: str, entries: list[dict], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Crossings — {name}")
+        self.resize(560, 360)
+        self.table = QTableWidget(len(entries), 4)
+        self.table.setHorizontalHeaderLabels(["time s", "direction", "before", "after"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        for row, entry in enumerate(entries):
+            for column, value in enumerate(
+                (
+                    f"{entry['time']:.3f}",
+                    entry["direction"],
+                    _fmt(entry["before"]),
+                    _fmt(entry["after"]),
+                )
+            ):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, column, item)
+        self.table.cellDoubleClicked.connect(self._activated)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _activated(self, row: int, _column: int) -> None:
+        item = self.table.item(row, 0)
+        if item is not None:
+            self.timeActivated.emit(float(item.text()))
 
 
 class _LoadWorker(QThread):
@@ -154,6 +218,8 @@ class _LoadWorker(QThread):
 class SignalsPanel(QWidget):
     """CAN-parser style: every MF4 signal with its value at the current time."""
 
+    timeRequested = Signal(float)          # MF4 time to jump to
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.mf4 = None
@@ -162,6 +228,11 @@ class SignalsPanel(QWidget):
         self.model = SignalsModel(self)
         self._gate = threading.Event()
         self._gate.set()
+        self.settings = QSettings("pack-parser", "pack-parser")
+        self.favorites: set[str] = {
+            str(name) for name in (self.settings.value("signal_favorites", []) or [])
+        }
+        self.model.set_favorites(self.favorites)
 
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("filter signals — e.g. aeb, chassis, velocity, objects._11_")
@@ -169,6 +240,23 @@ class SignalsPanel(QWidget):
         self.filter.textChanged.connect(self.model.set_filter)
         self.nonzero = QCheckBox("only non-zero")
         self.nonzero.toggled.connect(self._on_nonzero)
+        self.fav_only = QCheckBox("favourites")
+        self.fav_only.setToolTip("Show only starred signals")
+        self.fav_only.toggled.connect(self.model.set_favorites_only)
+        self.btn_fav = QPushButton("★")
+        self.btn_fav.setToolTip("Star / unstar the selected signals (kept in settings)")
+        self.btn_fav.setFixedWidth(34)
+        self.btn_fav.clicked.connect(self.toggle_favorite)
+        self.btn_stats = QPushButton("Stats")
+        self.btn_stats.setToolTip(
+            "Min / max / mean / std of the selected signals over the whole MF4"
+        )
+        self.btn_stats.clicked.connect(self.show_stats)
+        self.btn_cross = QPushButton("Crossings…")
+        self.btn_cross.setToolTip(
+            "Find where the selected signal crosses a value; double-click to jump"
+        )
+        self.btn_cross.clicked.connect(self.show_crossings)
         self.btn_csv = QPushButton("Save CSV…")
         self.btn_csv.setToolTip(
             "Save the selected signal rows. With nothing selected, every signal "
@@ -182,6 +270,10 @@ class SignalsPanel(QWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(self.filter, 1)
         bar.addWidget(self.nonzero)
+        bar.addWidget(self.fav_only)
+        bar.addWidget(self.btn_fav)
+        bar.addWidget(self.btn_stats)
+        bar.addWidget(self.btn_cross)
         bar.addWidget(self.btn_csv)
         bar.addWidget(self.lbl)
 
@@ -289,6 +381,121 @@ class SignalsPanel(QWidget):
     def _on_nonzero(self, on: bool) -> None:
         self.refresh()
         self.model.set_nonzero(on)
+
+    def _selected_names(self) -> list[str]:
+        selection = self.table.selectionModel()
+        rows = sorted({index.row() for index in selection.selectedRows()}) if selection else []
+        return [
+            self.model.rows[row]
+            for row in rows
+            if 0 <= row < len(self.model.rows)
+        ]
+
+    def _save_favorites(self) -> None:
+        self.settings.setValue("signal_favorites", sorted(self.favorites))
+
+    def toggle_favorite(self) -> None:
+        names = self._selected_names()
+        if not names:
+            index = self.table.currentIndex()
+            if index.isValid() and 0 <= index.row() < len(self.model.rows):
+                names = [self.model.rows[index.row()]]
+        if not names:
+            QMessageBox.information(
+                self, "Favourites", "Select one or more signals first."
+            )
+            return
+        if all(name in self.favorites for name in names):
+            for name in names:
+                self.favorites.discard(name)
+        else:
+            self.favorites.update(names)
+        self.model.set_favorites(self.favorites)
+        self._save_favorites()
+
+    def show_stats(self) -> None:
+        if self.mf4 is None:
+            QMessageBox.information(self, "Stats", "Load an MF4 first.")
+            return
+        names = self._selected_names() or list(self.model.rows[:50])
+        if not names:
+            QMessageBox.information(self, "Stats", "No signals match the filter.")
+            return
+        from ..signal_tools import stats
+
+        lines = []
+        for name in names:
+            try:
+                ts, samples = self.mf4.signal(name)
+                result = stats(ts, samples)
+            except Exception:  # noqa: BLE001
+                continue
+            if not result.get("count"):
+                continue
+            lines.append(
+                f"{name}\n"
+                f"  n={result['count']}  min={_fmt(result['min'])} "
+                f"@ {result['min_time']:.3f}s  max={_fmt(result['max'])} "
+                f"@ {result['max_time']:.3f}s\n"
+                f"  mean={_fmt(result['mean'])}  median={_fmt(result['median'])} "
+                f"  std={_fmt(result['std'])}  rms={_fmt(result['rms'])}"
+            )
+        if not lines:
+            QMessageBox.information(self, "Stats", "No numeric samples found.")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Signal statistics")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Statistics for {len(lines)} signal(s)")
+        box.setDetailedText("\n\n".join(lines))
+        box.exec()
+
+    def show_crossings(self) -> None:
+        if self.mf4 is None:
+            QMessageBox.information(self, "Crossings", "Load an MF4 first.")
+            return
+        names = self._selected_names()
+        if not names:
+            index = self.table.currentIndex()
+            if index.isValid() and 0 <= index.row() < len(self.model.rows):
+                names = [self.model.rows[index.row()]]
+        if len(names) != 1:
+            QMessageBox.information(
+                self, "Crossings", "Select exactly one signal first."
+            )
+            return
+        name = names[0]
+        from ..signal_tools import crossings
+
+        try:
+            ts, samples = self.mf4.signal(name)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Crossings", f"Could not read the signal:\n{exc}")
+            return
+        default = self.model.values.get(name)
+        try:
+            target, ok = QInputDialog.getDouble(
+                self,
+                "Crossings",
+                f"Find where {name} crosses:",
+                float(default if default is not None else 0.0),
+                -1e12,
+                1e12,
+                4,
+            )
+        except (TypeError, ValueError):
+            target, ok = 0.0, False
+        if not ok:
+            return
+        entries = crossings(ts, samples, target, limit=200)
+        if not entries:
+            QMessageBox.information(
+                self, "Crossings", f"{name} never crosses {target:g}."
+            )
+            return
+        dialog = CrossingsDialog(name, entries, self)
+        dialog.timeActivated.connect(self.timeRequested)
+        dialog.exec()
 
     def save_csv(self) -> None:
         if not self.model.rows:

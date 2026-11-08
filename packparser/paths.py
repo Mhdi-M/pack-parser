@@ -2,8 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+
+def cache_dir() -> Path:
+    """Per-user cache directory for derived data (pack indexes, etc.)."""
+    override = os.environ.get("PACK_PARSER_CACHE_DIR")
+    if override:
+        return Path(override).expanduser()
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "pack-parser"
 
 
 def resource_path(name: str) -> Path:

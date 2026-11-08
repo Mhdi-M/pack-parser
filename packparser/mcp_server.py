@@ -260,6 +260,140 @@ TOOLS = [
             "required": ["out_dir"],
         },
     },
+    {
+        "name": "auto_align",
+        "description": "Find the MF4 time that corresponds to pack frame 0 by cross-correlating the "
+                       "ego-speed profiles. Returns offset and confidence.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "apply": {"type": "boolean", "default": False,
+                          "description": "Store the found offset for later tools"},
+            },
+        },
+    },
+    {
+        "name": "derived_signal",
+        "description": "Evaluate a safe arithmetic expression over MF4 channels.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "expression": {"type": "string"},
+                "variables": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "step": {"type": "number"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["expression"],
+        },
+    },
+    {
+        "name": "export_html_report",
+        "description": "Write a self-contained HTML report of the detected event windows.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_path": {"type": "string"},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "offset": {"type": "number"},
+                "max_images": {"type": "integer"},
+            },
+            "required": ["out_path"],
+        },
+    },
+    {
+        "name": "batch_detect",
+        "description": "Detect events for every .pack in a folder and optionally write a CSV.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "folder": {"type": "string"},
+                "out_csv": {"type": "string"},
+                "mf4": {"type": "string"},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "limit": {"type": "integer"},
+                "auto_align": {"type": "boolean"},
+            },
+            "required": ["folder"],
+        },
+    },
+    {
+        "name": "save_view",
+        "description": "Save the current pack/MF4/offset as a shareable JSON session file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "load_view",
+        "description": "Open a view/session JSON file saved by save_view.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "signal_crossings",
+        "description": "Times where an MF4 signal crosses a target value.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "target": {"type": "number"},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["name", "target"],
+        },
+    },
+    {
+        "name": "explain_event",
+        "description": "Explain why one event window was flagged.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string"},
+                "start": {"type": "number"},
+                "event_index": {"type": "integer"},
+                "offset": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "compare_packs",
+        "description": "Compare two .pack files: metrics, speed series and event windows.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_a": {"type": "string"},
+                "path_b": {"type": "string"},
+            },
+            "required": ["path_a", "path_b"],
+        },
+    },
+    {
+        "name": "review_event",
+        "description": "Mark an event window reviewed and store a note next to the pack.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string"},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "reviewed": {"type": "boolean"},
+                "note": {"type": "string"},
+            },
+            "required": ["kind", "start", "end", "reviewed"],
+        },
+    },
 ]
 
 
@@ -464,6 +598,185 @@ class PackServer:
                 signals=args.get("signals"),
             )
             return self._text(manifest)
+        if name == "auto_align":
+            from .align import auto_align as run_align
+
+            p = self._require_pack()
+            m = self._require_mf4()
+            result = run_align(p, m)
+            if args.get("apply") and result.get("ok"):
+                self.offset = float(result.get("offset", 0.0))
+                result["applied"] = True
+            return self._text(result)
+        if name == "derived_signal":
+            from .derived import derived_series
+
+            m = self._require_mf4()
+            return self._text(derived_series(
+                m,
+                str(args["expression"]),
+                args.get("variables") or {},
+                start=float(args.get("start", 0.0)),
+                end=args.get("end"),
+                step=float(args.get("step", 0.05)),
+                limit=int(args.get("limit", 2000)),
+            ))
+        if name == "export_html_report":
+            from .report import export_html_report as write_report
+            from .session import load_reviews
+
+            p = self._require_pack()
+            m = self._require_mf4()
+            kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
+            offset = float(args.get("offset", self.offset))
+            events = m.detect_events(kinds)
+            result = write_report(
+                p, m, events, args["out_path"],
+                offset=offset,
+                reviews=load_reviews(p.path),
+                max_images=int(args.get("max_images", 2)),
+            )
+            return self._text(result)
+        if name == "batch_detect":
+            from .batch import batch_detect as run_batch
+
+            m = self.mf4
+            owned = None
+            if args.get("mf4"):
+                if m is None or str(m.path) != str(args["mf4"]):
+                    owned = MdfRecording(str(args["mf4"]))
+                    m = owned
+            try:
+                result = run_batch(
+                    args["folder"],
+                    m,
+                    kinds=args.get("kinds") or ("AEB", "FCW", "LDW"),
+                    out_csv=args.get("out_csv"),
+                    limit=int(args.get("limit", 100)),
+                    offset=self.offset,
+                    auto_align_mf4=bool(args.get("auto_align", False)),
+                )
+            finally:
+                if owned is not None:
+                    owned.close()
+            return self._text(result)
+        if name == "save_view":
+            from .session import Session, save_session
+
+            p = self._require_pack()
+            session = Session(
+                pack=str(p.path),
+                mf4=str(self.mf4.path) if self.mf4 is not None else "",
+                offset=self.offset,
+            )
+            save_session(args["path"], session)
+            return self._text({"path": str(args["path"]), "pack": session.pack,
+                               "mf4": session.mf4, "offset": session.offset})
+        if name == "load_view":
+            from .session import load_session
+
+            session = load_session(args["path"])
+            if session.pack:
+                self.pack = open_pack(session.pack)
+            if session.mf4:
+                if self.mf4 is not None:
+                    self.mf4.close()
+                self.mf4 = MdfRecording(session.mf4)
+            self.offset = float(session.offset)
+            return self._text({
+                "pack": session.pack,
+                "mf4": session.mf4,
+                "offset": self.offset,
+                "frames": len(self.pack.frames) if self.pack is not None else 0,
+            })
+        if name == "signal_crossings":
+            from .signal_tools import crossings
+
+            m = self._require_mf4()
+            ts, samples = m.signal(str(args["name"]))
+            if ts is None:
+                raise RuntimeError(f"signal not found: {args['name']}")
+            entries = crossings(
+                ts, samples, float(args["target"]),
+                start=args.get("start"), end=args.get("end"),
+                limit=int(args.get("limit", 100)),
+            )
+            return self._text({"signal": args["name"], "target": args["target"],
+                               "crossings": entries})
+        if name == "explain_event":
+            from types import SimpleNamespace
+
+            from .align import pack_event_windows
+            from .explain import explain_event as explain
+            from .session import load_reviews
+
+            p = self._require_pack()
+            events = []
+            if self.mf4 is not None:
+                events = list(self.mf4.detect_events())
+            if not events:
+                for kind in ("AEB", "FCW", "LDW"):
+                    for start, end, samples in pack_event_windows(p, kind):
+                        events.append(SimpleNamespace(
+                            kind=kind, start=start, end=end,
+                            source="pack flags", samples=samples,
+                        ))
+            chosen = None
+            if args.get("event_index") is not None:
+                index = int(args["event_index"])
+                if 0 <= index < len(events):
+                    chosen = events[index]
+            if chosen is None:
+                kind = str(args.get("kind", "")).upper()
+                start = args.get("start")
+                for event in events:
+                    if kind and event.kind.upper() != kind:
+                        continue
+                    if start is not None and abs(float(event.start) - float(start)) > 0.05:
+                        continue
+                    chosen = event
+                    break
+            if chosen is None:
+                raise RuntimeError("no matching event window")
+            offset = float(args.get("offset", self.offset))
+            return self._text(explain(p, self.mf4, chosen, offset,
+                                      load_reviews(p.path)))
+        if name == "compare_packs":
+            from .compare import compare_packs as run_compare
+
+            return self._text(run_compare(
+                open_pack(args["path_a"]), open_pack(args["path_b"])
+            ))
+        if name == "review_event":
+            from datetime import datetime
+            from types import SimpleNamespace
+
+            from .session import load_reviews, review_key, save_reviews
+
+            p = self._require_pack()
+            event = SimpleNamespace(
+                kind=str(args["kind"]).upper(),
+                start=float(args["start"]),
+                end=float(args["end"]),
+            )
+            reviews = load_reviews(p.path)
+            key = review_key(event)
+            entry = dict(reviews.get(key, {}))
+            entry.update({
+                "reviewed": bool(args["reviewed"]),
+                "note": str(args.get("note", "") or ""),
+                "kind": event.kind,
+                "start": event.start,
+                "end": event.end,
+                "updated": datetime.now().isoformat(timespec="seconds"),
+            })
+            if not entry["reviewed"] and not entry["note"]:
+                reviews.pop(key, None)
+            else:
+                reviews[key] = entry
+            save_reviews(p.path, reviews)
+            return self._text({"key": key, "reviewed": bool(args["reviewed"]),
+                               "note": entry["note"]})
         raise RuntimeError(f"unknown tool: {name}")
 
     # -- JSON-RPC -----------------------------------------------------------

@@ -103,6 +103,7 @@ class BevWidget(QWidget):
         self.active: dict = {}
         self.selected_id: int | None = None
         self.hidden_ids: set[int] = set()
+        self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
 
     def clear(self) -> None:
@@ -113,7 +114,12 @@ class BevWidget(QWidget):
         self.ego = {}
         self.margins = {}
         self.active = {}
+        self.trails = {}
         self._hit = []
+        self.update()
+
+    def set_trails(self, trails: dict | None) -> None:
+        self.trails = dict(trails or {})
         self.update()
 
     def set_scene(self, boxes: list, mf4_time: float | None, note: str = "",
@@ -195,6 +201,23 @@ class BevWidget(QWidget):
             colour = QColor("#dfe7f0") if lane["side"] in ("left", "right") else QColor("#7c8b9c")
             p.setPen(QPen(colour, 2.2 if lane["side"] in ("left", "right") else 1.2))
             p.drawPolyline(QPolygonF(pts))
+
+        # motion trails: earlier positions already transformed into this ego frame
+        for uid, points in self.trails.items():
+            if uid in self.hidden_ids or len(points) < 2:
+                continue
+            cls = 0
+            for box in self.boxes:
+                if box_uid(box) == uid:
+                    cls = box.cls
+                    break
+            colour = QColor(CLASS_COLORS.get(cls, "#6b7280"))
+            selected = uid == self.selected_id
+            colour.setAlpha(230 if selected else 150)
+            p.setPen(QPen(QColor("#ffffff") if selected else colour,
+                          2.4 if selected else 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolyline(QPolygonF([to_screen(x_, y_) for x_, y_ in points]))
 
         # ego vehicle
         ego = QPolygonF([
@@ -281,6 +304,7 @@ class Scene3D(QWidget):
         self.active: dict = {}
         self.selected_id: int | None = None
         self.hidden_ids: set[int] = set()
+        self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
 
     def clear(self) -> None:
@@ -290,7 +314,12 @@ class Scene3D(QWidget):
         self.ego = {}
         self.margins = {}
         self.active = {}
+        self.trails = {}
         self._hit = []
+        self.update()
+
+    def set_trails(self, trails: dict | None) -> None:
+        self.trails = dict(trails or {})
         self.update()
 
     def set_scene(self, boxes: list, mf4_time: float | None, note: str = "",
@@ -388,6 +417,25 @@ class Scene3D(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPolyline(QPolygonF(pts))
 
+        # motion trails projected on the ground plane
+        for uid, points in self.trails.items():
+            if uid in self.hidden_ids or len(points) < 2:
+                continue
+            cls = 0
+            for box in self.boxes:
+                if box_uid(box) == uid:
+                    cls = box.cls
+                    break
+            colour = QColor(CLASS_COLORS.get(cls, "#6b7280"))
+            selected = uid == self.selected_id
+            colour.setAlpha(230 if selected else 150)
+            p.setPen(QPen(QColor("#ffffff") if selected else colour,
+                          2.4 if selected else 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolyline(
+                QPolygonF([proj(x_, y_, 0.05) for x_, y_ in points])
+            )
+
         # ego box (4.4 x 1.9 x 1.5 m at the origin)
         self._draw_box(
             p, proj,
@@ -481,7 +529,7 @@ class ObjectTable(QTableWidget):
 
     COLUMNS = ["show", "id", "class", "conf", "label", "channel", "size cm",
                "px w x h", "dist x m", "dist y m", "distance m", "heading rad",
-               "speed m/s"]
+               "speed m/s", "age s"]
 
     visibilityToggled = Signal(int, bool)
     objectActivated = Signal(int)
@@ -532,7 +580,8 @@ class ObjectTable(QTableWidget):
         self.selectRow(row)
         self._syncing = False
 
-    def set_objects(self, boxes: list) -> None:
+    def set_objects(self, boxes: list, ages: dict | None = None) -> None:
+        ages = ages or {}
         self._syncing = True
         self.setRowCount(len(boxes))
         self._rows = [box_uid(b) for b in boxes]
@@ -553,6 +602,7 @@ class ObjectTable(QTableWidget):
             # vehicle_result reports an integer level (0-10); other channels
             # may report a probability (0-1), so keep both readable.
             conf_text = f"{conf:.2f}" if 0.0 < conf <= 1.0 else (f"{conf:.0f}" if conf else "-")
+            age = ages.get(uid)
             values = [
                 b.object_id, b.cls, conf_text, b.label,
                 getattr(b, "channel", "") or "-",
@@ -560,10 +610,11 @@ class ObjectTable(QTableWidget):
                 f"{pixels[0]:.0f} x {pixels[1]:.0f}" if pixels else "-",
                 f"{b.dist_x:.2f}", f"{b.dist_y:.2f}", f"{b.distance:.1f}",
                 f"{b.heading:.3f}", f"{getattr(b, 'speed', 0.0):.2f}",
+                f"{float(age):.1f}" if age is not None else "-",
             ]
             for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
-                if col in (1, 2, 3, 6, 7, 8, 9, 10, 11, 12):
+                if col in (1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
@@ -577,6 +628,11 @@ class ObjectTable(QTableWidget):
                     item.setToolTip(
                         "Confidence reported by the source channel "
                         "(vehicle_result uses a 0-10 level)"
+                    )
+                if col == 13 and age is not None:
+                    item.setToolTip(
+                        f"Track {b.object_id} has been continuously visible "
+                        f"for {float(age):.1f} s"
                     )
                 self.setItem(row, col, item)
         self._syncing = False
