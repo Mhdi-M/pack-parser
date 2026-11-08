@@ -219,6 +219,7 @@ class SignalsPanel(QWidget):
     """CAN-parser style: every MF4 signal with its value at the current time."""
 
     timeRequested = Signal(float)          # MF4 time to jump to
+    plotRequested = Signal(list)           # signal names to plot
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -257,6 +258,11 @@ class SignalsPanel(QWidget):
             "Find where the selected signal crosses a value; double-click to jump"
         )
         self.btn_cross.clicked.connect(self.show_crossings)
+        self.btn_plot = QPushButton("Plot")
+        self.btn_plot.setToolTip(
+            "Open the Plots tab with the selected MF4 signals (up to six)"
+        )
+        self.btn_plot.clicked.connect(self.request_plot)
         self.btn_csv = QPushButton("Save CSV…")
         self.btn_csv.setToolTip(
             "Save the selected signal rows. With nothing selected, every signal "
@@ -274,6 +280,7 @@ class SignalsPanel(QWidget):
         bar.addWidget(self.btn_fav)
         bar.addWidget(self.btn_stats)
         bar.addWidget(self.btn_cross)
+        bar.addWidget(self.btn_plot)
         bar.addWidget(self.btn_csv)
         bar.addWidget(self.lbl)
 
@@ -393,6 +400,19 @@ class SignalsPanel(QWidget):
 
     def _save_favorites(self) -> None:
         self.settings.setValue("signal_favorites", sorted(self.favorites))
+
+    def request_plot(self) -> None:
+        names = self._selected_names()
+        if not names:
+            index = self.table.currentIndex()
+            if index.isValid() and 0 <= index.row() < len(self.model.rows):
+                names = [self.model.rows[index.row()]]
+        if not names:
+            QMessageBox.information(
+                self, "Plots", "Select one or more signals first."
+            )
+            return
+        self.plotRequested.emit(names)
 
     def toggle_favorite(self) -> None:
         names = self._selected_names()

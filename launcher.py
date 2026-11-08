@@ -49,6 +49,15 @@ def _selftest(argv: list[str]) -> int:
     except Exception as exc:  # noqa: BLE001
         ok = False
         lines.append(f"schema failed: {type(exc).__name__}: {exc}")
+    try:
+        from packparser.plot_data import PACK_METRICS
+        from packparser.ui.plots_panel import PlotsPanel
+
+        assert PlotsPanel is not None
+        lines.append(f"plots ok: {len(PACK_METRICS)} pack metrics + MF4 channels")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"plots failed: {type(exc).__name__}: {exc}")
     pack_target = next((a for a in argv[1:] if a.lower().endswith(".pack")), None)
     if pack_target and Path(pack_target).exists():
         try:

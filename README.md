@@ -13,7 +13,13 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.7.0 adds a reviewer workflow on top of the decoder: a speed/event timeline
+v0.7.1 adds a **Plots** tab: choose up to six pack metrics or MF4 signals,
+stack them on the recording time axis, follow the frame playhead, zoom with the
+wheel, click/drag to seek and export the view as PNG. It also ships the portable
+`tools/smoke.py` checks so a fresh clone can verify the core, UI, agent and MCP
+paths without any private recording.
+
+v0.7.0 added a reviewer workflow on top of the decoder: a speed/event timeline
 above the frame slider, automatic pack↔MF4 clock alignment, event review notes,
 self-contained HTML reports, safe derived signals, two-pack compare, a joined
 pack/CAN/MF4 table, stable track ages and motion trails, a "why flagged?" panel,
@@ -42,6 +48,17 @@ MF4-authoritative event windows, corrected 3D view and private agent key from
 
 ## Install
 
+### Use a clone without Python
+
+Every clone contains the current one-file Windows build at the repository root:
+double-click **`Pack Parser.exe`**. It needs no Python, no `pip` and no network
+connection; the recovered schema and the MF4 reader are bundled. Recordings are
+not committed (they are large and often private), so open your own `.pack` and
+optional `.MF4` from the start screen. The committed binary is rebuilt for each
+release; see [Build the double-click app](#build-the-double-click-app).
+
+### Run from source
+
 Python 3.10+.
 
 ```powershell
@@ -50,8 +67,16 @@ cd pack-parser
 py -3.12 -m pip install -e ".[ui,mf4]"
 ```
 
+Add the development tools (pytest, PyInstaller and Pillow for the icon) with:
+
+```powershell
+py -3.12 -m pip install -e ".[ui,mf4,dev]"
+```
+
 Without installation, run from the repository root with `py -3.12 -m packparser ...`.
 `asammdf` is only needed for MF4 files; `PySide6` only for the desktop app.
+NumPy is installed by default because clock alignment, derived signals and the
+joined table use it.
 
 ## Desktop app
 
@@ -68,7 +93,7 @@ py -3.12 -m packparser ui
 ### Build the double-click app
 
 ```powershell
-py -3.12 -m pip install pyinstaller
+py -3.12 -m pip install -e ".[ui,mf4,dev]"
 py -3.12 tools\make_icon.py            # regenerates the camera icon
 py -3.12 -m PyInstaller --noconfirm pack-parser.spec
 # -> dist\Pack Parser.exe  (one file, no console, ~110 MB)
@@ -92,7 +117,7 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
-* **Center** — ten tabs:
+* **Center** — eleven tabs:
   * **Camera** — zoom/pan, fit, frame stepping; the pack's boxes are drawn
     over the preview with their pixel size (`74x63 px`) and 3D wireframes;
     click a box to select it. A **timeline strip** above the frame slider shows
@@ -113,7 +138,8 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
   * **Signals** — MF4 only (disabled without an MF4): every channel, CAN-parser
     style, with its value at the current time, a filter, "only non-zero",
     **favourites** (starred in settings), **Stats…** and **Crossings…** (double-click
-    a crossing to jump there), plus CSV save of the selected rows;
+    a crossing to jump there), **Plot** for the selected rows, plus CSV save of
+    the selected rows;
   * **Message** — generic protobuf tree;
   * **Pack** — overview of the recording;
   * **Compare** — open a second pack: metric table (frames, duration, fps, speed,
@@ -121,7 +147,14 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
   * **Join** — one row per frame: pack speed/yaw, an optional decoded pack channel
     and any ticked MF4 signals, sampled at `offset + pack time`; CSV export and
     current-frame highlight. The MF4 list is filterable and remembers nothing
-    except the chosen state.
+    except the chosen state;
+  * **Plots** — tick up to six sources: pack speed, yaw, yaw rate, object count,
+    or any MF4 channel from the loaded measurement. Each signal gets its own
+    autoscaled stacked panel on a shared time axis; the playhead follows the
+    frame slider, **wheel** zooms around the cursor, **double-click** resets,
+    **click/drag** seeks, and **Save PNG…** exports the current view. Pack metrics
+    work without an MF4; the MF4 list is filterable and loads channels lazily.
+    The **Plot** button in the Signals tab sends its selected rows here.
 
 Above the tabs: **Play/Pause** (Space) for the video replay, and the
 **AEB / FCW / LDW** buttons. With an MF4 loaded they follow its safety-decision
@@ -311,6 +344,21 @@ events_manifest.json                summary of the whole run
 Reading all 5240 signals takes ≈ 25 s the first time; the progress bar reports the
 event loop.
 
+### Smoke-test a clone
+
+The repository owns a portable smoke script. It builds synthetic pack/MF4
+recordings, so it runs on a fresh clone with no private data:
+
+```powershell
+py -3.12 tools\smoke.py                    # core + UI + agent + MCP
+py -3.12 tools\smoke.py --mode core        # no PySide6 needed
+py -3.12 tools\smoke.py --mode ui --pack "C:\data\drive.pack" --mf4 "C:\data\drive.MF4"
+```
+
+The optional `--pack`/`--mf4` pass opens real recordings and checks the viewer,
+timeline and plots integration. The script sets `QT_QPA_PLATFORM=offscreen`, so
+it does not open a visible window.
+
 ## CLI
 
 ```powershell
@@ -484,17 +532,19 @@ packparser/
   channels.py      channel name -> message type, payload decode, lane/ego/event adapters
   objects.py       PackBox: pixel rect + pixel size + 3D corners + ego geometry
   mf4.py           MDF recording: signals, object boxes, event detection
+  plot_data.py     Qt-free plot-ready series (pack metrics, MF4 samples, decimation)
   event_export.py  per-event folders (frames + signals.csv + objects.csv)
   export.py        channel + frame selection export with manifest
   paths.py         resource lookup for source and frozen builds
   cli.py           command line
   mcp_server.py    MCP stdio server (pack + MF4 tools)
   resources/       application icon (camera with a car in the lens)
-  ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, events, agent)
+  ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots, events, agent)
 launcher.py        entry point of the packaged app (+ --selftest)
 Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
 tools/make_icon.py draws packparser/resources/pack-parser.ico
+tools/smoke.py     portable core/UI/agent/MCP smoke checks with synthetic data
 tests/             unit tests + tests against the reference pack when present
 notes/container.md recovered container grammar and open questions
 ```
@@ -502,16 +552,19 @@ notes/container.md recovered container grammar and open questions
 ## Development
 
 ```powershell
-py -3.12 -m unittest discover -s tests -v
+py -3.12 -m pytest -q
+# or: py -3.12 -m unittest discover -s tests -v
+py -3.12 tools\smoke.py
 ```
 
 Tests use a synthetic pack and a synthetic MF4; the real-file tests run
 automatically when `D:\ADAS_20260908-084810_942_0.pack` /
 `D:\Recorder_2026-09-08_08-40-37.MF4` (or `PACK_SAMPLE` / `MF4_SAMPLE`) exist.
+`tools\smoke.py` is the portable, path-free version of those integration checks
+and also covers the plots tab, agent tools and MCP server.
 
 ## Roadmap
 
 1. Decode the per-message index table (offset/size/timestamp per channel).
 2. Identify `adas_function_info` (lane/trajectory wrapper) to expose pack-native LDW.
-3. Plot per-channel signals next to the frame (pack + MF4).
-4. Optional: full-resolution frames if a recording ever stores them.
+3. Optional: full-resolution frames if a recording ever stores them.

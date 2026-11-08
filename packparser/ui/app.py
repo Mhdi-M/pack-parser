@@ -443,6 +443,7 @@ class MainWindow(QMainWindow):
         self.events_panel.reviewToggled.connect(self._toggle_review)
         self.viewer.compareRequested.connect(self.pick_compare_pack)
         self.viewer.signals.timeRequested.connect(self._jump_mf4_time)
+        self.viewer.plots.timeRequested.connect(self._jump_mf4_time)
         self.explain_panel.frameActivated.connect(self._jump_to_frame)
         self.explain_panel.reviewsChanged.connect(self._reviews_changed)
         self.explain_panel.reportRequested.connect(self.export_html_report)
@@ -555,7 +556,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.7.0\n\n"
+            "pack-parser 0.7.1\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -563,7 +564,9 @@ class MainWindow(QMainWindow):
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
-            "New in 0.7: speed timeline with event windows, automatic clock "
+            "New in 0.7.1: a Plots tab for pack metrics and MF4 signals, with "
+            "zoom, click-to-seek and PNG export. New in 0.7: speed timeline "
+            "with event windows, automatic clock "
             "alignment, event review notes, per-event HTML reports, derived "
             "signals, two-pack compare, a joined pack/CAN/MF4 table, stable track "
             "ages and motion trails, a \"why flagged?\" panel, shareable session "
@@ -1248,6 +1251,7 @@ class MainWindow(QMainWindow):
         tabs = {
             "camera": 0, "can": 1, "objects": 2, "bev": 3, "3d": 4,
             "signals": 5, "message": 6, "pack": 7, "compare": 8, "join": 9,
+            "plots": 10,
         }
         action = str(action or "").strip().lower()
         if action in tabs:
@@ -1375,6 +1379,7 @@ class MainWindow(QMainWindow):
                 thread.terminate()
                 thread.wait(1500)
         self.viewer.signals.stop_loading()
+        self.viewer.plots.stop_plotting()
         if self.mf4 is not None:
             self.mf4.close()
             self.mf4 = None

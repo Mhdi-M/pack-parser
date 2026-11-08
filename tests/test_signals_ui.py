@@ -8,10 +8,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtWidgets import QApplication
 
-    from packparser.ui.signals import SignalsModel, _fmt
+    from packparser.ui.signals import SignalsModel, SignalsPanel, _fmt
 except ImportError:  # pragma: no cover - optional dependency
     QApplication = None
     SignalsModel = None
+    SignalsPanel = None
     _fmt = None
 
 
@@ -60,6 +61,16 @@ class SignalsModelTests(unittest.TestCase):
         self.assertEqual(_fmt(0.123456), "0.123")
         self.assertEqual(_fmt(12345.0), "1.234e+04")
         self.assertEqual(_fmt(7), "7")
+
+    def test_plot_request_uses_current_row(self):
+        panel = SignalsPanel()
+        panel.model.set_infos(["a.b", "a.c"], {})
+        panel.table.selectRow(0)
+        received = []
+        panel.plotRequested.connect(received.append)
+        panel.request_plot()
+        self.assertEqual(received, [["a.b"]])
+        panel.deleteLater()
 
 
 if __name__ == "__main__":

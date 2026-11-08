@@ -28,6 +28,7 @@ from .bev import CLASS_COLORS, BevWidget, EventBar, ObjectTable, Scene3D, box_ui
 from .can_panel import CanPanel
 from .compare_panel import ComparePanel
 from .join_panel import JoinPanel
+from .plots_panel import PlotsPanel
 from .signals import SignalsPanel
 from .timeline import TimelineStrip
 
@@ -358,6 +359,7 @@ class Viewer(QWidget):
         self.timeline = TimelineStrip()
         self.compare_panel = ComparePanel()
         self.join_panel = JoinPanel()
+        self.plots = PlotsPanel()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
@@ -370,6 +372,7 @@ class Viewer(QWidget):
         self.tabs.addTab(self.overview, "Pack")
         self.tabs.addTab(self.compare_panel, "Compare")
         self.tabs.addTab(self.join_panel, "Join")
+        self.tabs.addTab(self.plots, "Plots")
         self.tabs.setTabToolTip(0, "Camera image with the pack's pixel boxes and 3D box edges.")
         self.tabs.setTabToolTip(1, "Every decoded pack channel value for this frame "
                                    "(speed, yaw, objects, lanes, flags); filter and save to CSV.")
@@ -381,7 +384,12 @@ class Viewer(QWidget):
         self.tabs.setTabToolTip(7, "Recording summary: frames, channels, gaps and sizes.")
         self.tabs.setTabToolTip(8, "Compare two packs: speed, yaw, objects and event windows.")
         self.tabs.setTabToolTip(9, "Joined table: pack values plus selected CAN and MF4 signals.")
+        self.tabs.setTabToolTip(10, "Plot pack metrics and MF4 signals over the recording; "
+                                     "zoom and click to seek.")
+        self.tabs.setTabEnabled(5, False)
+        self.tabs.setTabEnabled(10, False)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.signals.plotRequested.connect(self._plot_signals)
 
         self.btn_fit = QPushButton("Fit")
         self.btn_fit.setToolTip("Fit the whole camera image in the view")
@@ -495,12 +503,14 @@ class Viewer(QWidget):
         self.timeline.set_pack(pack)
         self.compare_panel.set_pack(pack)
         self.join_panel.set_pack(pack)
+        self.plots.set_pack(pack)
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
         self.slider.setValue(0)
         self.slider.blockSignals(False)
         self.tabs.setCurrentIndex(0)
         self.tabs.setTabEnabled(5, self.mf4 is not None)
+        self.tabs.setTabEnabled(10, pack is not None)
         self.set_frame(0)
 
     def set_context(self, mf4, offset: float) -> None:
@@ -512,6 +522,7 @@ class Viewer(QWidget):
         self.can_panel.set_context(mf4, offset)
         self.timeline.set_offset(offset)
         self.join_panel.set_context(mf4, offset)
+        self.plots.set_context(mf4, offset)
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -665,6 +676,7 @@ class Viewer(QWidget):
         self.scene3d.clear()
         self.event_bar.set_state({}, {})
         self.signals.set_time(None)
+        self.plots.set_time(None)
         self.timeline.set_pack(None)
         self.tabs.setTabText(2, "Objects")
         self.tabs.setTabText(3, "BEV")
@@ -722,6 +734,10 @@ class Viewer(QWidget):
 
         signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
         self.signals.set_time(signal_time)
+        plot_time = None
+        if t is not None:
+            plot_time = (self.offset + t) if self.mf4 is not None else t
+        self.plots.set_time(plot_time)
 
         ages: dict[int, float] = {}
         trails: dict[int, list] = {}
@@ -773,6 +789,12 @@ class Viewer(QWidget):
             return
         self.tree.set_fields(frame.message.fields or [], f"frame {index}")
         self.tree.expandToDepth(0)
+
+    def _plot_signals(self, names: list[str]) -> None:
+        if not names or self.pack is None:
+            return
+        self.tabs.setCurrentIndex(10)
+        self.plots.select_signals(names)
 
     def _tab_changed(self, index: int) -> None:
         if index == 1:

@@ -19,7 +19,7 @@ from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.4.0"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.7.1"}
 
 
 TOOLS = [
