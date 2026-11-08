@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -32,15 +33,171 @@ from PySide6.QtWidgets import (
 from .. import export as exporter
 from ..pack import Pack
 
-DEFAULT_BASE = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-chat"
+#: SW Motion's internal OpenAI-compatible gateway. Override with the environment
+#: variables when the company moves the endpoint.
+COMPANY_BASE = os.environ.get("PACKPARSER_AI_BASE", "http://220.248.29.42:23040/v1")
+COMPANY_MODEL = os.environ.get("PACKPARSER_AI_MODEL", "deepseek/deepseek-flash")
+PUBLIC_BASE = "https://api.deepseek.com"
+PUBLIC_MODEL = "deepseek-chat"
+
+DEFAULT_BASE = COMPANY_BASE
+DEFAULT_MODEL = COMPANY_MODEL
 MODELS = [
-    "deepseek-chat",
-    "deepseek-reasoner",
-    "deepseek/deepseek-flash",
+    COMPANY_MODEL,
     "deepseek/deepseek-v4-flash",
     "deepseek/deepseek-v4-pro",
+    PUBLIC_MODEL,
+    "deepseek-reasoner",
 ]
+
+#: The company the app belongs to; shown after the user's name.
+COMPANY = "SWMotion"
+
+
+def default_user_name() -> str:
+    """Best guess for the operator's name: env override, then the OS account."""
+    value = ""
+    for key in ("PACKPARSER_USER", "USERNAME", "USER"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            break
+    if not value:
+        return "User"
+    if value.islower():
+        value = value[:1].upper() + value[1:]
+    return value
+
+
+# -- frame conditions -------------------------------------------------------
+
+_OPERATORS = {
+    "==": lambda a, b: a == b,
+    "=": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+    ">": lambda a, b: a > b,
+    ">=": lambda a, b: a >= b,
+    "<": lambda a, b: a < b,
+    "<=": lambda a, b: a <= b,
+}
+
+
+def field_at(message, path: str):
+    """Read ``a.b.0.c`` from a decoded protobuf dict."""
+    node = message
+    for part in str(path).split("."):
+        if isinstance(node, dict):
+            node = node.get(part)
+        elif isinstance(node, list):
+            try:
+                node = node[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+        if node is None:
+            return None
+    return node
+
+
+def compare(value: float, op: str, target: float) -> bool:
+    return _OPERATORS.get(str(op), _OPERATORS["=="])(value, target)
+
+
+def as_dict(value) -> dict:
+    """Accept a dict or a JSON object string from a tool call."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def match_where(pack, index: int, where: dict | None, tolerance: float = 0.5):
+    """Check one frame against a condition dict; return (matched, measured)."""
+    if not where:
+        return True, {}
+    measured: dict = {}
+    object_id = where.get("object_id")
+    want_class = where.get("class")
+
+    for flag, kind in (("aeb", "AEB"), ("fcw", "FCW"), ("ldw", "LDW")):
+        if flag in where:
+            active = bool(pack.events_at(index).get(kind))
+            measured[kind] = active
+            if active != bool(where[flag]):
+                return False, measured
+
+    speed_keys = [
+        key for key in where if key in (
+            "speed_kph", "speed_mps", "speed_kph_min", "speed_kph_max",
+            "speed_mps_min", "speed_mps_max",
+        )
+    ]
+    if speed_keys:
+        ego = pack.ego_at(index)
+        for key in speed_keys:
+            base = key.replace("_min", "").replace("_max", "")
+            value = float(ego.get(base) or 0.0)
+            measured[base] = round(value, 3)
+            target = float(where[key])
+            if key.endswith("_min") and value < target:
+                return False, measured
+            if key.endswith("_max") and value > target:
+                return False, measured
+            if not key.endswith(("_min", "_max")) and abs(value - target) > tolerance:
+                return False, measured
+
+    distance_keys = [
+        key for key in where
+        if key.startswith("distance_") or key == "object_count_min"
+    ]
+    if distance_keys or object_id is not None or want_class:
+        boxes = pack.objects_at(index)
+        if object_id is not None:
+            boxes = [box for box in boxes if box.object_id == int(object_id)]
+        if want_class:
+            wanted = str(want_class).lower()
+            boxes = [box for box in boxes if wanted in box.type_name.lower()]
+        if "object_count_min" in where:
+            measured["object_count"] = len(boxes)
+            if len(boxes) < int(where["object_count_min"]):
+                return False, measured
+        if distance_keys:
+            if not boxes:
+                return False, measured
+            nearest = min(boxes, key=lambda box: box.distance)
+            distance = nearest.distance
+            measured["distance_m"] = round(distance, 3)
+            measured["object"] = nearest.label
+            if "distance_m" in where and abs(distance - float(where["distance_m"])) > tolerance:
+                return False, measured
+            if "distance_m_min" in where and distance < float(where["distance_m_min"]):
+                return False, measured
+            if "distance_m_max" in where and distance > float(where["distance_m_max"]):
+                return False, measured
+
+    if "channel" in where:
+        name = str(where["channel"])
+        path = str(where.get("field") or "")
+        message = pack.decode_channel(index, name)
+        value = field_at(message, path) if path else message
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = None
+        measured[f"{name}.{path}" if path else name] = value
+        if value is None:
+            return False, measured
+        if "value" in where and not compare(
+            value, str(where.get("op", "==")), float(where["value"])
+        ):
+            return False, measured
+
+    return True, measured
 
 SYSTEM_PROMPT = """You are the assistant inside pack-parser, a tool that reads Matrix
 Client `.pack` recordings and, optionally, ASAM MDF (.mf4) measurements.
@@ -73,13 +230,39 @@ The app shows: Camera (pack boxes drawn over the image with pixel sizes), Object
 (perspective with ego, lanes, speed), Signals (MF4 only), Message and Pack.
 AEB/FCW buttons light up from the pack's aeb_flag channel; LDW needs the MF4.
 
+You can drive the app, and you must do it yourself instead of describing the clicks:
+- goto_frame(index=… | time_s=… | event="AEB"|"FCW"|"LDW" | where={…}) jumps the viewer.
+  Conditions: {"speed_kph": 20}, {"distance_m": 3}, {"distance_m_max": 5},
+  {"object_id": 7, "distance_m": 3}, {"class": "Vehicle", "distance_m_max": 10},
+  {"channel": "odometry", "field": "speed", "op": ">", "value": 5}, {"aeb": true},
+  {"object_count_min": 2}; keys are ANDed, tolerance defaults to 0.5.
+  Needed examples: goto_frame(event="AEB"); goto_frame(where={"speed_kph": 20});
+  goto_frame(where={"distance_m": 3}); goto_frame(where={"object_id": 7,
+  "distance_m": 3}) -> always follow with a short confirmation of the frame.
+  If no frame matches exactly, goto_frame jumps to the closest frame and returns
+  "nearest": true with the measured value — say what the value actually was
+  (for example “the closest distance in this pack is 4.19 m, frame 270”).
+- find_frames returns every match with the measured value and frame time; then use
+  goto_frame(index=…). It also accepts event=… and where={…}.
+- app_action: camera/objects/bev/3d/signals/message/pack, play, pause, toggle_play,
+  select_object/hide_object/show_object with value=<uid from objects_at>,
+  show_all_boxes, hide_all_boxes, home, open_export, open_events, load_mf4,
+  left_channels, left_frames, left_mf4.
+- open_path opens a .pack/.mf4/folder in the app; list_packs finds recordings.
+- pack_stats and signal_stats calculate count/min/max/mean/median (and the frames of
+  the extremes) over a frame or time range.
+- export, export_events, save_frame and save_text write data to disk; save_text can
+  write any report/CSV the user asks for.
+
 Rules:
 - You are also a general assistant: answer any question, even when no pack or MF4 is
   open, using your own knowledge.
 - Use tools whenever an answer depends on file contents. app_state, objects_at,
   pack_channel, signal_value, signal_series and find_signals cover most data
-  questions; show_frame, show_event and set_offset control what the user sees;
-  export_events and save_frame write files.
+  questions; goto_frame, find_frames and app_action operate the app; export_events,
+  save_frame, save_text and export write files. Never tell the user to click or
+  navigate manually when a tool can do it.
+- After you change the view or jump to a frame, say which frame/time it is and why.
 - Be concrete: quote frame indices, times, distances, sizes, pixel sizes.
 - Never invent data. If it is not decoded yet, say so.
 - Keep replies short unless the user asks for detail.
@@ -414,6 +597,167 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "goto_frame",
+            "description": "Move the viewer to a frame and stop the replay. Use index, time_s, an "
+                           "event (first frame where AEB/FCW/LDW is active), or a condition: "
+                           "where {\"speed_kph\": 20}, {\"distance_m\": 3}, "
+                           "{\"object_id\": 7, \"distance_m\": 3}, {\"class\": \"Vehicle\", "
+                           "\"distance_m_max\": 5}, {\"channel\": \"odometry\", \"field\": "
+                           "\"speed\", \"op\": \">\", \"value\": 5}, {\"aeb\": true}. "
+                           "Jumps to the first matching frame; use find_frames to see them all.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "time_s": {"type": "number", "description": "pack-relative seconds"},
+                    "event": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                    "where": {"type": "object", "description": "condition dict, keys ANDed"},
+                    "tolerance": {"type": "number", "default": 0.5},
+                    "step": {"type": "integer", "default": 0},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_frames",
+            "description": "Search the whole pack and return the frames that match a condition, with "
+                           "the measured values. Same condition keys as goto_frame. Example: "
+                           "{\"event\": \"AEB\"} or {\"where\": {\"speed_kph\": 20, \"tolerance\": 1}}.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "event": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                    "where": {"type": "object", "description": "condition dict, keys ANDed"},
+                    "tolerance": {"type": "number", "default": 0.5},
+                    "start": {"type": "integer", "default": 0},
+                    "count": {"type": "integer", "default": 20},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "app_action",
+            "description": "Control the app: switch tab (camera, objects, bev, 3d, signals, message, "
+                           "pack), left panel tab (left_channels, left_frames, left_mf4), "
+                           "play/pause/toggle_play, select_object (value = uid from "
+                           "objects_at), clear_selection, hide_object/show_object (value = uid), "
+                           "show_all_boxes, hide_all_boxes, home (start screen), open_export, "
+                           "open_events, load_mf4 (opens the file picker).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "camera", "objects", "bev", "3d", "signals", "message", "pack",
+                            "left_channels", "left_frames", "left_mf4",
+                            "play", "pause", "toggle_play", "select_object",
+                            "clear_selection", "hide_object", "show_object",
+                            "show_all_boxes", "hide_all_boxes", "home", "open_export",
+                            "open_events", "load_mf4",
+                        ],
+                    },
+                    "value": {"description": "uid for select_object/hide_object/show_object"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_path",
+            "description": "Open a .pack or .mf4 file, or a folder of packs, in the app.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "absolute file or folder path"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_packs",
+            "description": "List the .pack files in a directory (default: the open pack's folder).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "directory": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pack_stats",
+            "description": "Calculate statistics over a frame range from the pack: count, min, max, "
+                           "mean, median and the frames of the extremes. metric: speed_kph, "
+                           "speed_mps, distance_m (nearest object, optional object_id/class), "
+                           "object_count, or channel with field (e.g. channel odometry, field "
+                           "speed). Answers “what was the maximum speed”, “when was the car "
+                           "closest”, “how long was AEB active” (use find_frames for events).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "metric": {
+                        "type": "string",
+                        "enum": ["speed_kph", "speed_mps", "distance_m", "object_count", "channel"],
+                    },
+                    "channel": {"type": "string"},
+                    "field": {"type": "string"},
+                    "start": {"type": "integer", "default": 0},
+                    "end": {"type": "integer", "description": "inclusive, default last frame"},
+                    "object_id": {"type": "integer"},
+                    "class": {"type": "string"},
+                },
+                "required": ["metric"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "signal_stats",
+            "description": "Statistics for one MF4 signal over a time window: count, min, max, mean, "
+                           "median and the times of the extremes. Needs an MF4.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "start": {"type": "number", "default": 0},
+                    "end": {"type": "number", "description": "default: end of recording"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_text",
+            "description": "Write a text, CSV or Markdown file (report, table, notes) to disk and "
+                           "return its path. Creates parent folders.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+                "required": ["path", "text"],
+            },
+        },
+    },
 ]
 
 MAX_TOOL_CHARS = 6000
@@ -430,6 +774,8 @@ class AgentContext:
         self.on_show_frame = None
         self.on_set_offset = None
         self.on_show_event = None
+        self.on_open_path = None
+        self.on_action = None
 
     def _current_time(self):
         pack = self.pack
@@ -440,6 +786,127 @@ class AgentContext:
         if 0 <= index < len(times) and times[index] is not None:
             return self.offset + times[index]
         return None
+
+    # -- navigation helpers -------------------------------------------------
+
+    def _show(self, index: int) -> int:
+        if self.pack is None:
+            return 0
+        index = max(0, min(len(self.pack.frames) - 1, int(index)))
+        if self.on_show_frame is not None:
+            self.on_show_frame(index)
+        self.current_frame = index
+        return index
+
+    def _nearest_frame(self, seconds: float) -> int:
+        best, best_delta = 0, None
+        for index, frame_time in enumerate(self.pack.frame_times()):
+            if frame_time is None:
+                continue
+            delta = abs(float(frame_time) - seconds)
+            if best_delta is None or delta < best_delta:
+                best, best_delta = index, delta
+        return best
+
+    def _matches(
+        self,
+        where: dict,
+        tolerance: float = 0.5,
+        start: int = 0,
+        limit: int = 20,
+        event: str | None = None,
+    ) -> list[dict]:
+        pack = self.pack
+        times = pack.frame_times()
+        out: list[dict] = []
+        for index in range(max(0, start), len(pack.frames)):
+            if event and not pack.events_at(index).get(event):
+                continue
+            matched, measured = match_where(pack, index, where, tolerance)
+            if not matched:
+                continue
+            frame_time = times[index] if index < len(times) else None
+            out.append({
+                "frame": index,
+                "time_s": None if frame_time is None else round(float(frame_time), 3),
+                **measured,
+            })
+            if len(out) >= max(1, limit):
+                break
+        return out
+
+    def _first_match(self, where: dict, tolerance: float = 0.5):
+        pack = self.pack
+        times = pack.frame_times()
+        for index in range(len(pack.frames)):
+            matched, measured = match_where(pack, index, where, tolerance)
+            if matched:
+                frame_time = times[index] if index < len(times) else None
+                return index, {
+                    "frame": index,
+                    "time_s": None if frame_time is None else round(float(frame_time), 3),
+                    **measured,
+                }
+        return None, {}
+
+    def _closest(self, where: dict):
+        """Nearest frame for a single exact-value condition (3 m may never occur)."""
+        if not where:
+            return None, {}
+        scalar = [
+            key for key in ("speed_kph", "speed_mps", "distance_m") if key in where
+        ]
+        channel = "channel" in where and where.get("value") is not None
+        if len(scalar) > 1 or (scalar and channel):
+            return None, {}
+        metric = scalar[0] if scalar else None
+        if metric is None and not channel:
+            return None, {}
+        if channel and str(where.get("op", "==")) not in ("==", "="):
+            return None, {}
+        target = float(where[metric] if metric else where["value"])
+        object_id, want_class = where.get("object_id"), where.get("class")
+        best = None
+        for index in range(len(self.pack.frames)):
+            if metric == "distance_m":
+                boxes = self.pack.objects_at(index)
+                if object_id is not None:
+                    boxes = [b for b in boxes if b.object_id == int(object_id)]
+                if want_class:
+                    wanted = str(want_class).lower()
+                    boxes = [b for b in boxes if wanted in b.type_name.lower()]
+                distances = [b.distance for b in boxes]
+                value = min(distances) if distances else None
+            elif metric is not None:
+                value = self.pack.ego_at(index).get(metric)
+            else:
+                name = str(where["channel"])
+                field = str(where.get("field") or "")
+                decoded = self.pack.decode_channel(index, name)
+                value = field_at(decoded, field) if field else decoded
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            deviation = abs(value - target)
+            if best is None or deviation < best[1]:
+                best = (index, deviation, value)
+        if best is None:
+            return None, {}
+        index, deviation, value = best
+        times = self.pack.frame_times()
+        found = {
+            "frame": index,
+            "time_s": None if times[index] is None else round(float(times[index]), 3),
+            "nearest": True,
+            "note": "no exact match in this pack; this is the closest frame",
+            "deviation": round(deviation, 3),
+        }
+        if metric is not None:
+            found[metric] = round(value, 3)
+        else:
+            found["value"] = round(value, 3)
+        return index, found
 
     def execute(self, name: str, args: dict) -> str:
         pack, mf4 = self.pack, self.mf4
@@ -568,11 +1035,7 @@ class AgentContext:
             if name == "show_frame":
                 if pack is None:
                     return "no pack open"
-                idx = int(args["index"])
-                idx = max(0, min(len(pack.frames) - 1, idx))
-                if self.on_show_frame is not None:
-                    self.on_show_frame(idx)
-                self.current_frame = idx
+                idx = self._show(int(args["index"]))
                 return json.dumps({"shown": idx, "of": len(pack.frames)})
             if name == "app_state":
                 out: dict = {
@@ -799,6 +1262,187 @@ class AgentContext:
                 path.write_bytes(frame.image.payload)
                 return json.dumps({"frame": index, "path": str(path),
                                    "bytes": len(frame.image.payload)})
+            if name == "goto_frame":
+                if pack is None:
+                    return "no pack open"
+                total = len(pack.frames)
+                detail: dict = {}
+                if args.get("index") is not None:
+                    target = int(args["index"])
+                    detail["index"] = target
+                elif args.get("time_s") is not None:
+                    target = self._nearest_frame(float(args["time_s"]))
+                    detail["time_s"] = float(args["time_s"])
+                elif args.get("event"):
+                    kind = str(args["event"]).upper()
+                    if self.mf4 is not None and self.on_show_event is not None:
+                        self.on_show_event(kind)          # MF4 windows are the authority
+                        return json.dumps({"shown": self.current_frame, "kind": kind})
+                    frames = [
+                        index for index in range(total) if pack.events_at(index).get(kind)
+                    ]
+                    if not frames:
+                        return f"no {kind} event in this pack"
+                    target = frames[0]
+                    detail.update({"kind": kind, "event_total": len(frames)})
+                elif as_dict(args.get("where")):
+                    where = as_dict(args["where"])
+                    tolerance = float(args.get("tolerance", 0.5))
+                    target, found = self._first_match(where, tolerance)
+                    if target is None:
+                        target, found = self._closest(where)
+                        if target is None:
+                            return json.dumps({"found": False, "where": where})
+                    detail.update({"where": where, **found})
+                else:
+                    return "give index, time_s, event or where"
+                target = self._show(int(target) + int(args.get("step") or 0))
+                detail.update({"shown": target, "of": total})
+                return json.dumps(detail, default=str)
+            if name == "find_frames":
+                if pack is None:
+                    return "no pack open"
+                where = as_dict(args.get("where"))
+                event = str(args.get("event") or "").upper() or None
+                if event not in (None, "AEB", "FCW", "LDW"):
+                    return f"unknown event {event}"
+                if not where and not event:
+                    return "give where and/or event"
+                matches = self._matches(
+                    where, float(args.get("tolerance", 0.5)),
+                    int(args.get("start", 0)), int(args.get("count", 20)), event,
+                )
+                return json.dumps({
+                    "count": len(matches),
+                    "of": len(pack.frames),
+                    "frames": matches,
+                }, indent=2, default=str)
+            if name == "app_action":
+                action = str(args.get("action", "")).strip()
+                if not action:
+                    return "give an action"
+                if self.on_action is None:
+                    return "app control is not available"
+                return str(self.on_action(action, args.get("value")))
+            if name == "open_path":
+                if self.on_open_path is None:
+                    return "opening files is not available"
+                return str(self.on_open_path(str(args["path"])))
+            if name == "list_packs":
+                from pathlib import Path as _Path
+
+                if args.get("directory"):
+                    folder = _Path(str(args["directory"])).expanduser()
+                elif pack is not None:
+                    folder = pack.path.parent
+                else:
+                    folder = _Path.cwd()
+                if not folder.is_dir():
+                    return f"not a folder: {folder}"
+                packs = sorted(folder.glob("*.pack"))
+                return json.dumps({
+                    "directory": str(folder),
+                    "count": len(packs),
+                    "packs": [
+                        {"name": p.name, "mb": round(p.stat().st_size / 1048576, 1)}
+                        for p in packs[:200]
+                    ],
+                }, indent=2)
+            if name == "pack_stats":
+                if pack is None:
+                    return "no pack open"
+                metric = str(args["metric"])
+                start = max(0, int(args.get("start", 0)))
+                end = min(len(pack.frames) - 1, int(args.get("end", len(pack.frames) - 1)))
+                object_id, want_class = args.get("object_id"), args.get("class")
+                values: list[tuple[int, float]] = []
+                for index in range(start, end + 1):
+                    if metric in ("speed_kph", "speed_mps"):
+                        value = pack.ego_at(index).get(metric)
+                    elif metric == "distance_m":
+                        boxes = pack.objects_at(index)
+                        if object_id is not None:
+                            boxes = [b for b in boxes if b.object_id == int(object_id)]
+                        if want_class:
+                            wanted = str(want_class).lower()
+                            boxes = [b for b in boxes if wanted in b.type_name.lower()]
+                        distances = [b.distance for b in boxes]
+                        value = min(distances) if distances else None
+                    elif metric == "object_count":
+                        value = len(pack.objects_at(index))
+                    elif metric == "channel":
+                        decoded = pack.decode_channel(index, str(args.get("channel", "")))
+                        value = field_at(decoded, str(args.get("field") or ""))
+                    else:
+                        return f"unknown metric {metric}"
+                    try:
+                        values.append((index, float(value)))
+                    except (TypeError, ValueError):
+                        continue
+                if not values:
+                    return "no numeric samples in that frame range"
+                numbers = [value for _, value in values]
+                ordered = sorted(numbers)
+                count = len(numbers)
+                middle = count // 2
+                median = (
+                    ordered[middle] if count % 2
+                    else (ordered[middle - 1] + ordered[middle]) / 2
+                )
+                low_frame, low = min(values, key=lambda item: item[1])
+                high_frame, high = max(values, key=lambda item: item[1])
+                return json.dumps({
+                    "metric": metric, "start": start, "end": end, "count": count,
+                    "min": round(low, 3) + 0.0, "min_frame": low_frame,
+                    "max": round(high, 3) + 0.0, "max_frame": high_frame,
+                    "mean": round(sum(numbers) / count, 3) + 0.0,
+                    "median": round(median, 3) + 0.0,
+                }, indent=2)
+            if name == "signal_stats":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                signal_name = str(args["name"])
+                times, samples = mf4.signal(signal_name)
+                if times is None:
+                    return f"signal not found: {signal_name}"
+                start = float(args.get("start", 0.0))
+                end = float(args.get("end", mf4.duration()))
+                pairs: list[tuple[float, float]] = []
+                for stamp, value in zip(times, samples):
+                    try:
+                        stamp = float(stamp)
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if start <= stamp <= end:
+                        pairs.append((stamp, value))
+                if not pairs:
+                    return "no numeric samples in that window"
+                numbers = [value for _, value in pairs]
+                ordered = sorted(numbers)
+                count = len(numbers)
+                middle = count // 2
+                median = (
+                    ordered[middle] if count % 2
+                    else (ordered[middle - 1] + ordered[middle]) / 2
+                )
+                low_time, low = min(pairs, key=lambda item: item[1])
+                high_time, high = max(pairs, key=lambda item: item[1])
+                return json.dumps({
+                    "signal": signal_name, "unit": mf4.unit(signal_name),
+                    "start": round(start, 3), "end": round(end, 3), "count": count,
+                    "min": round(low, 4) + 0.0, "min_time": round(low_time, 3),
+                    "max": round(high, 4) + 0.0, "max_time": round(high_time, 3),
+                    "mean": round(sum(numbers) / count, 4) + 0.0,
+                    "median": round(median, 4) + 0.0,
+                }, indent=2)
+            if name == "save_text":
+                from pathlib import Path as _Path
+
+                path = _Path(str(args["path"])).expanduser()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(str(args["text"]), encoding="utf-8")
+                return json.dumps({"path": str(path), "bytes": path.stat().st_size})
             return f"error: unknown tool {name}"
         except Exception as exc:  # noqa: BLE001
             return f"error: {type(exc).__name__}: {exc}"
@@ -1033,52 +1677,125 @@ class AgentPanel(QWidget):
 
         title = QLabel("Agent")
         title.setObjectName("sectionTitle")
-        self.status = QLabel("no pack open")
-        self.status.setObjectName("muted")
-        self.status.setWordWrap(True)
 
         self.model_box = QComboBox()
         self.model_box.setEditable(True)
         self.model_box.addItems(MODELS)
         self.model_box.setCurrentText(self.settings.value("model", DEFAULT_MODEL, type=str))
+        self.model_box.setMinimumWidth(170)
 
-        head = QHBoxLayout()
-        head.addWidget(title)
-        head.addStretch(1)
-        head.addWidget(self.model_box)
+        # identity row: state dot + "Hello <name>@SWMotion"
+        self.dot = QLabel()
+        self.dot.setFixedSize(10, 10)
+        self.dot.setToolTip("connection state")
+        self.hello = QLabel("Not connected")
+        self.hello.setStyleSheet("font-weight: 600; color: #9aa2ad;")
+        self.hello.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        identity = QHBoxLayout()
+        identity.setContentsMargins(0, 0, 0, 0)
+        identity.setSpacing(8)
+        identity.addWidget(self.dot)
+        identity.addWidget(self.hello, 1)
+
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+        self.status.setWordWrap(True)
 
         self.base_edit = QLineEdit(self.settings.value("base_url", DEFAULT_BASE, type=str))
-        self.base_edit.setPlaceholderText("API base URL, e.g. https://api.deepseek.com")
+        self.base_edit.setPlaceholderText("company gateway, or https://api.deepseek.com")
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("API key (sk-...)")
         self.key_edit.setText(
             self.settings.value("api_key", "", type=str) or os.environ.get("DEEPSEEK_API_KEY", "")
         )
+        self.name_edit = QLineEdit(
+            self.settings.value("user_name", default_user_name(), type=str)
+        )
+        self.name_edit.setPlaceholderText("your name")
+        self.name_edit.setToolTip("Shown as “Hello <name>@SWMotion” once connected.")
+        self.name_edit.textChanged.connect(self._refresh_identity)
+
+        self.btn_show = QPushButton("Show")
+        self.btn_show.setCheckable(True)
+        self.btn_show.setFixedWidth(58)
+        self.btn_show.toggled.connect(self._toggle_key_visible)
+
+        self.btn_settings = QPushButton("Change")
+        self.btn_settings.setFixedWidth(64)
+        self.btn_settings.setVisible(False)
+        self.btn_settings.setToolTip("Show the connection form again")
+        self.btn_settings.clicked.connect(self._toggle_form)
+        identity.addWidget(self.btn_settings)
+
+        key_row = QHBoxLayout()
+        key_row.setContentsMargins(0, 0, 0, 0)
+        key_row.setSpacing(6)
+        key_row.addWidget(self.key_edit, 1)
+        key_row.addWidget(self.btn_show)
+
+        self.btn_company = QPushButton("Company")
+        self.btn_company.setToolTip("Fill the SW Motion gateway and its DeepSeek model")
+        self.btn_company.clicked.connect(lambda: self._preset(COMPANY_BASE, COMPANY_MODEL))
+        self.btn_public = QPushButton("DeepSeek")
+        self.btn_public.setToolTip("Fill the public DeepSeek API")
+        self.btn_public.clicked.connect(lambda: self._preset(PUBLIC_BASE, PUBLIC_MODEL))
         self.btn_connect = QPushButton("Connect")
+        self.btn_connect.setObjectName("primary")
         self.btn_connect.clicked.connect(self.connect_agent)
+
+        preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(6)
+        preset_row.addWidget(self.btn_company)
+        preset_row.addWidget(self.btn_public)
+        preset_row.addStretch(1)
+        preset_row.addWidget(self.btn_connect)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(4)
+        form.setSpacing(5)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.addRow("address", self.base_edit)
-        key_row = QHBoxLayout()
-        key_row.addWidget(self.key_edit, 1)
-        key_row.addWidget(self.btn_connect)
         form.addRow("key", key_row)
+        form.addRow("name", self.name_edit)
+        form.addRow("model", self.model_box)
+
+        form_box = QWidget()
+        form_lay = QVBoxLayout(form_box)
+        form_lay.setContentsMargins(0, 0, 0, 0)
+        form_lay.setSpacing(6)
+        form_lay.addLayout(form)
+        form_lay.addLayout(preset_row)
+        self.form_box = form_box
+
+        card = QFrame()
+        card.setObjectName("panel")
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(10, 8, 10, 10)
+        card_lay.setSpacing(6)
+        card_lay.addLayout(identity)
+        card_lay.addWidget(self.status)
+        card_lay.addWidget(form_box)
+        self.connect_card = card
 
         self.chat = QTextBrowser()
         self.chat.setOpenExternalLinks(True)
         self.chat.setStyleSheet("QTextBrowser { padding: 8px; }")
         self.chat.setHtml(
-            "<p style='color:#9aa2ad'>Connect an OpenAI-compatible API (DeepSeek by default), "
-            "then ask about the pack or the MF4. The agent can inspect frames, channels, "
-            "bounding boxes, detect events and run exports.</p>"
+            "<p style='color:#9aa2ad'>Paste the company DeepSeek key above and press "
+            "<b>Connect</b>. The agent can read every pack and MF4 value, move the viewer, "
+            "switch tabs, select or hide objects, search frames by condition, calculate "
+            "statistics and write files.</p>"
         )
 
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Ask anything: the pack, the MF4, or general questions...  (Ctrl+Enter to send)")
-        self.input.setFixedHeight(76)
+        self.input.setPlaceholderText(
+            "Ask anything: the pack, the MF4, or “go to the frame where AEB activates”…  (Ctrl+Enter)"
+        )
+        self.input.setFixedHeight(64)
         self.input.installEventFilter(self)
 
         self.btn_send = QPushButton("Send")
@@ -1095,12 +1812,13 @@ class AgentPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(8)
-        lay.addLayout(head)
-        lay.addWidget(self.status)
-        lay.addLayout(form)
+        lay.addWidget(title)
+        lay.addWidget(card)
         lay.addWidget(self.chat, 1)
         lay.addWidget(self.input)
         lay.addLayout(send_row)
+
+        self._paint_dot()
 
         self._update_ready()
         QTimer.singleShot(150, self._auto_connect)
@@ -1151,6 +1869,46 @@ class AgentPanel(QWidget):
     def set_current_frame(self, index: int) -> None:
         self.context.current_frame = index
 
+    def _toggle_key_visible(self, visible: bool) -> None:
+        self.key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        )
+        self.btn_show.setText("Hide" if visible else "Show")
+
+    def _preset(self, base: str, model: str) -> None:
+        self.base_edit.setText(base)
+        self.model_box.setCurrentText(model)
+        self._status_kind = "hint"
+        self._update_ready()
+        self._set_status(f"preset: {model} @ {base} — paste the key and press Connect")
+
+    def _paint_dot(self) -> None:
+        color = {
+            "ok": "#3fb950",
+            "error": "#f85149",
+            "busy": "#d29922",
+        }.get(self._status_kind, "#5a6270")
+        self.dot.setStyleSheet(f"background: {color}; border-radius: 5px;")
+
+    def _toggle_form(self) -> None:
+        shown = not self.form_box.isVisible()
+        self.form_box.setVisible(shown)
+        self.btn_settings.setText("Done" if shown else "Change")
+        if shown:
+            self.key_edit.setFocus()
+
+    def _refresh_identity(self) -> None:
+        name = self.name_edit.text().strip() or default_user_name()
+        self.btn_settings.setVisible(self.connected)
+        if self.connected:
+            self.hello.setText(f"Hello {name}@{COMPANY}")
+            self.hello.setStyleSheet("font-weight: 600; color: #7bd88f;")
+            self.hello.setToolTip(f"connected as {name} ({COMPANY})")
+        else:
+            self.hello.setText("Not connected")
+            self.hello.setStyleSheet("font-weight: 600; color: #9aa2ad;")
+            self.hello.setToolTip("paste the API key and press Connect")
+
     def _set_status(self, text: str, kind: str = "hint") -> None:
         """Show a status line. Only idle/hint states may be replaced by a refresh."""
         self._status_kind = kind
@@ -1162,26 +1920,29 @@ class AgentPanel(QWidget):
             "busy": "#e3b341",
         }.get(kind)
         self.status.setStyleSheet(f"color: {color};" if color else "")
+        self._paint_dot()
 
     def _update_ready(self) -> None:
         busy = self.worker is not None or self.connector is not None
         self.btn_send.setEnabled(not busy)
         self.btn_connect.setEnabled(not busy)
+        self.btn_company.setEnabled(not busy)
+        self.btn_public.setEnabled(not busy)
+        self._refresh_identity()
         if self._status_kind not in ("hint", "busy"):
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
-        if not key and not local:
-            self._set_status(
-                "paste an API key and press Connect — or put a custom address above "
-                "(the key field also accepts a URL if you paste the address by mistake)"
-            )
-        elif self.connected:
+        if self.connected:
             self._set_status(
                 f"connected · {self.model_box.currentText()} @ {base}", "ok"
             )
-        elif self.pack is None:
-            self._set_status(f"key set · press Connect to verify ({base})")
+        elif not key and not local:
+            self._set_status(
+                "paste the company API key (or your own), then press Connect"
+            )
+        elif base == COMPANY_BASE:
+            self._set_status("company gateway ready · press Connect")
         else:
             self._set_status(f"key set · press Connect ({base})")
 
@@ -1196,6 +1957,7 @@ class AgentPanel(QWidget):
         self.settings.setValue("api_key", key)
         self.settings.setValue("base_url", base)
         self.settings.setValue("model", self.model_box.currentText())
+        self.settings.setValue("user_name", self.name_edit.text().strip())
         if not key and "api.deepseek.com" in base:
             self._set_status(
                 "enter an API key first (platform.deepseek.com → API keys), then press Connect",
@@ -1219,11 +1981,25 @@ class AgentPanel(QWidget):
             if getattr(self, "_moved_address", False):
                 hint = " The address you pasted was used as the API base — now paste the key itself."
             self._set_status("connection failed: " + error + hint, "error")
+            self.form_box.setVisible(True)
+            self.btn_settings.setVisible(False)
         else:
             self._set_status(
                 f"connected · {self.model_box.currentText()} @ {self.base_edit.text()}", "ok"
             )
+            self.form_box.setVisible(False)
+            self._welcome()
         self._update_ready()
+
+    def _welcome(self) -> None:
+        name = self.name_edit.text().strip() or default_user_name()
+        safe = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        self.chat.append(
+            f"<p style='color:#7bd88f;margin:6px 0'>Hello <b>{safe}@{COMPANY}</b> — connected "
+            f"to {self.model_box.currentText()} at {self.base_edit.text()}.<br>"
+            "<span style='color:#9aa2ad'>Ask me to jump to an event, find the frame where a "
+            "speed or distance matches, switch the view, or write a report.</span></p>"
+        )
 
     def reset(self) -> None:
         self.messages = []
@@ -1243,6 +2019,7 @@ class AgentPanel(QWidget):
 
     def _system_message(self) -> str:
         pack = self.pack
+        name = self.name_edit.text().strip() or default_user_name()
         text = SYSTEM_PROMPT
         text += (
             "\n\nRuntime — this is true and must never be denied:"
@@ -1250,6 +2027,9 @@ class AgentPanel(QWidget):
             f"OpenAI-compatible endpoint at {self.base_edit.text()}."
             "\n- You run inside the Pack Parser desktop app. Your tools are local Python"
             " functions over the files the user opened; they are not external network calls."
+            f"\n- The user is {name} from SW Motion; address them as {name}. If they ask "
+            f"whether you are connected, answer that you are connected and greet them with "
+            f"“Hello {name}@SWMotion”."
             "\n- If the user asks whether you are connected to their API or which model you are,"
             " answer with that endpoint and model. Do not claim to have no API access."
             " Never print the API key."
@@ -1278,8 +2058,9 @@ class AgentPanel(QWidget):
         if not text:
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
-        if not key and "api.deepseek.com" in base:
-            self._set_status("enter an API key first, then press Connect", "error")
+        local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
+        if not key and not local:
+            self._set_status("paste the API key first, then press Connect", "error")
             return
         self.input.clear()
         self._append("you", text, "#4f9cf9")

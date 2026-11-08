@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -300,7 +300,8 @@ class MainWindow(QMainWindow):
 
         self.setWindowIcon(app_icon())
         self.setWindowTitle("Pack Parser")
-        self.resize(1500, 940)
+        self.resize(1560, 960)
+        self.setMinimumSize(1180, 740)
         self.pack: Pack | None = None
         self.mf4: MdfRecording | None = None
         self.events: list = []
@@ -310,33 +311,56 @@ class MainWindow(QMainWindow):
         self.events_worker: EventExportWorker | None = None
         self.progress: QProgressDialog | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
+        self._closing = False
 
         self.start = StartPage()
         self.viewer = Viewer()
         self.agent = AgentPanel()
-        self.agent.setMinimumWidth(330)
         self.left = LeftPanel()
+        self.left.setMinimumWidth(230)
+        self.viewer.setMinimumWidth(560)
+        self.agent.setMinimumWidth(360)
         self.export_panel = ExportPanel()
         self.events_panel = EventsPanel()
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
         self.bottom.addTab(self.events_panel, "Events")
-        self.bottom.setMaximumHeight(280)
+        self.bottom.setMinimumHeight(110)
+        self.bottom.setMaximumHeight(420)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.left)
         split.addWidget(self.viewer)
         split.addWidget(self.agent)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
+        split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([250, 900, 380])
+        split.setStretchFactor(2, 0)
+        self._split_sizes = self._saved_sizes(
+            self.settings.value("split_sizes"), [250, 900, 430]
+        )
+        split.setSizes(self._split_sizes)
         self.split = split
+
+        self.vsplit = QSplitter(Qt.Orientation.Vertical)
+        self.vsplit.addWidget(split)
+        self.vsplit.addWidget(self.bottom)
+        self.vsplit.setChildrenCollapsible(False)
+        self.vsplit.setHandleWidth(6)
+        self.vsplit.setStretchFactor(0, 1)
+        self.vsplit.setStretchFactor(1, 0)
+        self._vsplit_sizes = self._saved_sizes(
+            self.settings.value("vsplit_sizes"), [690, 200]
+        )
+        self.vsplit.setSizes(self._vsplit_sizes)
+        self._sizes_applied = False
 
         self.viewer_page = QWidget()
         vlay = QVBoxLayout(self.viewer_page)
         vlay.setContentsMargins(8, 8, 8, 8)
         vlay.setSpacing(8)
-        vlay.addWidget(split, 1)
-        vlay.addWidget(self.bottom)
+        vlay.addWidget(self.vsplit, 1)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
@@ -353,6 +377,8 @@ class MainWindow(QMainWindow):
         self.agent.context.on_show_frame = self.viewer.set_frame
         self.agent.context.on_set_offset = self.set_offset
         self.agent.context.on_show_event = self.viewer._jump_event
+        self.agent.context.on_open_path = self._agent_open_path
+        self.agent.context.on_action = self._agent_action
         self.viewer.mf4Requested.connect(self.pick_mf4)
         self.left.mf4.loadRequested.connect(self.pick_mf4)
         self.events_panel.loadRequested.connect(self.pick_mf4)
@@ -370,6 +396,29 @@ class MainWindow(QMainWindow):
             self.load_pack(pack_path)
 
     # -- menu --------------------------------------------------------------
+
+    @staticmethod
+    def _saved_sizes(value, fallback: list[int]) -> list[int]:
+        """Restore splitter sizes from QSettings, falling back to sane defaults."""
+        try:
+            sizes = [int(v) for v in value]
+        except (TypeError, ValueError):
+            return list(fallback)
+        if len(sizes) != len(fallback) or min(sizes) <= 0:
+            return list(fallback)
+        return sizes
+
+    def _apply_split_sizes(self, tries: int = 0) -> None:
+        """Apply the saved panel sizes once the viewer page has a real geometry."""
+        if self._sizes_applied:
+            return
+        if self.split.width() < 400 or self.vsplit.height() < 400:
+            if tries < 40:
+                QTimer.singleShot(50, lambda: self._apply_split_sizes(tries + 1))
+            return
+        self.split.setSizes(self._split_sizes)
+        self.vsplit.setSizes(self._vsplit_sizes)
+        self._sizes_applied = True
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -421,7 +470,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.4.0\n\n"
+            "pack-parser 0.5.0\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -429,6 +478,11 @@ class MainWindow(QMainWindow):
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
+            "The agent panel connects to an OpenAI-compatible endpoint (the company "
+            "DeepSeek gateway by default), shows a green dot and Hello <name>@SWMotion, "
+            "and can operate the app: jump to frames by event, speed, distance or any "
+            "channel value, switch views, select or hide objects, open files, calculate "
+            "statistics and write exports.\n\n"
             "Events export as folders with frame pictures, all signal values and the "
             "bounding boxes at that moment.",
         )
@@ -506,10 +560,14 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, message: str) -> None:
         self._close_progress()
+        if self._closing:
+            return
         self.statusBar().showMessage("load failed")
         QMessageBox.critical(self, "pack-parser", f"Could not read pack:\n{message}")
 
     def _on_loaded(self, pack: Pack) -> None:
+        if self._closing:
+            return
         self._close_progress()
         self.pack = pack
         self.start.add_recent(str(pack.path))
@@ -520,6 +578,7 @@ class MainWindow(QMainWindow):
         self.events_panel.set_pack(pack)
         self.events_panel.set_fps(pack.fps())
         self.stack.setCurrentIndex(1)
+        QTimer.singleShot(0, self._apply_split_sizes)
         s = pack.summary()
         self.setWindowTitle(f"pack-parser - {pack.path.name}")
         self.statusBar().showMessage(
@@ -753,11 +812,118 @@ class MainWindow(QMainWindow):
             return
         self.export_panel.choose_and_export()
 
+    # -- agent control -----------------------------------------------------
+
+    def _agent_open_path(self, path: str) -> str:
+        """Open a pack/MF4/folder on the agent's request."""
+        target = Path(path).expanduser()
+        if not target.exists():
+            return f"not found: {target}"
+        if target.is_dir():
+            packs = sorted(target.glob("*.pack"))
+            if not packs:
+                return f"no .pack files in {target}"
+            self.settings.setValue("last_dir", str(target))
+            self.load_pack(str(packs[0]))
+            return f"opening {packs[0].name} — {len(packs)} pack(s) in that folder"
+        self.settings.setValue("last_dir", str(target.parent))
+        suffix = target.suffix.lower()
+        if suffix == ".pack":
+            self.load_pack(str(target))
+            return f"opening pack {target.name}"
+        if suffix in (".mf4", ".mdf", ".dat"):
+            self.load_mf4(str(target))
+            return f"opening MF4 {target.name}"
+        return f"unsupported file type: {suffix or 'none'}"
+
+    def _agent_action(self, action: str, value=None) -> str:
+        """UI actions the agent can perform (tabs, replay, selection, panels)."""
+        viewer = self.viewer
+        tabs = {
+            "camera": 0, "objects": 1, "bev": 2, "3d": 3,
+            "signals": 4, "message": 5, "pack": 6,
+        }
+        action = str(action or "").strip().lower()
+        if action in tabs:
+            index = tabs[action]
+            if index == 4 and self.mf4 is None:
+                return "the Signals tab needs an MF4; none is loaded"
+            viewer.tabs.setCurrentIndex(index)
+            return f"switched to {viewer.tabs.tabText(index)}"
+        left_tabs = {"left_channels": 0, "left_frames": 1, "left_mf4": 2}
+        if action in left_tabs:
+            index = left_tabs[action]
+            if index == 2 and self.mf4 is None:
+                return "the MF4 panel needs an MF4; none is loaded"
+            self.left.tabs.setCurrentIndex(index)
+            return f"switched the left panel to {self.left.tabs.tabText(index)}"
+        if action == "play":
+            viewer.btn_play.setChecked(True)
+            return "replay playing"
+        if action == "pause":
+            viewer.btn_play.setChecked(False)
+            return "replay paused"
+        if action == "toggle_play":
+            viewer.toggle_play()
+            return f"replay {'playing' if viewer.btn_play.isChecked() else 'paused'}"
+        if action == "select_object":
+            try:
+                uid = int(value)
+            except (TypeError, ValueError):
+                return "select_object needs the uid from objects_at"
+            viewer._select_object(uid)
+            return f"selected uid {uid}"
+        if action == "clear_selection":
+            viewer._select_object(None)
+            return "selection cleared"
+        if action in ("hide_object", "show_object"):
+            try:
+                uid = int(value)
+            except (TypeError, ValueError):
+                return f"{action} needs the uid from objects_at"
+            hidden = viewer.objects.hidden_ids()
+            if action == "hide_object":
+                hidden.add(uid)
+            else:
+                hidden.discard(uid)
+            viewer.objects.set_hidden(hidden)
+            viewer._objects_hidden_changed(uid, action == "show_object")
+            return f"{'hid' if action == 'hide_object' else 'showed'} uid {uid}"
+        if action == "show_all_boxes":
+            viewer.objects.show_all()
+            return "all boxes visible"
+        if action == "hide_all_boxes":
+            viewer.objects.hide_all()
+            return "all boxes hidden"
+        if action == "home":
+            self.stack.setCurrentIndex(0)
+            return "showing the start screen"
+        if action == "open_export":
+            self.bottom.setCurrentIndex(0)
+            return "showing the export dock"
+        if action == "open_events":
+            self.bottom.setCurrentIndex(1)
+            return "showing the events dock"
+        if action == "load_mf4":
+            self.pick_mf4()
+            return "opened the MF4 file picker"
+        return f"unknown app action: {action}"
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._closing = True
+        if self._sizes_applied:
+            self.settings.setValue("split_sizes", self.split.sizes())
+            self.settings.setValue("vsplit_sizes", self.vsplit.sizes())
         for thread in (self.worker, self.mf4_worker, self.events_worker):
-            if thread is not None and thread.isRunning():
-                thread.requestInterruption()
-                thread.wait(2000)
+            if thread is None or not thread.isRunning():
+                continue
+            thread.requestInterruption()
+            cancel = getattr(thread, "cancel", None)
+            if callable(cancel):
+                cancel()
+            if not thread.wait(5000):
+                thread.terminate()
+                thread.wait(1500)
         self.viewer.signals.stop_loading()
         if self.mf4 is not None:
             self.mf4.close()

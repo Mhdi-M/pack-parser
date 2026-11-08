@@ -13,7 +13,7 @@ lane-departure events.
 
 ## Status
 
-v0.4 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+v0.5 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
 MF4 as an optional extra:
 
 | data | status |
@@ -105,37 +105,73 @@ Above the tabs: **Play/Pause** (Space) for the video replay, and the
 **AEB / FCW / LDW** buttons. AEB and FCW light up from the pack's `aeb_flag`
 channel; LDW comes from the MF4 when one is loaded. Clicking one jumps to its
 first active frame. They are indicators only — the app cannot actuate a car.
-* **Right** — an OpenAI-compatible assistant (DeepSeek by default). Fill **address**
-  (`https://api.deepseek.com`, or any gateway) and **key**, then ask anything:
-  general questions work with no pack open, and with a pack loaded the agent reads
-  the pack's own decoded channels — boxes with pixel sizes, lanes, ego motion,
-  AEB/FCW flags — searches frames, runs exports, and can move the viewer and jump
-  to an event. A saved key connects automatically at startup.
+* **Right** — the agent panel. A connection card takes the company DeepSeek
+  key (**Company** preset), a personal key (**DeepSeek** preset) or any
+  OpenAI-compatible gateway, plus your **name**. Press **Connect**; the dot turns
+  green and the header reads **Hello <name>@SWMotion**. The agent then answers
+  general questions, reads every pack value and MF4 signal, and operates the app
+  itself: jump to a frame by index, time, AEB/FCW/LDW, speed, distance or any
+  channel value; switch tabs; play/pause; select or hide objects; open packs and
+  MF4 files; calculate statistics; write reports, CSV, JPEG and event folders.
+  A saved key connects automatically at startup.
 * **Bottom** — two tabs:
   * **Save data** — choose data (camera / messages / opaque blocks), choose frames
     (all / current / range), then **Save...**;
   * **Events** — detect AEB/FCW/LDW, jump to the mapped frame, sync the clocks and
     **Export events...**.
 
+* **Panels** — the left column, the viewer and the agent are one draggable
+  splitter; the bottom dock is a second one. Sizes are remembered between
+  sessions, and minimum widths keep every section usable down to 1180x740.
+
 The pack scan takes a few seconds on first open (31 MB reference pack ≈ 20 s);
 the window shows a progress bar.
 
 ### Agent connection
 
-The panel accepts any OpenAI-compatible endpoint:
+The panel accepts any OpenAI-compatible endpoint. Two presets fill address and
+model:
+
+| preset | address | model |
+| --- | --- | --- |
+| **Company** | `http://220.248.29.42:23040/v1` (SW Motion gateway) | `deepseek/deepseek-flash` |
+| **DeepSeek** | `https://api.deepseek.com` | `deepseek-chat` |
+
+Override the company preset with `PACKPARSER_AI_BASE` / `PACKPARSER_AI_MODEL`.
 
 | field | meaning |
 | --- | --- |
 | address | API base, e.g. `https://api.deepseek.com` (a `/v1` suffix is fine) |
 | key | the API key (`sk-...`); `Bearer ` prefixes and quotes are stripped |
 | model | `deepseek-chat` (tools), `deepseek-reasoner`, or a gateway name such as `deepseek/deepseek-flash` |
+| name | shown as `Hello <name>@SWMotion`; defaults to the Windows account name (`PACKPARSER_USER` overrides) |
 
 If you paste the **address** into the key field by mistake, the panel moves it to
 the address and tells you to paste the key itself. Errors are reported with a
 hint: 401 (key rejected), 402 (balance), 403 (permission), 404 (wrong base, try
 `/v1`), 429 (rate limit), DNS/TLS/timeout. `PROXY_URL` / `HTTPS_PROXY` are used
 automatically. If a model rejects function calling, the panel retries as plain chat.
-The key is stored in `QSettings` for the next session.
+The key is stored in `QSettings` for the next session. The name is stored too:
+after a successful probe the dot is green and the header reads
+`Hello <name>@SWMotion`, with the model and endpoint on the line below.
+
+The agent drives the app through tools — ask for the action instead of doing the
+clicks yourself:
+
+| ask | tool |
+| --- | --- |
+| “go to the frame where AEB activates” | `goto_frame(event="AEB")` |
+| “go to the frame where the speed is 20 km/h” | `goto_frame(where={"speed_kph": 20})` |
+| “go to the frame where the distance is 3 m” | `goto_frame(where={"distance_m": 3})`; when the pack never reaches 3 m it jumps to the closest frame and reports the real distance |
+| “switch to 3D”, “play”, “hide that car” | `app_action(...)` |
+| “open D:\recordings\x.pack” | `open_path(...)` / `list_packs(...)` |
+| “what was the maximum speed, and when?” | `pack_stats(metric="speed_kph")` / `signal_stats(...)` |
+| “save a report” | `save_text(...)`, `export`, `export_events`, `save_frame` |
+
+`where` keys: `speed_kph` / `speed_mps` (± tolerance),
+`speed_kph_min` / `speed_kph_max`, `distance_m` (± tolerance),
+`distance_m_min` / `distance_m_max`, `object_id`, `class`, `object_count_min`,
+`aeb` / `fcw` / `ldw`, or any `channel` + `field` + `op` + `value`.
 
 ### Events and the two clocks
 

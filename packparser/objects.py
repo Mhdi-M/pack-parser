@@ -161,7 +161,9 @@ class PackBox:
         size = self.pixel_size
         return {
             "index": self.index,
+            "uid": self.uid,
             "id": self.object_id,
+            "label": self.label,
             "channel": self.channel,
             "type": self.type_id,
             "type_name": self.type_name,
