@@ -43,17 +43,23 @@ MODELS = [
 ]
 
 SYSTEM_PROMPT = """You are the assistant inside pack-parser, a tool that reads Matrix
-Client `.pack` recordings and ASAM MDF (.mf4) measurements.
+Client `.pack` recordings and, optionally, ASAM MDF (.mf4) measurements.
 
-The pack:
+The pack (primary source):
 - records are [u32 tag][u32 length][payload]; payloads are JPEG camera previews
   or protobuf messages;
-- the first protobuf record is the recording header (channel names);
-- one frame = protobuf message, camera JPEG, then an opaque ~37 KB block that is
-  not decoded yet;
-- the protobuf schema is not available, so fields are shown as numbers.
+- every frame message repeats one entry per channel: name plus a sample with a
+  timestamp and the channel's protobuf payload;
+- the protobuf schema was recovered from the Matrix Client binaries and is bundled
+  (schemas/schema.json); channels decode to named fields;
+- vehicle_result / ped_result carry ObstacleProto.Obstacles: pixel rectangle
+  (img_info.rect), eight image-space 3D corners (img_info.box) and ego-frame
+  position/size/yaw (world_info); pixel size = rect width x height;
+- lane_result (LaneProto.Lines coeffs), laneline_v2 (line_v2.Lines), odometry
+  (OdometryProto.OdometryFrame) and aeb_flag (AebFlagProtocol.AEBFlagResult)
+  decode too. Use objects_at, lanes_at, ego_at and pack_channel.
 
-The MF4 (when loaded):
+The MF4 (optional, only when the user loads one):
 - channels such as fusion_pro_object_list.objects._N_.* (geometry, kinematics,
   classification), sm_req_safety_decision.* (AEB/FCW/LDW decisions) and
   sm_pro_state_machine_can_out.*;
@@ -62,18 +68,19 @@ The MF4 (when loaded):
 - ego speed: sm_req_ego_motion.velocity.x.value (m/s); lanes and LD margins:
   sm_req_ldw_lane_model.left_boundary / right_boundary (poly_line.c0..c3).
 
-The app shows: Camera, Objects (click a row or a box to select, untick to hide),
-BEV (top view with lanes), 3D (perspective with ego, lanes, speed), Signals (every
-MF4 signal with its value at the current time), Message and Pack. AEB/FCW/LDW
-buttons light up when the MF4 reports them active.
+The app shows: Camera (pack boxes drawn over the image with pixel sizes), Objects
+(click a row or a box to select, untick to hide), BEV (top view with lanes), 3D
+(perspective with ego, lanes, speed), Signals (MF4 only), Message and Pack.
+AEB/FCW buttons light up from the pack's aeb_flag channel; LDW needs the MF4.
 
 Rules:
 - You are also a general assistant: answer any question, even when no pack or MF4 is
   open, using your own knowledge.
-- Use tools whenever an answer depends on file contents. app_state, signal_value,
-  signal_series and find_signals cover most data questions; show_frame, show_event
-  and set_offset control what the user sees; export_events and save_frame write files.
-- Be concrete: quote frame indices, times, distances, sizes, field numbers.
+- Use tools whenever an answer depends on file contents. app_state, objects_at,
+  pack_channel, signal_value, signal_series and find_signals cover most data
+  questions; show_frame, show_event and set_offset control what the user sees;
+  export_events and save_frame write files.
+- Be concrete: quote frame indices, times, distances, sizes, pixel sizes.
 - Never invent data. If it is not decoded yet, say so.
 - Keep replies short unless the user asks for detail.
 """
@@ -197,11 +204,32 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "objects_at",
-            "description": "Bounding boxes (class, size, position) at an MF4 time in seconds.",
+            "description": "Bounding boxes at a pack frame: pixel rectangle, pixel size, "
+                           "class, size, position. Decoded from the pack itself; pass "
+                           "'time' to sample the optional MF4 instead.",
             "parameters": {
                 "type": "object",
-                "properties": {"time": {"type": "number"}},
-                "required": ["time"],
+                "properties": {
+                    "frame": {"type": "integer"},
+                    "time": {"type": "number"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pack_channel",
+            "description": "Decode one packet channel at a frame (vehicle_result, ped_result, "
+                           "lane_result, laneline_v2, odometry, aeb_flag, can, ...).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "frame": {"type": "integer"},
+                    "limit": {"type": "integer", "default": 2000},
+                },
+                "required": ["name"],
             },
         },
     },
@@ -471,16 +499,60 @@ class AgentContext:
                 names = mf4.signal_names(str(args.get("query", "")))
                 return json.dumps({"count": len(names), "signals": names[:limit]}, indent=2)
             if name == "objects_at":
-                if mf4 is None:
-                    return "no MF4 loaded"
-                boxes = mf4.objects_at(float(args["time"]))
-                return json.dumps([b.to_dict() for b in boxes], indent=2)
+                if args.get("time") is not None:
+                    if mf4 is None:
+                        return "no MF4 loaded"
+                    boxes = mf4.objects_at(float(args["time"]))
+                    return json.dumps([b.to_dict() for b in boxes], indent=2)
+                if pack is None:
+                    return "no pack open"
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                boxes = pack.objects_at(idx)
+                return json.dumps({
+                    "frame": idx,
+                    "count": len(boxes),
+                    "boxes": [b.to_dict() for b in boxes],
+                }, indent=2)
+            if name == "pack_channel":
+                if pack is None:
+                    return "no pack open"
+                channel = str(args["name"])
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                sample = pack.channel_sample(idx, channel)
+                if sample is None:
+                    return f"no channel {channel!r} in frame {idx}"
+                decoded = pack.decode_channel(idx, channel)
+                limit = max(200, int(args.get("limit", 2000)))
+                body = json.dumps(decoded, indent=2, default=str) if decoded is not None else ""
+                if len(body) > limit:
+                    body = body[:limit] + "\n... (truncated)"
+                return json.dumps({
+                    "frame": idx,
+                    "channel": channel,
+                    "bytes": len(sample.payload),
+                    "decoded": decoded is not None,
+                }, indent=2) + "\n" + body
             if name == "detect_events":
-                if mf4 is None:
-                    return "no MF4 loaded"
                 kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
-                events = mf4.detect_events(kinds)
-                return json.dumps([e.to_dict() for e in events], indent=2)
+                if mf4 is not None:
+                    events = mf4.detect_events(kinds)
+                    return json.dumps([e.to_dict() for e in events], indent=2)
+                if pack is None:
+                    return "no pack open"
+                out = []
+                for kind in kinds:
+                    frames = [
+                        index for index in range(len(pack.frames))
+                        if pack.events_at(index).get(kind)
+                    ]
+                    out.append({
+                        "kind": kind,
+                        "count": len(frames),
+                        "first_frame": frames[0] if frames else None,
+                    })
+                return json.dumps(out, indent=2)
             if name == "frame_time":
                 if pack is None:
                     return "no pack open"
@@ -515,6 +587,10 @@ class AgentContext:
                         "name": pack.path.name,
                         "frames": len(pack.frames),
                         "fps": round(pack.fps(), 2),
+                        "channels": pack.channel_names(),
+                        "objects_on_frame": len(pack.objects_at(self.current_frame)),
+                        "ego": pack.ego_at(self.current_frame),
+                        "active_events": pack.events_at(self.current_frame),
                     }
                 if mf4 is not None:
                     out["mf4"] = {
@@ -603,27 +679,62 @@ class AgentContext:
                 return json.dumps({"time": round(t, 3), "count": len(hits), "signals": hits},
                                   indent=2)
             if name == "lanes_at":
-                if mf4 is None:
-                    return "no MF4 loaded"
-                t = float(args.get("time", self._current_time() or 0.0))
-                lanes = mf4.lanes_at(t)
+                if args.get("time") is not None:
+                    if mf4 is None:
+                        return "no MF4 loaded"
+                    t = float(args["time"])
+                    lanes = mf4.lanes_at(t)
+                    summary = [
+                        {"side": lane["side"], "c0": round(lane.get("c0", 0.0), 3),
+                         "confidence": lane.get("confidence"),
+                         "points": [[round(x, 2), round(y, 3)] for x, y in lane["points"][::4]]}
+                        for lane in lanes
+                    ]
+                    return json.dumps({"time": round(t, 3), "lanes": summary,
+                                       "margins": mf4.lane_margins(lanes)}, indent=2)
+                if pack is None:
+                    return "no pack open"
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                lanes = pack.lanes_at(idx)
                 summary = [
-                    {"side": lane["side"], "c0": round(lane["c0"], 3),
-                     "confidence": lane["confidence"],
+                    {"side": lane["side"], "width": round(lane.get("width", 0.0), 3),
                      "points": [[round(x, 2), round(y, 3)] for x, y in lane["points"][::4]]}
                     for lane in lanes
                 ]
-                return json.dumps({"time": round(t, 3), "lanes": summary,
-                                   "margins": mf4.lane_margins(lanes)}, indent=2)
+                return json.dumps({"frame": idx, "lanes": summary}, indent=2)
             if name == "ego_at":
-                if mf4 is None:
-                    return "no MF4 loaded"
-                t = float(args.get("time", self._current_time() or 0.0))
-                return json.dumps(mf4.ego_at(t), indent=2)
+                if args.get("time") is not None:
+                    if mf4 is None:
+                        return "no MF4 loaded"
+                    return json.dumps(mf4.ego_at(float(args["time"])), indent=2)
+                if pack is None:
+                    return "no pack open"
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                return json.dumps({"frame": idx, "ego": pack.ego_at(idx)}, indent=2)
             if name == "show_event":
-                if self.mf4 is None or pack is None:
-                    return "no pack/MF4 open"
                 kind = str(args["kind"]).upper()
+                if self.mf4 is None:
+                    if pack is None:
+                        return "no pack open"
+                    frames = [
+                        index for index in range(len(pack.frames))
+                        if pack.events_at(index).get(kind)
+                    ]
+                    if not frames:
+                        return f"no {kind} event in this pack"
+                    if self.on_show_event is not None:
+                        self.on_show_event(kind)
+                        return json.dumps({
+                            "kind": kind,
+                            "frame": self.current_frame,
+                            "events": len(frames),
+                        })
+                    self.current_frame = frames[0]
+                    return json.dumps({"kind": kind, "frames": frames[:20]})
+                if pack is None:
+                    return "no pack/MF4 open"
                 windows = self.mf4.event_windows()
                 if not windows.get(kind):
                     return f"no {kind} event in this recording"
@@ -776,7 +887,7 @@ def _request(url: str, key: str, payload: dict | None = None, timeout: int = 30)
         return json.loads(resp.read().decode("utf-8"))
 
 
-def probe_connection(key: str, base: str) -> str:
+def probe_connection(key: str, base: str, model: str = "") -> str:
     """Return an empty string on success, otherwise a human-readable error."""
     key, base = normalize_endpoint(key, base)
     candidates = [base + "/models"]
@@ -794,19 +905,39 @@ def probe_connection(key: str, base: str) -> str:
             return last
         except Exception as exc:  # noqa: BLE001
             return describe_error(exc, base)
+    # Some gateways do not implement /models; a tiny chat request still proves
+    # that the address, key and model work together.
+    if model:
+        try:
+            _request(
+                base + "/chat/completions",
+                key,
+                {
+                    "model": model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 8,
+                },
+                timeout=45,
+            )
+            return ""
+        except urllib.error.HTTPError as exc:
+            return describe_error(exc, base)
+        except Exception as exc:  # noqa: BLE001
+            return describe_error(exc, base)
     return last or "could not reach the API"
 
 
 class ConnectWorker(QThread):
     done = Signal(str)  # empty string on success
 
-    def __init__(self, key: str, base: str, parent=None):
+    def __init__(self, key: str, base: str, model: str = "", parent=None):
         super().__init__(parent)
         self.key = key
         self.base = base
+        self.model = model
 
     def run(self) -> None:
-        self.done.emit(probe_connection(self.key, self.base))
+        self.done.emit(probe_connection(self.key, self.base, self.model))
 
 
 class ChatWorker(QThread):
@@ -1073,7 +1204,7 @@ class AgentPanel(QWidget):
             self._update_ready()
             return
         self._set_status(f"checking {base} ...", "busy")
-        self.connector = ConnectWorker(key, base, self)
+        self.connector = ConnectWorker(key, base, self.model_box.currentText(), self)
         self.connector.done.connect(self._connected)
         self.connector.start()
         self.btn_connect.setEnabled(False)

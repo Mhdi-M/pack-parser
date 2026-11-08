@@ -42,6 +42,37 @@ def _selftest(argv: list[str]) -> int:
     except Exception as exc:  # noqa: BLE001
         ok = False
         lines.append(f"asammdf import failed: {exc}")
+    try:
+        from packparser import schema
+
+        lines.append(f"schema ok: {schema.get_schema().message_count()} messages")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"schema failed: {type(exc).__name__}: {exc}")
+    pack_target = next((a for a in argv[1:] if a.lower().endswith(".pack")), None)
+    if pack_target and Path(pack_target).exists():
+        try:
+            from packparser.pack import open_pack
+
+            pack = open_pack(pack_target)
+            boxes = pack.objects_at(0)
+            sized = [box for box in boxes if box.pixel_size]
+            lines.append(
+                f"pack ok: {len(pack.frames)} frames, {len(boxes)} boxes "
+                f"({len(sized)} with pixel size), {len(pack.lanes_at(0))} lanes, "
+                f"{pack.ego_at(0).get('speed_kph', 0.0):.1f} kph"
+            )
+            counts = pack.event_counts()
+            lines.append(
+                f"events ok: AEB {counts.get('AEB', 0)} frames, "
+                f"FCW {counts.get('FCW', 0)} frames"
+            )
+            if not boxes:
+                ok = False
+                lines.append("pack failed: no boxes decoded")
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            lines.append(f"pack failed: {type(exc).__name__}: {exc}")
     target = next((a for a in argv[1:] if a.lower().endswith(".mf4")), None)
     if target and Path(target).exists():
         try:

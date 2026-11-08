@@ -4,27 +4,34 @@ Read, inspect, visualize and export Matrix Client `.pack` recordings — togethe
 with ASAM MDF4 (`.mf4`) measurements from the same vehicle.
 
 The Matrix Client (`matrix-client-v3.exe`) stores its recordings as `.pack` files.
-This project reads them independently: no Matrix Client, no proprietary SDK, no
-protobuf schema required. When the matching MDF measurement is available it adds
-what the pack cannot give: named signals, bounding boxes and AEB/FCW/LDW events.
+This project reads them independently: no Matrix Client, no proprietary SDK. The
+protobuf definitions were recovered from the client binaries, so the per-frame
+channel payloads decode to named fields: bounding boxes (2D pixel rectangles and
+3D boxes), lanes, ego motion and AEB/FCW flags all come from the pack itself. An
+MF4 measurement is optional and adds the CAN-parser-style signal browser and
+lane-departure events.
 
 ## Status
 
-v0.3 reads the container, the MF4, and adds the replay/analysis views:
+v0.4 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+MF4 as an optional extra:
 
 | data | status |
 | --- | --- |
-| camera images (JPEG) | **decoded** — exact bytes, every frame (464×234 in the reference pack) |
-| recording header (channels) | **decoded** — 78 channel names in the reference pack |
-| frame protobuf messages | **decoded generically** — field numbers, wire types, values, strings |
-| frame timing | **decoded** — µs clock at field path `7.4.3.2.22`, 25 fps |
-| per-frame opaque block (~37 KB) | **not decoded** — detected, exportable as `.bin` |
-| protobuf schema (field names/types) | **not available** — the descriptor set is not in the pack |
+| camera images (JPEG) | **decoded** — exact bytes, every frame (464×234 preview) |
+| recording header (channels) | **decoded** — 32 channel names in the reference pack |
+| protobuf schema | **recovered** — 222 descriptors / 1660 messages extracted from `internalprotoviewer/ProtoViewer.exe`, bundled as `packparser/schemas/schema.json` |
+| frame protobuf messages | **decoded with names** — schema-driven, no `protobuf` runtime dependency |
+| bounding boxes (`vehicle_result`, `ped_result`) | **decoded** — pixel rectangle, pixel width×height, eight image-space corners, ego-frame position/size/yaw |
+| lanes (`lane_result`) | **decoded** — cubic `c0..c3` coefficients sampled for the BEV and 3D views |
+| ego motion (`odometry`) | **decoded** — speed (m/s), yaw, x/y, acceleration |
+| AEB / FCW events (`aeb_flag`) | **decoded** — per-frame flags; in the reference pack AEB on 72 frames, FCW on 26 |
+| frame timing | **decoded** — `4.4` ms clock, 25 fps |
+| LDW events | **MF4 only** — no pack channel exposes the LDW decision |
+| per-frame opaque block (~37 KB) | **not decoded** — reported, exportable as `.bin`, not needed |
 | MF4 signals | **decoded** via `asammdf` — 5240 channels in the reference recording |
-| MF4 bounding boxes | **decoded** — `fusion_pro_object_list.objects._N_.*` (class, length, width, position, corners) |
-| MF4 ego motion and lanes | **decoded** — `sm_req_ego_motion.velocity.x.value` (m/s), `sm_req_ldw_lane_model.left_boundary` / `right_boundary` (`poly_line.c0..c3`) |
+| MF4 bounding boxes / ego / lanes | **decoded** — used only when a pack frame has no boxes |
 | MF4 events | **decoded** — AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side` |
-| box labels | **inferred** from geometry — the file has no value-to-text table (see below) |
 
 ## Install
 
@@ -60,7 +67,11 @@ py -3.12 -m PyInstaller --noconfirm pack-parser.spec
 # -> dist\Pack Parser.exe  (one file, no console, ~110 MB)
 ```
 
-The spec bundles the icon and asammdf, so MF4 files work in the frozen build.
+The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json`)
+and asammdf, so pack decoding and MF4 files work in the frozen build. A build of
+the current version is committed at the repository root as `Pack Parser.exe`, so
+the app can be used without Python.
+
 Verify a build without a console:
 
 ```powershell
@@ -73,31 +84,33 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
-  **MF4** (load a measurement, filter 5240 signals, tick the ones to export).
+  **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
 * **Center** — seven tabs:
-  * **Camera** — zoom/pan, fit, frame stepping, timeline;
-  * **Objects** — bounding boxes at the current frame's MF4 time (id, class,
-    inferred label, size in cm, distance, heading). Click a row or a box to
-    select it; untick **show** to hide it; **Show/Hide all boxes** above;
-  * **BEV** — top view: lane boundaries, ego speed, LD margins, boxes with
-    sizes and distance, click-to-select;
+  * **Camera** — zoom/pan, fit, frame stepping, timeline; the pack's boxes are drawn
+    over the preview with their pixel size (`74x63 px`) and 3D wireframes;
+    click a box to select it;
+  * **Objects** — boxes decoded from the pack at the current frame (id, class,
+    label, size in cm, pixel width×height, distance, heading). Click a row or a
+    box to select it; untick **show** to hide it; **Show/Hide all boxes** above;
+  * **BEV** — top view: lane boundaries from `lane_result`, ego speed from
+    `odometry`, boxes with sizes and distance, click-to-select;
   * **3D** — perspective view: ego, lane ribbon, boxes with size in cm and
     distance, speed;
-  * **Signals** — every MF4 channel (CAN-parser style) with its value at the
-    current time, a filter, "only non-zero" and save to CSV;
+  * **Signals** — MF4 only (disabled without an MF4): every channel, CAN-parser
+    style, with its value at the current time, a filter, "only non-zero" and CSV save;
   * **Message** — generic protobuf tree;
   * **Pack** — overview of the recording.
 
 Above the tabs: **Play/Pause** (Space) for the video replay, and the
-**AEB / FCW / LDW** buttons. They light up when the MF4 reports that event active
-at the current time; clicking one jumps to its first frame. They are indicators
-only — the app cannot actuate a car.
+**AEB / FCW / LDW** buttons. AEB and FCW light up from the pack's `aeb_flag`
+channel; LDW comes from the MF4 when one is loaded. Clicking one jumps to its
+first active frame. They are indicators only — the app cannot actuate a car.
 * **Right** — an OpenAI-compatible assistant (DeepSeek by default). Fill **address**
   (`https://api.deepseek.com`, or any gateway) and **key**, then ask anything:
-  general questions work with no pack open, and with a pack/MF4 loaded the agent
-  inspects frames, channels, boxes and lanes, reads ego speed, searches signal
-  values, detects events, runs exports, and can move the viewer, jump to an event
-  and change the sync offset. A saved key connects automatically at startup.
+  general questions work with no pack open, and with a pack loaded the agent reads
+  the pack's own decoded channels — boxes with pixel sizes, lanes, ego motion,
+  AEB/FCW flags — searches frames, runs exports, and can move the viewer and jump
+  to an event. A saved key connects automatically at startup.
 * **Bottom** — two tabs:
   * **Save data** — choose data (camera / messages / opaque blocks), choose frames
     (all / current / range), then **Save...**;
@@ -126,12 +139,12 @@ The key is stored in `QSettings` for the next session.
 
 ### Events and the two clocks
 
-Pack and MF4 do not share a clock: the pack carries a board-relative µs counter,
+Pack and MF4 do not share a clock: the pack carries a board-relative ms counter,
 the MF4 carries its own timestamps. The app therefore uses one number, **“MF4 time
 at frame 0”**:
 
 ```
-mf4_time = offset + pack_time        (pack_time from field 7.4.3.2.22)
+mf4_time = offset + pack_time        (pack_time from frame field 4.4, milliseconds)
 ```
 
 * On load the offset is chosen so that the first detected event sits in the middle
@@ -188,14 +201,17 @@ MCP-capable agent can use it. Register it, e.g. in `opencode.jsonc`:
 
 Pack tools: `pack_open`, `list_packs`, `pack_info`, `list_channels`, `list_frames`,
 `get_frame`, `get_message`, `get_image` (returns the JPEG itself), `save_image`,
-`search`, `export`.
+`search`, `export`, plus the pack-native decoders `pack_channel` (any channel at a
+frame), `pack_objects` (pixel rect + pixel size + ego geometry), `pack_lanes`,
+`pack_ego` and `pack_events` (AEB/FCW frame counts).
 
 MF4 tools: `mf4_open`, `mf4_info`, `mf4_signals`, `mf4_objects`, `mf4_events`,
 `mf4_export_events`.
 
-Typical flow: `pack_open` → `pack_info` → `mf4_open` → `mf4_events` →
-`mf4_objects` (at an event time) → `get_image` at the mapped frame →
-`mf4_export_events`.
+Typical flow: `pack_open` → `pack_info` → `pack_objects` / `pack_channel` at a
+frame → `get_image` for the camera preview. With an MF4: `mf4_open` →
+`mf4_events` → `mf4_objects` (at an event time) → `get_image` at the mapped
+frame → `mf4_export_events`.
 
 ## MF4 details
 
@@ -254,29 +270,53 @@ Recovered from `ADAS_20260908-084810_942_0.pack` (31,627,161 bytes, 314 frames):
 ```
 record := [u32 tag][u32 length][payload]
 
-0x000000  [786]        [46174]  protobuf  recording header (channel registry)
-0x00B466  [61200]      [21998]  JPEG      frame 0 camera image
+0x000000  [786]        [46174]  protobuf  recording header + first channel samples (frame 0)
+0x00B466  [61200]      [21998]  JPEG      frame 0 camera preview (464x234)
 0x010A5C  [32088]      [0]      -         empty record
 0x010A64  ...                    index-like table, not decoded
 ...
-        [tag]        [len]   protobuf  frame N message
-        [tag]        [len]   JPEG      frame N camera image
+        [tag]        [len]   protobuf  frame N message (channel bundle)
+        [tag]        [len]   JPEG      frame N camera preview
         [tag]        [len]   opaque    ~37 KB, does not resynchronise
+```
+
+Each frame message repeats one entry per channel:
+
+```
+frame    := { 1: 33554433, 2: frame counter, 4: { 4: timestamp_ms },
+              7: repeated entry }
+entry    := { 1: channel name (ASCII), 3: { 1: timestamp, 2: payload bytes, ... } }
 ```
 
 * Every image payload starts with `FF D8 FF` and ends with `FF D9`, and the
   length field matches the JPEG exactly for all 314 images.
 * All 314 images are **464×234** — the pack stores camera previews, not
-  full-resolution stills. There is no full-resolution JPEG anywhere in the file
-  (315 `FF D8 FF` markers: 314 record payloads plus one 1-byte-fragment false
-  positive in the metadata).
+  full-resolution stills.
+* Box pixel coordinates live in the *perception* image space, which
+  `runtime_env.crop_area` reports as **1824×940**; the overlay normalizes by that
+  size before drawing on the preview. Pixel sizes are reported in that space.
 * Messages are plain protobuf wire format — the pack is **not encrypted**.
-* The recording header contains the channel names: `camera_runtime`,
-  `vehicle_result`, `ped_result`, `boxes_3d_raw`, `cam_freespace`, `ar0220`, …
-* `7.4.3.2.22` is a µs clock (40 ms steps → 25 fps); `4.4` is the same clock in ms.
-  Only differences are meaningful: the epoch is the board's, not wall time.
-* The ~11.9 MB of per-frame opaque blocks is the main open question: it contains
-  float arrays (coordinates) but does not validate as protobuf.
+* The recording header advertises 32 channels: `camera_runtime`, `camera_default`,
+  `image`, `vehicle_result`, `ped_result`, `cam_freespace`, `contour_endpts`,
+  `online_calib`, `runtime`, `isp_param`, `can`, `odometry`, `object_sign`,
+  `object_light`, `object_parsing_bbox`, `lane_result`, `laneline_v2`,
+  `lane_contour_msg`, `parsing`, `obstacles_raw`, `boxes_3d_raw`,
+  `skeleton_raw`, `resize_roi`, `real3d`, `crop_roi`, `lane_parsing`,
+  `adas_function_info`, `aeb_flag`, `ihbc`, `runtime_env`, `multi_cam_state`,
+  `contours_msg`.
+* `4.4` is the frame clock in **milliseconds** (40 ms steps → 25 fps). Only
+  differences are meaningful: the epoch is the board's, not wall time.
+* `vehicle_result` / `ped_result` are `ObstacleProto.Obstacles`; each obstacle has
+  `id`, `type`, `conf`, `img_info.rect` (pixels), `img_info.box` (eight corners),
+  and `world_info` (position, length/width/height, yaw, velocity).
+* `lane_result` is `LaneProto.Lines` (cubic `coeffs`, `width`), `odometry` is
+  `OdometryProto.OdometryFrame` (`speed` in m/s), `aeb_flag` is
+  `AebFlagProtocol.AEBFlagResult` (partial/full brake, EBA, pre-warn, latent warn).
+* `adas_function_info` is not fully identified yet (its payload is a wrapper whose
+  top-level field 2 nests lane/trajectory blocks); it is decoded generically.
+
+The ~11.9 MB of per-frame opaque blocks is not needed for the views above: it
+contains float arrays but does not validate as protobuf.
 
 Details and the experiments behind this are in [`notes/container.md`](notes/container.md).
 
@@ -286,7 +326,12 @@ Details and the experiments behind this are in [`notes/container.md`](notes/cont
 packparser/
   container.py     record scanner (JPEG / protobuf / opaqueness), progress + cancel
   proto.py         generic protobuf wire-format decoder (validate + parse)
-  pack.py          Pack facade: frames, channels, images, timing, search
+  schema.py        schema-driven decoder: names, types, repeated/packed fields
+  schemas/         schema.json — 222 recovered descriptors / 1660 messages
+  pack.py          Pack facade: frames, channels, images, timing, search,
+                   pack-native objects/lanes/ego/events
+  channels.py      channel name -> message type, payload decode, lane/ego/event adapters
+  objects.py       PackBox: pixel rect + pixel size + 3D corners + ego geometry
   mf4.py           MDF recording: signals, object boxes, event detection
   event_export.py  per-event folders (frames + signals.csv + objects.csv)
   export.py        channel + frame selection export with manifest
@@ -296,6 +341,7 @@ packparser/
   resources/       application icon (camera with a car in the lens)
   ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, events, agent)
 launcher.py        entry point of the packaged app (+ --selftest)
+Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
 tools/make_icon.py draws packparser/resources/pack-parser.ico
 tests/             unit tests + tests against the reference pack when present
@@ -315,9 +361,6 @@ automatically when `D:\ADAS_20260908-084810_942_0.pack` /
 ## Roadmap
 
 1. Decode the per-message index table (offset/size/timestamp per channel).
-2. Identify the ~37 KB opaque block (raw float arrays? another framing?).
-3. Obtain the protobuf descriptor set (`.proto` / `FileDescriptorSet`) — from the
-   Matrix Client installation or by reversing `matrix-client-v3.exe` — to name
-   fields and draw the pack's own `boxes_3d_raw` over the camera image.
-4. Draw the MF4 boxes on the camera image once the camera calibration is known.
-5. Per-channel signal plots next to the frame.
+2. Identify `adas_function_info` (lane/trajectory wrapper) to expose pack-native LDW.
+3. Plot per-channel signals next to the frame (pack + MF4).
+4. Optional: full-resolution frames if a recording ever stores them.

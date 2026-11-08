@@ -9,7 +9,10 @@ a = Analysis(
     ["launcher.py"],
     pathex=[],
     binaries=[],
-    datas=[("packparser/resources/pack-parser.ico", "packparser/resources")],
+    datas=[
+        ("packparser/resources/pack-parser.ico", "packparser/resources"),
+        ("packparser/schemas/schema.json", "packparser/schemas"),
+    ],
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],

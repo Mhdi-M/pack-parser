@@ -17,8 +17,11 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import channels as channel_data
 from . import container, proto
+from .channels import ChannelSample
 from .container import KIND_GAP, KIND_JPEG, KIND_PROTO, PackData, Record
+from .objects import PackBox
 
 __version__ = "0.1.0"
 
@@ -71,6 +74,10 @@ class Pack:
     frames: list[Frame] = field(default_factory=list)
     _channels: list[Channel] | None = None
     _meta_fields: list | None = None
+    _frame_channels: dict[int, dict[str, ChannelSample]] = field(default_factory=dict)
+    _objects: dict[int, list[PackBox]] = field(default_factory=dict)
+    _event_counts: dict[str, int] | None = None
+    _source_size: tuple[float, float] | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -84,15 +91,16 @@ class Pack:
 
     def _build_frames(self) -> None:
         """Pair records by position: each camera image belongs to the protobuf
-        message written just before it, and the opaque block that follows it."""
+        message written just before it, and the opaque block that follows it.
+
+        The first protobuf record doubles as the recording header: it carries the
+        first sample of every channel and belongs to the first image.
+        """
         records = self.data.records
-        messages = self.data.messages
-        meta = messages[0] if messages else None
         current_message: Record | None = None
         for i, r in enumerate(records):
             if r.kind == KIND_PROTO:
-                if r is not meta:
-                    current_message = r
+                current_message = r
             elif r.kind == KIND_JPEG:
                 opaque = None
                 for nxt in records[i + 1:]:
@@ -212,6 +220,93 @@ class Pack:
         start = g.offset
         return self.raw(start, g.length)
 
+    # -- channels -----------------------------------------------------------
+
+    def channels_at(self, index: int) -> dict[str, ChannelSample]:
+        """Raw per-channel payloads carried by frame ``index``'s message."""
+        cached = self._frame_channels.get(index)
+        if cached is not None:
+            return cached
+        frame = self.frame(index)
+        if frame.message is None:
+            found: dict[str, ChannelSample] = {}
+        else:
+            found = channel_data.extract_channels(frame.message.fields or [])
+        self._frame_channels[index] = found
+        return found
+
+    def channel_names(self) -> list[str]:
+        """Channel names in the order the recording header advertises them."""
+        for index in range(min(2, len(self.frames))):
+            names = list(self.channels_at(index))
+            if names:
+                return names
+        return [c.name for c in self.channels()]
+
+    def channel_sample(self, index: int, name: str) -> ChannelSample | None:
+        return self.channels_at(index).get(name)
+
+    def decode_channel(self, index: int, name: str) -> dict | None:
+        """Decode one channel payload with the recovered schema."""
+        sample = self.channel_sample(index, name)
+        if sample is None:
+            return None
+        return channel_data.decode_payload(name, sample.payload)
+
+    def objects_at(self, index: int) -> list[PackBox]:
+        """Bounding boxes carried by the pack itself (no MF4 needed)."""
+        cached = self._objects.get(index)
+        if cached is not None:
+            return cached
+        boxes = channel_data.boxes_from_channels(
+            self.channels_at(index), self.source_image_size()
+        )
+        self._objects[index] = boxes
+        return boxes
+
+    def source_image_size(self) -> tuple[float, float]:
+        """Pixel size of the perception image the box coordinates live in.
+
+        The recorded camera frame is only a small preview; ``runtime_env`` carries
+        the crop the perception ran on (for example 1824 x 940), and box pixels are
+        expressed in that space.
+        """
+        if self._source_size is not None:
+            return self._source_size
+        size = (1824.0, 940.0)
+        for index in range(min(4, len(self.frames))):
+            environment = self.decode_channel(index, "runtime_env")
+            crop = (environment or {}).get("crop_area") or {}
+            width = float(crop.get("ed_w") or 0.0)
+            height = float(crop.get("ed_h") or 0.0)
+            if width > 0 and height > 0:
+                size = (width, height)
+                break
+        self._source_size = size
+        return size
+
+    def lanes_at(self, index: int) -> list[dict]:
+        return channel_data.lanes_from_channels(self.channels_at(index))
+
+    def ego_at(self, index: int) -> dict:
+        return channel_data.ego_from_channels(self.channels_at(index))
+
+    def events_at(self, index: int) -> dict[str, bool]:
+        return channel_data.events_from_channels(self.channels_at(index))
+
+    def event_counts(self) -> dict[str, int]:
+        """How many frames each pack-native event flag is active on."""
+        if self._event_counts is not None:
+            return self._event_counts
+        counts = {"AEB": 0, "FCW": 0, "LDW": 0}
+        for index in range(len(self.frames)):
+            active = self.events_at(index)
+            for kind, on in active.items():
+                if on:
+                    counts[kind] = counts.get(kind, 0) + 1
+        self._event_counts = counts
+        return counts
+
     # -- timing -------------------------------------------------------------
 
     def frame_times(self) -> list[float | None]:
@@ -239,8 +334,8 @@ class Pack:
 
     @staticmethod
     def _frame_clock(fields: list) -> int | None:
-        # 7.4.3.2.22 in microseconds, 4.4 in milliseconds.
-        for path, scale in (([7, 4, 3, 2, 22], 1), ([4, 4], 1000)):
+        # 4.4 in milliseconds, 7.4.3.2.22 in microseconds.
+        for path, scale in (([4, 4], 1000), ([7, 4, 3, 2, 22], 1)):
             value = _descend(fields, path)
             if isinstance(value, int) and value > 0:
                 return value * scale

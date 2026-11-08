@@ -33,6 +33,11 @@ CLASS_HEIGHT = {0: 1.6, 1: 1.5, 2: 1.6, 3: 1.2, 4: 2.9, 5: 1.7}
 EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 
 
+def box_uid(box) -> int:
+    """Stable UI identity: pack boxes expose ``uid``, MF4 boxes use the track id."""
+    return int(getattr(box, "uid", box.object_id))
+
+
 class EventBar(QWidget):
     """AEB / FCW / LDW indicators: lit when the MF4 says they are active."""
 
@@ -91,7 +96,7 @@ class BevWidget(QWidget):
         self.setMinimumSize(360, 260)
         self.boxes: list = []
         self.mf4_time: float | None = None
-        self.note = "no MF4 loaded"
+        self.note = "no objects at this frame"
         self.lanes: list = []
         self.ego: dict = {}
         self.margins: dict = {}
@@ -103,7 +108,7 @@ class BevWidget(QWidget):
     def clear(self) -> None:
         self.boxes = []
         self.mf4_time = None
-        self.note = "no MF4 loaded"
+        self.note = "no objects at this frame"
         self.lanes = []
         self.ego = {}
         self.margins = {}
@@ -205,13 +210,14 @@ class BevWidget(QWidget):
         # objects
         self._hit = []
         for box in self.boxes:
-            if box.object_id in self.hidden_ids:
+            uid = box_uid(box)
+            if uid in self.hidden_ids:
                 continue
             pts = [to_screen(x_, y_) for x_, y_ in box.outline()]
             poly = QPolygonF(pts)
-            self._hit.append((box.object_id, poly))
+            self._hit.append((uid, poly))
             colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
-            selected = box.object_id == self.selected_id
+            selected = uid == self.selected_id
             fill = QColor(colour)
             fill.setAlpha(70 if selected else 45)
             p.setPen(QPen(QColor("#ffffff") if selected else colour, 3.0 if selected else 1.6))
@@ -231,7 +237,7 @@ class BevWidget(QWidget):
         if self.mf4_time is None:
             p.drawText(margin, 18, self.note)
         else:
-            p.drawText(margin, 18, f"MF4 t = {self.mf4_time:.2f} s")
+            p.drawText(margin, 18, f"t = {self.mf4_time:.2f} s")
             speed = self.ego.get("speed_kph")
             if speed is not None:
                 p.drawText(margin, self.height() - 10, f"ego {speed:.0f} km/h")
@@ -376,7 +382,8 @@ class Scene3D(QWidget):
         # objects, far to near
         self._hit = []
         for box in sorted(self.boxes, key=lambda b: -b.dist_x):
-            if box.object_id in self.hidden_ids:
+            uid = box_uid(box)
+            if uid in self.hidden_ids:
                 continue
             height = CLASS_HEIGHT.get(box.cls, 1.6)
             half_l, half_w = box.length / 2, box.width / 2
@@ -385,14 +392,14 @@ class Scene3D(QWidget):
             xs = [c[0] for c in corners] or [hx - half_l, hx + half_l]
             ys = [c[1] for c in corners] or [hy - half_w, hy + half_w]
             colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
-            selected = box.object_id == self.selected_id
+            selected = uid == self.selected_id
             screen = self._draw_box(
                 p, proj, (min(xs), min(ys), 0.0, max(xs), max(ys), height),
                 colour, selected,
                 label=(f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
                        f"  {box.distance:.1f} m"),
             )
-            self._hit.append((box.object_id, screen))
+            self._hit.append((uid, screen))
 
         # HUD
         p.setPen(QColor(theme.TEXT))
@@ -406,7 +413,7 @@ class Scene3D(QWidget):
         p.setFont(font)
         p.setPen(QColor(theme.MUTED))
         if self.mf4_time is not None:
-            p.drawText(self.width() - 150, 18, f"MF4 t = {self.mf4_time:.2f} s")
+            p.drawText(self.width() - 150, 18, f"t = {self.mf4_time:.2f} s")
         left_m = self.margins.get("left_m")
         right_m = self.margins.get("right_m")
         if left_m is not None or right_m is not None:
@@ -448,8 +455,8 @@ class Scene3D(QWidget):
 class ObjectTable(QTableWidget):
     """Bounding-box data: size in cm, label, position, distance, visibility."""
 
-    COLUMNS = ["show", "id", "class", "label", "size cm", "dist x m",
-               "dist y m", "distance m", "heading rad"]
+    COLUMNS = ["show", "id", "class", "label", "size cm", "px w x h",
+               "dist x m", "dist y m", "distance m", "heading rad"]
 
     visibilityToggled = Signal(int, bool)
     objectActivated = Signal(int)
@@ -503,27 +510,30 @@ class ObjectTable(QTableWidget):
     def set_objects(self, boxes: list) -> None:
         self._syncing = True
         self.setRowCount(len(boxes))
-        self._rows = [b.object_id for b in boxes]
+        self._rows = [box_uid(b) for b in boxes]
         for row, b in enumerate(boxes):
+            uid = self._rows[row]
             check = QTableWidgetItem("")
             check.setFlags(
                 Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                 | Qt.ItemFlag.ItemIsSelectable
             )
             check.setCheckState(
-                Qt.CheckState.Unchecked if b.object_id in self._hidden
+                Qt.CheckState.Unchecked if uid in self._hidden
                 else Qt.CheckState.Checked
             )
             self.setItem(row, 0, check)
+            pixels = getattr(b, "pixel_size", None)
             values = [
                 b.object_id, b.cls, b.label,
                 f"{b.length * 100:.0f} x {b.width * 100:.0f}",
+                f"{pixels[0]:.0f} x {pixels[1]:.0f}" if pixels else "-",
                 f"{b.dist_x:.2f}", f"{b.dist_y:.2f}", f"{b.distance:.1f}",
                 f"{b.heading:.3f}",
             ]
             for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
-                if col in (1, 2, 4, 5, 6, 7, 8):
+                if col in (1, 2, 4, 5, 6, 7, 8, 9):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )

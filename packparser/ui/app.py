@@ -275,7 +275,9 @@ class McpDialog(QDialog):
             "      \"command\": [\"py\", \"-3.12\", \"-m\", \"packparser\", \"mcp\"],\n"
             "      \"enabled\": true\n    }\n  }\n}</pre>"
             "<p>Tools exposed: <code>pack_open</code>, <code>pack_info</code>, "
-            "<code>list_channels</code>, <code>list_frames</code>, <code>get_frame</code>, "
+            "<code>list_channels</code>, <code>pack_channel</code>, "
+            "<code>pack_objects</code>, <code>pack_lanes</code>, <code>pack_ego</code>, "
+            "<code>pack_events</code>, <code>list_frames</code>, <code>get_frame</code>, "
             "<code>get_message</code>, <code>get_image</code>, <code>save_image</code>, "
             "<code>search</code>, <code>export</code>, <code>mf4_open</code>, "
             "<code>mf4_info</code>, <code>mf4_signals</code>, <code>mf4_objects</code>, "
@@ -419,15 +421,16 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.2.0\n\n"
-            "Reads Matrix Client .pack recordings (camera JPEGs, generic protobuf "
-            "messages, channel names) and ASAM MDF4 measurements (signals, bounding "
-            "boxes, AEB/FCW/LDW events).\n\n"
+            "pack-parser 0.4.0\n\n"
+            "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
+            "payloads and the protobuf schema recovered from the Matrix Client "
+            "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
+            "lanes, ego motion and AEB/FCW flags are decoded from the pack itself.\n\n"
+            "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
+            "signal browser, lane-departure events and event export. Those views stay "
+            "disabled until an MF4 is loaded.\n\n"
             "Events export as folders with frame pictures, all signal values and the "
-            "bounding boxes at that moment.\n\n"
-            "The pack protobuf schema is not available yet, so pack messages are shown "
-            "as field numbers; boxes and events come from the MF4. The per-frame "
-            "~37 KB opaque block is reported, not decoded.",
+            "bounding boxes at that moment.",
         )
 
     # -- loading -----------------------------------------------------------

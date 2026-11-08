@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -20,9 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import proto
+from ..objects import BOX3D_EDGES
 from ..pack import Pack, jpeg_size
 from . import theme
-from .bev import BevWidget, EventBar, ObjectTable, Scene3D
+from .bev import CLASS_COLORS, BevWidget, EventBar, ObjectTable, Scene3D, box_uid
 from .signals import SignalsPanel
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
@@ -90,7 +91,9 @@ class MessageTree(QTreeWidget):
 
 
 class ImageCanvas(QWidget):
-    """Zoomable / pannable camera image."""
+    """Zoomable / pannable camera image with pack bounding boxes on top."""
+
+    objectClicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,6 +105,15 @@ class ImageCanvas(QWidget):
         self._offset = QPointF(0, 0)
         self._fit = True
         self._drag_from: QPointF | None = None
+        self._press_at: QPointF | None = None
+        self._dragged = False
+        self.boxes: list = []
+        self.hidden_ids: set[int] = set()
+        self.selected_id: int | None = None
+        self._hit: list[tuple[int, QPolygonF]] = []
+        self._s = 1.0
+        self._ox = 0.0
+        self._oy = 0.0
 
     # -- api ---------------------------------------------------------------
 
@@ -110,6 +122,8 @@ class ImageCanvas(QWidget):
         self._fit = True
         self._zoom = 1.0
         self._offset = QPointF(0, 0)
+        self.boxes = []
+        self._hit = []
         self.update()
 
     def set_jpeg(self, data: bytes) -> bool:
@@ -119,6 +133,18 @@ class ImageCanvas(QWidget):
         self._pix = QPixmap.fromImage(img)
         self.update()
         return True
+
+    def set_boxes(self, boxes: list) -> None:
+        self.boxes = boxes
+        self.update()
+
+    def set_hidden(self, ids: set[int]) -> None:
+        self.hidden_ids = set(ids)
+        self.update()
+
+    def set_selected(self, object_id: int | None) -> None:
+        self.selected_id = object_id
+        self.update()
 
     def fit(self) -> None:
         self._fit = True
@@ -157,7 +183,69 @@ class ImageCanvas(QWidget):
         h = self._pix.height() * s
         cx = self.width() / 2 + self._offset.x()
         cy = self.height() / 2 + self._offset.y()
-        p.drawPixmap(int(cx - w / 2), int(cy - h / 2), int(w), int(h), self._pix)
+        ox, oy = cx - w / 2, cy - h / 2
+        self._s, self._ox, self._oy = s, ox, oy
+        p.drawPixmap(int(ox), int(oy), int(w), int(h), self._pix)
+        self._paint_boxes(p, s, ox, oy)
+
+    def _paint_boxes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
+        self._hit = []
+        if not self.boxes or self._pix is None:
+            return
+        iw = self._pix.width() * s
+        ih = self._pix.height() * s
+        base = self.font()
+        base.setPointSizeF(max(7.5, base.pointSizeF() - 0.5))
+        p.setFont(base)
+        for box in self.boxes:
+            uid = box_uid(box)
+            if uid in self.hidden_ids:
+                continue
+            colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
+            selected = uid == self.selected_id
+            p.setPen(QPen(QColor("#ffffff") if selected else colour, 2.4 if selected else 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Box pixels are in the perception image space; the JPEG is a preview.
+            norm = getattr(box, "norm_rect", None)
+            size = getattr(box, "pixel_size", None)
+            poly: QPolygonF | None = None
+            if norm is not None:
+                left, top, right, bottom = norm
+                x0, y0 = ox + left * iw, oy + top * ih
+                x1, y1 = ox + right * iw, oy + bottom * ih
+                poly = QPolygonF([
+                    QPointF(x0, y0), QPointF(x1, y0),
+                    QPointF(x1, y1), QPointF(x0, y1),
+                ])
+                if selected:
+                    fill = QColor(colour)
+                    fill.setAlpha(45)
+                    p.setBrush(fill)
+                p.drawPolygon(poly)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                self._hit.append((uid, poly))
+
+                text = box.label
+                if size is not None:
+                    text += f"  {size[0]:.0f}x{size[1]:.0f} px"
+                y = y0 - 4
+                if y < base.pointSizeF() + 2:
+                    y = y1 + base.pointSizeF() + 3
+                p.setPen(QColor("#ffffff") if selected else colour)
+                p.drawText(QPointF(max(0.0, x0), min(float(self.height()), y)), text)
+
+            norm_corners = getattr(box, "norm_corners", None) or []
+            if len(norm_corners) == 8:
+                corners = [
+                    QPointF(ox + x * iw, oy + y * ih) for x, y in norm_corners
+                ]
+                p.setPen(QPen(QColor("#ffffff") if selected else colour,
+                              2.0 if selected else 1.0))
+                for a, b in BOX3D_EDGES:
+                    p.drawLine(corners[a], corners[b])
+                if poly is None:
+                    self._hit.append((uid, QPolygonF(corners)))
 
     # -- interaction -------------------------------------------------------
 
@@ -171,16 +259,31 @@ class ImageCanvas(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_from = event.position()
+            self._press_at = event.position()
+            self._dragged = False
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._drag_from is not None:
+            if self._press_at is not None:
+                delta = event.position() - self._press_at
+                if abs(delta.x()) + abs(delta.y()) > 4:
+                    self._dragged = True
             delta = event.position() - self._drag_from
             self._offset += delta
             self._drag_from = event.position()
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_from is not None and not self._dragged:
+            pos = event.position()
+            for uid, poly in reversed(self._hit):
+                if poly.containsPoint(pos, Qt.FillRule.WindingFill):
+                    self.objectClicked.emit(uid)
+                    break
+            else:
+                self.objectClicked.emit(-1)
         self._drag_from = None
+        self._press_at = None
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         self.fit()
@@ -274,7 +377,10 @@ class Viewer(QWidget):
         self.btn_play.setToolTip("Start / stop video replay (Space)")
         self.btn_play.toggled.connect(self._toggle_play)
         self.btn_mf4 = QPushButton("Load MF4")
-        self.btn_mf4.setToolTip("Load an MDF recording to show bounding boxes and events")
+        self.btn_mf4.setToolTip(
+            "Optional: load an MDF recording for the decoded signal browser. "
+            "Boxes, lanes and ego motion come from the pack itself."
+        )
         self.btn_mf4.clicked.connect(self.mf4Requested)
         self.lbl_frame = QLabel("no pack")
         self.lbl_frame.setObjectName("muted")
@@ -315,6 +421,7 @@ class Viewer(QWidget):
         # object selection is shared by the table and both drawings
         self.objects.visibilityToggled.connect(self._objects_hidden_changed)
         self.objects.objectActivated.connect(self._select_object)
+        self.canvas.objectClicked.connect(self._select_object)
         self.bev.objectClicked.connect(self._select_object)
         self.scene3d.objectClicked.connect(self._select_object)
         self.event_bar.jumpRequested.connect(self._jump_event)
@@ -352,6 +459,7 @@ class Viewer(QWidget):
         self.slider.setValue(0)
         self.slider.blockSignals(False)
         self.tabs.setCurrentIndex(0)
+        self.tabs.setTabEnabled(4, self.mf4 is not None)
         self.set_frame(0)
 
     def set_context(self, mf4, offset: float) -> None:
@@ -359,6 +467,7 @@ class Viewer(QWidget):
         self.mf4 = mf4
         self.offset = offset
         self._objects_cache.clear()
+        self.tabs.setTabEnabled(4, mf4 is not None)
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -426,6 +535,7 @@ class Viewer(QWidget):
 
     def _objects_hidden_changed(self, object_id: int, visible: bool) -> None:
         hidden = self.objects.hidden_ids()
+        self.canvas.set_hidden(hidden)
         self.bev.set_hidden(hidden)
         self.scene3d.set_hidden(hidden)
 
@@ -435,6 +545,7 @@ class Viewer(QWidget):
         else:
             self.selected_id = None
         self.objects.select_object(self.selected_id)
+        self.canvas.set_selected(self.selected_id)
         self.bev.set_selected(self.selected_id)
         self.scene3d.set_selected(self.selected_id)
         self.objectSelected.emit(self.selected_id)
@@ -442,21 +553,26 @@ class Viewer(QWidget):
     # -- events -------------------------------------------------------------
 
     def _event_frames(self, kind: str) -> list[int]:
-        """Pack frames that fall inside the first window of an event kind."""
-        if self.mf4 is None or self.pack is None:
+        """Pack frames that carry an event of ``kind``."""
+        if self.pack is None:
             return []
-        out: list[int] = []
-        times = self.pack.frame_times()
-        for event in self.mf4.event_windows().get(kind, []):
-            for index, frame_time in enumerate(times):
-                if frame_time is None:
-                    continue
-                t = self.offset + frame_time
-                if t >= event.start - 1e-9:
-                    if t <= event.end + 1e-9:
-                        out.append(index)
-                    break
-        return out
+        if self.mf4 is not None:
+            out: list[int] = []
+            times = self.pack.frame_times()
+            for event in self.mf4.event_windows().get(kind, []):
+                for index, frame_time in enumerate(times):
+                    if frame_time is None:
+                        continue
+                    t = self.offset + frame_time
+                    if t >= event.start - 1e-9:
+                        if t <= event.end + 1e-9:
+                            out.append(index)
+                        break
+            return out
+        return [
+            index for index in range(len(self.pack.frames))
+            if self.pack.events_at(index).get(kind)
+        ]
 
     def _jump_event(self, kind: str) -> None:
         frames = self._event_frames(kind)
@@ -465,46 +581,67 @@ class Viewer(QWidget):
         self.btn_play.setChecked(False)
         self.set_frame(frames[0])
 
+    def _clear_scene(self) -> None:
+        self.objects.set_objects([])
+        self.canvas.set_boxes([])
+        self.bev.clear()
+        self.scene3d.clear()
+        self.event_bar.set_state({}, {})
+        self.signals.set_time(None)
+        self.tabs.setTabText(1, "Objects")
+        self.tabs.setTabText(2, "BEV")
+        self.tabs.setTabText(3, "3D")
+
     def _load_objects(self, index: int) -> None:
-        if self.mf4 is None or self.pack is None:
-            self.objects.set_objects([])
-            self.bev.clear()
-            self.scene3d.clear()
-            self.event_bar.set_state({}, {})
-            self.signals.set_time(None)
-            self.tabs.setTabText(1, "Objects")
-            self.tabs.setTabText(2, "BEV")
-            self.tabs.setTabText(3, "3D")
+        if self.pack is None:
+            self._clear_scene()
             return
+
         times = self.pack.frame_times()
         t = None
         if 0 <= index < len(times) and times[index] is not None:
-            t = self.offset + times[index]
-        if t is None or not (0.0 <= t <= self.mf4.duration()):
-            self.objects.set_objects([])
-            self.bev.set_scene([], None, "frame outside the MF4 window — adjust sync")
-            self.scene3d.set_scene([], None)
-            self.event_bar.set_state({}, {})
-            self.signals.set_time(None)
-            self.tabs.setTabText(1, "Objects")
-            self.tabs.setTabText(2, "BEV")
-            self.tabs.setTabText(3, "3D")
-            return
-        if index not in self._objects_cache:
-            try:
-                self._objects_cache[index] = self.mf4.objects_at(t)
-            except Exception:  # noqa: BLE001
-                self._objects_cache[index] = []
-        boxes = self._objects_cache[index]
+            t = times[index]
 
-        lanes = self.mf4.lanes_at(t)
-        ego = self.mf4.ego_at(t)
-        margins = self.mf4.lane_margins(lanes)
-        active = self.mf4.active_events(t)
-        counts = {k: len(v) for k, v in self.mf4.event_windows().items()}
+        # The pack is the first-class source: boxes, lanes and ego motion are
+        # decoded from its own channel payloads.
+        boxes: list = []
+        lanes: list = []
+        ego: dict = {}
+        active: dict = {}
+        try:
+            boxes = self.pack.objects_at(index)
+            lanes = self.pack.lanes_at(index)
+            ego = self.pack.ego_at(index) or {}
+            active = self.pack.events_at(index) or {}
+        except Exception:  # noqa: BLE001 - a single bad channel must not blank the view
+            boxes = []
+        counts = self.pack.event_counts()
+        margins: dict = {}
+        source = "pack"
+
+        # Optional MF4 fallback: only when the pack has no boxes for this frame.
+        if not boxes and self.mf4 is not None and t is not None:
+            mf4_time = self.offset + t
+            if 0.0 <= mf4_time <= self.mf4.duration():
+                try:
+                    boxes = self.mf4.objects_at(mf4_time)
+                    lanes = lanes or self.mf4.lanes_at(mf4_time)
+                    ego = ego or self.mf4.ego_at(mf4_time)
+                    margins = self.mf4.lane_margins(lanes)
+                    active = active or self.mf4.active_events(mf4_time)
+                    counts = {k: len(v) for k, v in self.mf4.event_windows().items()}
+                    source = "mf4"
+                except Exception:  # noqa: BLE001
+                    boxes = []
+
+        signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
+        self.signals.set_time(signal_time)
 
         self.objects.set_objects(boxes)
         hidden = self.objects.hidden_ids()
+        self.canvas.set_boxes(boxes)
+        self.canvas.set_hidden(hidden)
+        self.canvas.set_selected(self.selected_id)
         self.bev.set_scene(boxes, t, lanes=lanes, ego=ego,
                            margins=margins, active=active)
         self.bev.set_hidden(hidden)
@@ -514,7 +651,7 @@ class Viewer(QWidget):
         self.scene3d.set_hidden(hidden)
         self.scene3d.set_selected(self.selected_id)
         self.event_bar.set_state(active, counts)
-        self.signals.set_time(t)
+        self.event_bar.lbl.setText(source if self.mf4 is None else "MF4")
         self.objects.select_object(self.selected_id)
         self.tabs.setTabText(1, f"Objects ({len(boxes)})")
         self.tabs.setTabText(2, f"BEV ({len(boxes)})")

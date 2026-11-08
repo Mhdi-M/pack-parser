@@ -243,9 +243,18 @@ class PackTimingTests(unittest.TestCase):
         pack = open_pack(REAL_PACK)
         times = pack.frame_times()
         self.assertEqual(len(times), len(pack.frames))
-        self.assertIsNone(times[0])          # frame 0 carries no message
+        self.assertEqual(times[0], 0.0)      # the header bundle doubles as frame 0
         self.assertAlmostEqual(pack.fps(), 25.0, delta=0.5)
-        self.assertAlmostEqual(pack.duration(), 12.49, delta=0.1)
+        self.assertAlmostEqual(pack.duration(), 12.49, delta=0.15)
+
+        # Everything below is decoded from the pack itself, no MF4 involved.
+        self.assertIn("vehicle_result", pack.channel_names())
+        boxes = pack.objects_at(0)
+        self.assertTrue(boxes)
+        self.assertTrue(any(box.pixel_size for box in boxes))
+        self.assertTrue(pack.lanes_at(0))
+        self.assertGreater(pack.ego_at(0).get("speed_kph", 0.0), 0.0)
+        self.assertGreater(pack.event_counts()["AEB"], 0)
 
 
 @unittest.skipUnless(

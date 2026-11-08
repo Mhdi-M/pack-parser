@@ -19,7 +19,7 @@ record := [u32 tag][u32 length][payload]
 
 | offset | tag | length | content |
 | --- | --- | --- | --- |
-| `0x000000` | 786 | 46174 | recording header protobuf (channel registry) |
+| `0x000000` | 786 | 46174 | frame 0 bundle: channel registry + first samples |
 | `0x00B466` | 61200 | 21998 | frame 0 camera JPEG |
 | `0x010A5C` | 32088 | 0 | empty record |
 | `0x010A64` | — | — | 16-byte-row table, ~32 KB, not decoded |
@@ -48,12 +48,16 @@ has no SOF segment.
 
 ## Recording header strings
 
-`camera_runtime`, `camera_default`, `vehicle_result`, `ped_result`,
-`cam_freespace`, `contours_msg`, `ar0220`, `boxes_3d_raw`, `adas_function_info`,
-`aeb_flag`, plus app/version strings (`AIDI277076-mono-...`,
-`Horizon Matrix 2.0-Mono_V1.1.7_...`), enums (`Day`, `Sunny`, `Rural`,
-`Pedestrian`, `Cyclist`, …) and per-camera runtime strings
-(`camera id : 0, average fps: 25.0, ...`).
+The bundle advertises 32 channels: `camera_runtime`, `camera_default`, `image`,
+`vehicle_result`, `ped_result`, `cam_freespace`, `contour_endpts`, `online_calib`,
+`runtime`, `isp_param`, `can`, `odometry`, `object_sign`, `object_light`,
+`object_parsing_bbox`, `lane_result`, `laneline_v2`, `lane_contour_msg`,
+`parsing`, `obstacles_raw`, `boxes_3d_raw`, `skeleton_raw`, `resize_roi`,
+`real3d`, `crop_roi`, `lane_parsing`, `adas_function_info`, `aeb_flag`, `ihbc`,
+`runtime_env`, `multi_cam_state`, `contours_msg`. The header also carries app and
+vehicle strings (`AIDI277076-mono-...`, `Horizon Matrix 2.0-Mono_V1.1.7_...`,
+`ov10652`, `CS55`, `110120`) and enums (`Day`, `Sunny`, `Rural`, `Pedestrian`,
+`Cyclist`, …).
 
 ## The 16-byte-row table
 
@@ -96,12 +100,61 @@ followed after ~500 bytes by float32 arrays (`0x44811951 ≈ 1034.7`, …).
   packed `float`/`int32` arrays — i.e. probably a second, non-protobuf payload
   encoding (or a protobuf message with a different outer framing).
 
+## Frame bundle (confirmed)
+
+The first protobuf record is not just a registry: it has the same shape as every
+later frame message and carries the first sample of every channel, so it doubles
+as frame 0's message.
+
+```
+frame := { 1: 33554433, 2: frame counter, 4: { 4: timestamp_ms },
+           7: repeated entry }
+entry := { 1: channel name (ASCII bytes), 3: { 1: timestamp, 2: payload, ... } }
+```
+
+* 32 channels per frame; payload sizes range from 2 bytes (`multi_cam_state`) to
+  several KB.
+* Channel names must be read as printable ASCII from the raw bytes; some names
+  (for example `isp_param`) also happen to parse as nested protobuf, which is a
+  false positive.
+* `4.4` is the frame clock in milliseconds: 511799, 511839, 511879, … (40 ms →
+  25 fps). The channel sample timestamp (`7.x.3.1`) matches it.
+* Payload types were matched by decoding every candidate descriptor:
+  `vehicle_result`/`ped_result` → `ObstacleProto.Obstacles`, `obstacles_raw` →
+  `ObstacleRawProto.ObstacleRaws`, `boxes_3d_raw` → `Box3DRawProto.Box3DRaws`,
+  `lane_result` → `LaneProto.Lines`, `laneline_v2` → `line_v2.Lines`,
+  `odometry` → `OdometryProto.OdometryFrame`, `can` → `CANProto.CANFrames`,
+  `aeb_flag` → `AebFlagProtocol.AEBFlagResult`, and so on
+  (`packparser/channels.py` holds the table).
+
+## Recovered protobuf schema
+
+`internalprotoviewer/ProtoViewer.exe` embeds the generated C++ descriptors of the
+whole Matrix proto tree. Extracting the 222 `FileDescriptorProto` blobs yields
+1660 messages; they are stored as `packparser/schemas/schema.json` and decoded by
+`packparser/schema.py` (standard library only, no `protobuf` dependency).
+
+Box geometry (`ObstacleProto`):
+
+* `img_info.rect` — 2D pixel rectangle `left/top/right/bottom` on the camera image;
+  `right-left × bottom-top` is the pixel box size (e.g. `74x63 px`).
+* `img_info.box` — eight 3D box corners in image space
+  (`lower_lt/lb/rb/rt`, `upper_lt/lb/rb/rt`).
+* `world_info` — `position` (x forward, y left), `length`, `width`, `height`,
+  `yaw`, `vel`, `poly`.
+* Box pixel coordinates are in the **perception crop** space reported by
+  `runtime_env.crop_area` (`1824×940` here), not in the 464×234 preview. The UI
+  normalizes to 0..1 before drawing on the preview. Verified against frames 0,
+  150 and 300 by overlaying both candidate spaces.
+
+Events: `aeb_flag` (`AEBFlagResult`) carries partial/full brake, EBA, pre-warn and
+latent-warn flags with object ids; the reference pack has AEB active on 72 frames
+and FCW on 26. No channel exposes the lane-departure decision — `adas_function_info`
+is still unidentified (its payload is a wrapper whose field 2 nests lane and
+trajectory blocks) — so LDW remains MF4-only.
+
 ## What is missing
 
 1. The per-message index semantics (column meaning, base offset).
-2. The opaque block framing.
-3. The protobuf descriptor set: without it, message fields are numbers only.
-   Candidate sources: the Matrix Client installation, `matrix-v3` repos
-   (`build`/`core`/`matrix`), or reversing the binary (the client uses
-   `DynamicMessage` + `DescriptorPool`, so descriptors are constructed at
-   runtime from something — likely an embedded or downloaded descriptor set).
+2. The opaque block framing (not needed for boxes/lanes/ego/events).
+3. The message type of `adas_function_info` (needed for pack-native LDW).

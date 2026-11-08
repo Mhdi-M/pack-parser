@@ -19,7 +19,7 @@ from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.2.0"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.4.0"}
 
 
 TOOLS = [
@@ -52,6 +52,59 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {"limit": {"type": "integer", "default": 200}},
+        },
+    },
+    {
+        "name": "pack_channel",
+        "description": "Decode one channel at a frame with the recovered protobuf schema "
+                       "(vehicle_result, ped_result, lane_result, odometry, aeb_flag, can, ...).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "frame": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 20000},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "pack_objects",
+        "description": "Bounding boxes decoded from the pack itself at a frame: pixel "
+                       "rectangle, pixel width x height, ego-frame position/size/yaw and "
+                       "the eight image-space box corners.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"frame": {"type": "integer", "default": 0}},
+        },
+    },
+    {
+        "name": "pack_lanes",
+        "description": "Lane boundaries decoded from the pack (LaneProto.Lines) as polylines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"frame": {"type": "integer", "default": 0}},
+        },
+    },
+    {
+        "name": "pack_ego",
+        "description": "Ego motion decoded from the pack odometry channel (speed, yaw, x/y).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"frame": {"type": "integer", "default": 0}},
+        },
+    },
+    {
+        "name": "pack_events",
+        "description": "Pack-native AEB/FCW flags from the aeb_flag channel: counts and first frames.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                },
+            },
         },
     },
     {
@@ -250,11 +303,71 @@ class PackServer:
             out = p.summary()
             out["fps"] = round(p.fps(), 3)
             out["duration_s"] = round(p.duration(), 3)
+            out["channels"] = p.channel_names()
             return self._text(out)
         if name == "list_channels":
             limit = int(args.get("limit", 200))
             chans = self._require_pack().channels()
             return self._text({"channels": [c.to_dict() for c in chans[:limit]], "count": len(chans)})
+        if name == "pack_channel":
+            p = self._require_pack()
+            index = int(args.get("frame", 0))
+            channel = str(args["name"])
+            sample = p.channel_sample(index, channel)
+            if sample is None:
+                raise RuntimeError(f"no channel {channel!r} in frame {index}")
+            decoded = p.decode_channel(index, channel)
+            limit = max(500, int(args.get("limit", 20000)))
+            body = json.dumps(decoded, indent=2, default=str) if decoded is not None else "null"
+            if len(body) > limit:
+                body = body[:limit] + "\n... (truncated)"
+            return self._text(
+                json.dumps({"frame": index, "channel": channel,
+                            "bytes": len(sample.payload), "decoded": decoded is not None},
+                           indent=2) + "\n" + body
+            )
+        if name == "pack_objects":
+            p = self._require_pack()
+            index = int(args.get("frame", 0))
+            boxes = p.objects_at(index)
+            return self._text({
+                "frame": index,
+                "count": len(boxes),
+                "objects": [b.to_dict() for b in boxes],
+            })
+        if name == "pack_lanes":
+            p = self._require_pack()
+            index = int(args.get("frame", 0))
+            lanes = p.lanes_at(index)
+            return self._text({
+                "frame": index,
+                "count": len(lanes),
+                "lanes": [
+                    {"side": lane["side"], "width": round(lane.get("width", 0.0), 3),
+                     "points": [[round(x, 2), round(y, 3)] for x, y in lane["points"][::4]]}
+                    for lane in lanes
+                ],
+            })
+        if name == "pack_ego":
+            p = self._require_pack()
+            index = int(args.get("frame", 0))
+            return self._text({"frame": index, "ego": p.ego_at(index)})
+        if name == "pack_events":
+            p = self._require_pack()
+            kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
+            out = []
+            for kind in kinds:
+                frames = [
+                    index for index in range(len(p.frames))
+                    if p.events_at(index).get(kind)
+                ]
+                out.append({
+                    "kind": kind,
+                    "count": len(frames),
+                    "first_frame": frames[0] if frames else None,
+                    "frames": frames[:50],
+                })
+            return self._text(out)
         if name == "list_frames":
             p = self._require_pack()
             start = int(args.get("start", 0))
