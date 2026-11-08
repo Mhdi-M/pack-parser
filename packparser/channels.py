@@ -71,6 +71,13 @@ def channel_name(field: proto.Field) -> str | None:
     return None
 
 
+def channel_name_raw(raw: bytes) -> str | None:
+    """Channel names are printable ASCII; anything else is not a name."""
+    if raw and len(raw) <= 96 and all(32 <= byte < 127 for byte in raw):
+        return raw.decode("ascii") or None
+    return None
+
+
 def extract_channels(fields: list[proto.Field]) -> dict[str, ChannelSample]:
     """Collect ``name -> sample`` from a frame message's generic field tree."""
     out: dict[str, ChannelSample] = {}
@@ -97,6 +104,42 @@ def extract_channels(fields: list[proto.Field]) -> dict[str, ChannelSample]:
     return out
 
 
+def extract_channels_raw(payload: bytes) -> dict[str, ChannelSample]:
+    """Same as :func:`extract_channels` but walks the wire format directly.
+
+    The frame message is ~44 KB of mostly channel payloads.  Building the full
+    field tree just to read the channel entries wastes most of the pack open
+    time, so this follows only the fields it needs and copies only the payloads.
+    """
+    out: dict[str, ChannelSample] = {}
+    if not payload:
+        return out
+    try:
+        for number, wire, _value, start, end in proto.iter_fields(payload):
+            if number != 7 or wire != proto.WIRE_LEN:
+                continue
+            name: str | None = None
+            body: bytes | None = None
+            stamp: int | None = None
+            for n2, w2, _v2, s2, e2 in proto.iter_fields(payload, start, end):
+                if n2 != 4 or w2 != proto.WIRE_LEN:
+                    continue
+                for n3, w3, v3, s3, e3 in proto.iter_fields(payload, s2, e2):
+                    if n3 == 1 and w3 == proto.WIRE_LEN:
+                        name = channel_name_raw(payload[s3:e3])
+                    elif n3 == 3 and w3 == proto.WIRE_LEN:
+                        for n4, w4, v4, s4, e4 in proto.iter_fields(payload, s3, e3):
+                            if n4 == 1 and w4 == proto.WIRE_VARINT:
+                                stamp = int(v4)
+                            elif n4 == 2 and w4 == proto.WIRE_LEN:
+                                body = payload[s4:e4]
+                if name and body is not None:
+                    out[name] = ChannelSample(name, body, stamp)
+    except proto.ProtoError:
+        return out
+    return out
+
+
 def message_type(name: str) -> str | None:
     type_name = CHANNEL_TYPES.get(name)
     if not type_name:
@@ -117,6 +160,55 @@ def decode_payload(name: str, payload: bytes, decoder: schema.Schema | None = No
         return decoder.decode(type_name, payload)
     except (OSError, ValueError, schema.SchemaError):
         return None
+
+
+def format_scalar(value) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        if value == 0:
+            return "0"
+        if abs(value) >= 1e6 or abs(value) < 1e-4:
+            return f"{value:.6g}"
+        return f"{value:.6f}".rstrip("0").rstrip(".")
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace").strip("\x00")
+    return str(value)
+
+
+def flatten_values(message, prefix: str = "", limit: int = 4000) -> list[tuple[str, str]]:
+    """Flatten a decoded channel message into ``(field path, value text)`` rows.
+
+    Dictionaries become dotted paths and arrays are summarised by their length
+    (arrays of objects are expanded, scalars are joined).  ``limit`` keeps a
+    frame's object list from producing tens of thousands of table rows.
+    """
+    rows: list[tuple[str, str]] = []
+
+    def walk(value, path: str) -> None:
+        if len(rows) >= limit:
+            return
+        if isinstance(value, dict):
+            for key, child in value.items():
+                walk(child, f"{path}.{key}" if path else str(key))
+        elif isinstance(value, (list, tuple)):
+            if not value:
+                rows.append((path, "[]"))
+            elif all(isinstance(item, dict) for item in value):
+                rows.append((path, f"[{len(value)} items]"))
+                for index, item in enumerate(value):
+                    walk(item, f"{path}[{index}]")
+            else:
+                rows.append((path, ", ".join(format_scalar(v) for v in value)))
+        else:
+            rows.append((path, format_scalar(value)))
+
+    walk(message, prefix)
+    if len(rows) >= limit:
+        rows.append(("...", f"truncated at {limit} rows"))
+    return rows
 
 
 # -- boxes ------------------------------------------------------------------
@@ -270,3 +362,4 @@ def events_from_channels(channels: dict[str, ChannelSample]) -> dict[str, bool]:
         )
     )
     return {"AEB": aeb, "FCW": fcw, "LDW": False}
+

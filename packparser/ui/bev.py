@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -321,7 +321,9 @@ class Scene3D(QWidget):
 
         def project(x: float, y: float, z: float) -> QPointF:
             depth = max(1.0, x - cam_x)
-            px = w / 2 + f * y / depth
+            # Camera sits behind the ego looking toward +x. Ego y is positive to
+            # the left, which must land on the left of the screen, hence the minus.
+            px = w / 2 - f * y / depth
             py = horizon - f * (z - cam_z) / depth
             return QPointF(px, py)
 
@@ -354,30 +356,44 @@ class Scene3D(QWidget):
             p.setPen(QColor(theme.MUTED))
             p.drawText(QPointF(a.x() + 4, a.y() - 3), f"{dist} m")
 
-        # lane ribbon
+        # lane ribbon between the primary ego boundaries, then every lane side
+        primary = {
+            lane["side"]: lane
+            for lane in self.lanes
+            if lane["side"] in ("left", "right")
+        }
+        left, right = primary.get("left"), primary.get("right")
+        if left is not None and right is not None:
+            left_pts = [proj(x, y, 0.02) for x, y in left["points"]]
+            right_pts = [proj(x, y, 0.02) for x, y in right["points"]]
+            count = min(len(left_pts), len(right_pts))
+            if count >= 2:
+                poly = QPolygonF(left_pts[:count] + list(reversed(right_pts[:count])))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(QColor(52, 74, 96, 90)))
+                p.drawPolygon(poly)
         for lane in self.lanes:
-            if lane["side"] != "right":
+            if lane["side"] == "center":
                 continue
-            left = next((l for l in self.lanes if l["side"] == "left"), None)
-            right_pts = [proj(x, y, 0.02) for x, y in lane["points"]]
-            if left is not None:
-                left_pts = [proj(x, y, 0.02) for x, y in left["points"]]
-                count = min(len(left_pts), len(right_pts))
-                if count >= 2:
-                    poly = QPolygonF(left_pts[:count] + list(reversed(right_pts[:count])))
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QBrush(QColor(52, 74, 96, 90)))
-                    p.drawPolygon(poly)
-            p.setPen(QPen(QColor("#dfe7f0"), 2))
-            p.drawPolyline(QPolygonF(right_pts))
-        left = next((l for l in self.lanes if l["side"] == "left"), None)
-        if left is not None:
-            p.setPen(QPen(QColor("#dfe7f0"), 2))
-            p.drawPolyline(QPolygonF([proj(x, y, 0.02) for x, y in left["points"]]))
+            pts = [proj(x, y, 0.02) for x, y in lane["points"]]
+            if len(pts) < 2:
+                continue
+            is_primary = lane["side"] in ("left", "right")
+            p.setPen(
+                QPen(
+                    QColor("#dfe7f0") if is_primary else QColor("#7c8b9c"),
+                    2 if is_primary else 1,
+                )
+            )
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolyline(QPolygonF(pts))
 
         # ego box (4.4 x 1.9 x 1.5 m at the origin)
-        self._draw_box(p, proj, (-2.2, -0.95, 0.0, 2.2, 0.95, 1.5),
-                       QColor(theme.ACCENT), selected=True, label=None)
+        self._draw_box(
+            p, proj,
+            [(-2.2, -0.95), (2.2, -0.95), (2.2, 0.95), (-2.2, 0.95)],
+            0.0, 1.5, QColor(theme.ACCENT), selected=True, label=None,
+        )
 
         # objects, far to near
         self._hit = []
@@ -389,13 +405,15 @@ class Scene3D(QWidget):
             half_l, half_w = box.length / 2, box.width / 2
             hx, hy = box.dist_x, box.dist_y
             corners = self._box_corners(box)
-            xs = [c[0] for c in corners] or [hx - half_l, hx + half_l]
-            ys = [c[1] for c in corners] or [hy - half_w, hy + half_w]
+            if len(corners) < 3:
+                corners = [
+                    (hx - half_l, hy - half_w), (hx + half_l, hy - half_w),
+                    (hx + half_l, hy + half_w), (hx - half_l, hy + half_w),
+                ]
             colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
             selected = uid == self.selected_id
             screen = self._draw_box(
-                p, proj, (min(xs), min(ys), 0.0, max(xs), max(ys), height),
-                colour, selected,
+                p, proj, corners, 0.0, height, colour, selected,
                 label=(f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
                        f"  {box.distance:.1f} m"),
             )
@@ -421,19 +439,20 @@ class Scene3D(QWidget):
                        f"LD margin L {left_m if left_m is not None else '-'} m / "
                        f"R {right_m if right_m is not None else '-'} m")
 
-    def _draw_box(self, p, proj, bounds, colour, selected, label) -> QPolygonF:
-        x0, y0, z0, x1, y1, z1 = bounds
-        bottom = [proj(x, y, z0) for x, y in
-                  ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-        top = [proj(x, y, z1) for x, y in
-               ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    def _draw_box(self, p, proj, footprint, z0, z1, colour, selected,
+                  label) -> QPolygonF:
+        """Draw a prism from the real (rotated) footprint, not an AABB."""
+        corners = list(footprint)
+        if len(corners) < 3:
+            return QPolygonF()
+        bottom = [proj(x, y, z0) for x, y in corners]
+        top = [proj(x, y, z1) for x, y in corners]
         fill = QColor(colour)
         fill.setAlpha(80 if selected else 40)
         p.setPen(QPen(QColor("#ffffff") if selected else colour, 2.2 if selected else 1.4))
         p.setBrush(QBrush(fill))
-        poly = QPolygonF(top)
-        p.drawPolygon(poly)
-        for i in range(4):
+        p.drawPolygon(QPolygonF(top))
+        for i in range(len(corners)):
             p.drawLine(bottom[i], top[i])
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPolygon(QPolygonF(bottom))
@@ -441,7 +460,12 @@ class Scene3D(QWidget):
             anchor = min(top, key=lambda q: q.y())
             p.setPen(QColor(theme.TEXT) if selected else QColor("#c9d3de"))
             p.drawText(QPointF(anchor.x() - 10, anchor.y() - 6), label)
-        return QPolygonF(bottom + list(reversed(top)))
+        xs = [q.x() for q in bottom + top]
+        ys = [q.y() for q in bottom + top]
+        return QPolygonF(
+            QRectF(min(xs), min(ys), max(1.0, max(xs) - min(xs)),
+                   max(1.0, max(ys) - min(ys)))
+        )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
@@ -453,10 +477,11 @@ class Scene3D(QWidget):
 
 
 class ObjectTable(QTableWidget):
-    """Bounding-box data: size in cm, label, position, distance, visibility."""
+    """Bounding-box data: id, class, confidence, size, position, heading, speed."""
 
-    COLUMNS = ["show", "id", "class", "label", "size cm", "px w x h",
-               "dist x m", "dist y m", "distance m", "heading rad"]
+    COLUMNS = ["show", "id", "class", "conf", "label", "channel", "size cm",
+               "px w x h", "dist x m", "dist y m", "distance m", "heading rad",
+               "speed m/s"]
 
     visibilityToggled = Signal(int, bool)
     objectActivated = Signal(int)
@@ -524,21 +549,35 @@ class ObjectTable(QTableWidget):
             )
             self.setItem(row, 0, check)
             pixels = getattr(b, "pixel_size", None)
+            conf = float(getattr(b, "conf", 0.0) or 0.0)
+            # vehicle_result reports an integer level (0-10); other channels
+            # may report a probability (0-1), so keep both readable.
+            conf_text = f"{conf:.2f}" if 0.0 < conf <= 1.0 else (f"{conf:.0f}" if conf else "-")
             values = [
-                b.object_id, b.cls, b.label,
+                b.object_id, b.cls, conf_text, b.label,
+                getattr(b, "channel", "") or "-",
                 f"{b.length * 100:.0f} x {b.width * 100:.0f}",
                 f"{pixels[0]:.0f} x {pixels[1]:.0f}" if pixels else "-",
                 f"{b.dist_x:.2f}", f"{b.dist_y:.2f}", f"{b.distance:.1f}",
-                f"{b.heading:.3f}",
+                f"{b.heading:.3f}", f"{getattr(b, 'speed', 0.0):.2f}",
             ]
             for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
-                if col in (1, 2, 4, 5, 6, 7, 8, 9):
+                if col in (1, 2, 3, 6, 7, 8, 9, 10, 11, 12):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
-                if col == 3:
+                if col == 4:
                     item.setForeground(QColor(CLASS_COLORS.get(b.cls, "#6b7280")))
+                item.setToolTip(
+                    f"{b.label} · {getattr(b, 'channel', '') or 'pack'} · "
+                    f"confidence {conf_text}"
+                )
+                if col == 3 and conf:
+                    item.setToolTip(
+                        "Confidence reported by the source channel "
+                        "(vehicle_result uses a 0-10 level)"
+                    )
                 self.setItem(row, col, item)
         self._syncing = False
 

@@ -93,12 +93,25 @@ def _skip_varint(buf, i: int, end: int) -> int:
     raise ProtoError("varint too long")
 
 
-def validate(buf, start: int = 0, end: int | None = None) -> bool:
-    """True when ``buf[start:end]`` is exactly one non-empty protobuf message."""
+def validate(
+    buf,
+    start: int = 0,
+    end: int | None = None,
+    record: bool = False,
+) -> bool:
+    """True when ``buf[start:end]`` is exactly one non-empty protobuf message.
+
+    With ``record=True`` the extra sanity guard used when hunting for records in
+    raw file bytes is applied: a message with fewer than three top-level fields
+    must carry at least one printable string.  This rejects random binary that
+    happens to line up, while keeping the check allocation-free.
+    """
     end = len(buf) if end is None else end
     if start >= end:
         return False
     i = start
+    fields = 0
+    spans: list[tuple[int, int]] = []
     try:
         while i < end:
             key, i = _read_varint(buf, i, end)
@@ -106,6 +119,7 @@ def validate(buf, start: int = 0, end: int | None = None) -> bool:
             wire = key & 0x7
             if number == 0 or number > MAX_FIELD_NUMBER:
                 return False
+            fields += 1
             if wire == WIRE_VARINT:
                 i = _skip_varint(buf, i, end)
             elif wire == WIRE_FIXED64:
@@ -114,6 +128,8 @@ def validate(buf, start: int = 0, end: int | None = None) -> bool:
                 i += 4
             elif wire == WIRE_LEN:
                 length, i = _read_varint(buf, i, end)
+                if record and fields < 3:
+                    spans.append((i, i + length))
                 i += length
             else:
                 return False
@@ -121,7 +137,80 @@ def validate(buf, start: int = 0, end: int | None = None) -> bool:
                 return False
     except ProtoError:
         return False
-    return i == end
+    if i != end:
+        return False
+    if record and fields < 3:
+        for s, e in spans:
+            if e - s >= 3 and all(32 <= b < 127 for b in buf[s:e]):
+                return True
+        return False
+    return True
+
+
+def iter_fields(buf, start: int = 0, end: int | None = None):
+    """Walk the wire format without building objects.
+
+    Yields ``(number, wire, value, raw_start, raw_end)``.  ``value`` is the
+    integer for varints and ``None`` otherwise; length-delimited values are
+    described by their byte span so callers only copy what they need.
+    """
+    end = len(buf) if end is None else end
+    i = start
+    while i < end:
+        key, i = _read_varint(buf, i, end)
+        number = key >> 3
+        wire = key & 0x7
+        if number == 0 or number > MAX_FIELD_NUMBER:
+            raise ProtoError(f"implausible field number {number}")
+        if wire == WIRE_VARINT:
+            value, i = _read_varint(buf, i, end)
+            yield number, wire, value, -1, -1
+        elif wire == WIRE_FIXED64:
+            if i + 8 > end:
+                raise ProtoError("truncated fixed64")
+            i += 8
+            yield number, wire, None, -1, -1
+        elif wire == WIRE_FIXED32:
+            if i + 4 > end:
+                raise ProtoError("truncated fixed32")
+            i += 4
+            yield number, wire, None, -1, -1
+        elif wire == WIRE_LEN:
+            length, i = _read_varint(buf, i, end)
+            stop = i + length
+            if stop > end:
+                raise ProtoError("length overruns buffer")
+            yield number, wire, None, i, stop
+            i = stop
+        else:
+            raise ProtoError(f"unsupported wire type {wire}")
+
+
+def find_varint(buf, path: list[int], start: int = 0, end: int | None = None):
+    """Follow a field-number chain and return the first matching varint.
+
+    Only the fields on the requested path are inspected, so reading one value
+    (for example the frame clock) does not pay for a full message tree.
+    """
+    if not path:
+        return None
+    end = len(buf) if end is None else end
+    head, rest = path[0], path[1:]
+    try:
+        for number, wire, value, s, e in iter_fields(buf, start, end):
+            if number != head:
+                continue
+            if not rest:
+                if wire == WIRE_VARINT:
+                    return int(value)
+                return None
+            if wire == WIRE_LEN:
+                found = find_varint(buf, rest, s, e)
+                if found is not None:
+                    return found
+    except ProtoError:
+        return None
+    return None
 
 
 def parse(buf, start: int = 0, end: int | None = None) -> list[Field]:

@@ -17,6 +17,7 @@ import urllib.request
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import channels as channel_data
 from .. import export as exporter
 from ..pack import Pack
 
@@ -58,6 +60,48 @@ MODELS = [
 
 #: The company the app belongs to; shown after the user's name.
 COMPANY = "SWMotion"
+
+#: QSettings keys.  ``api_key``/``base_url`` are only written when the user
+#: ticks "Remember on this PC" — by default a key lives in memory for the
+#: session only, so pulling the repository can never reach somebody's account.
+SETTING_REMEMBER = "remember_credentials"
+SETTING_KEY = "api_key"
+SETTING_BASE = "base_url"
+SETTING_MODEL = "model"
+SETTING_NAME = "user_name"
+
+
+def load_credentials(settings):
+    """Return ``(key, base, remember)`` and wipe stored secrets when not opted in.
+
+    Older versions always saved the key and address.  On the first launch of a
+    version that does not, the values are loaded for the current session and
+    then removed from disk, so the upgrade does not force a retype but stops the
+    persistence immediately.
+    """
+    remember = bool(settings.value(SETTING_REMEMBER, False, type=bool))
+    key = settings.value(SETTING_KEY, "", type=str) or ""
+    base = settings.value(SETTING_BASE, "", type=str) or ""
+    if not remember and (key or base):
+        settings.remove(SETTING_KEY)
+        settings.remove(SETTING_BASE)
+        settings.sync()
+    return key, base, remember
+
+
+def save_credentials(settings, key: str, base: str, model: str, name: str,
+                     remember: bool) -> None:
+    """Persist preferences; persist the key/address only with explicit consent."""
+    settings.setValue(SETTING_MODEL, model)
+    settings.setValue(SETTING_NAME, name)
+    settings.setValue(SETTING_REMEMBER, bool(remember))
+    if remember:
+        settings.setValue(SETTING_KEY, key)
+        settings.setValue(SETTING_BASE, base)
+    else:
+        settings.remove(SETTING_KEY)
+        settings.remove(SETTING_BASE)
+    settings.sync()
 
 
 def default_user_name() -> str:
@@ -264,24 +308,27 @@ You can drive the app, and you must do it yourself instead of describing the cli
   (for example “the closest distance in this pack is 4.19 m, frame 270”).
 - find_frames returns every match with the measured value and frame time; then use
   goto_frame(index=…). It also accepts event=… and where={…}.
-- app_action: camera/objects/bev/3d/signals/message/pack, play, pause, toggle_play,
+- app_action: camera/can/objects/bev/3d/signals/message/pack, play, pause, toggle_play,
   select_object/hide_object/show_object with value=<uid from objects_at>,
   show_all_boxes, hide_all_boxes, home, open_export, open_events, load_mf4,
   left_channels, left_frames, left_mf4.
 - open_path opens a .pack/.mf4/folder in the app; list_packs finds recordings.
 - pack_stats and signal_stats calculate count/min/max/mean/median (and the frames of
   the extremes) over a frame or time range.
-- export, export_events, save_frame and save_text write data to disk; save_text can
-  write any report/CSV the user asks for.
+- export, export_events, export_can, save_frame and save_text write data to disk;
+  save_text can write any report/CSV the user asks for.
+- can_values returns every decoded pack channel value for a frame (ego speed/yaw,
+  objects, lanes, flags); export_can writes those rows to CSV.
+- app_action tabs include can for the decoded-values panel.
 
 Rules:
 - You are also a general assistant: answer any question, even when no pack or MF4 is
   open, using your own knowledge.
 - Use tools whenever an answer depends on file contents. app_state, objects_at,
-  pack_channel, signal_value, signal_series and find_signals cover most data
-  questions; goto_frame, find_frames and app_action operate the app; export_events,
-  save_frame, save_text and export write files. Never tell the user to click or
-  navigate manually when a tool can do it.
+  can_values, pack_channel, signal_value, signal_series and find_signals cover most
+  data questions; goto_frame, find_frames and app_action operate the app;
+  export_events, export_can, save_frame, save_text and export write files. Never
+  tell the user to click or navigate manually when a tool can do it.
 - After you change the view or jump to a frame, say which frame/time it is and why.
 - Be concrete: quote frame indices, times, distances, sizes, pixel sizes.
 - Never invent data. If it is not decoded yet, say so.
@@ -770,6 +817,40 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "can_values",
+            "description": "Every decoded pack channel value at a frame, flattened "
+                           "to channel/field/value rows. Includes ego speed and yaw.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "frame": {"type": "integer"},
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "default": 400},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_can",
+            "description": "Write the decoded pack CAN/ego values for one frame to "
+                           "CSV (channel, field, value). Optional channels/query filter.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "frame": {"type": "integer"},
+                    "channels": {"type": "array", "items": {"type": "string"}},
+                    "query": {"type": "string"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "save_text",
             "description": "Write a text, CSV or Markdown file (report, table, notes) to disk and "
                            "return its path. Creates parent folders.",
@@ -939,6 +1020,26 @@ class AgentContext:
             found["value"] = round(value, 3)
         return index, found
 
+    def can_rows(self, index: int) -> list[tuple[str, str, str]]:
+        """Flatten one frame's decoded channels into channel/field/value rows."""
+        rows: list[tuple[str, str, str]] = []
+        if self.pack is None:
+            return rows
+        index = max(0, min(len(self.pack.frames) - 1, int(index)))
+        ego = self.pack.ego_at(index) or {}
+        for key in ("speed_kph", "speed_mps", "yaw", "yaw_rate", "ax", "ay", "x", "y"):
+            if key in ego:
+                rows.append(("ego", key, channel_data.format_scalar(ego[key])))
+        channels = self.pack.channels_at(index)
+        for name in sorted(channels):
+            decoded = self.pack.decode_channel(index, name)
+            if decoded:
+                for field, value in channel_data.flatten_values(decoded):
+                    rows.append((name, field, value))
+            else:
+                rows.append((name, "<undecoded>", f"{len(channels[name].payload)} bytes"))
+        return rows
+
     def execute(self, name: str, args: dict) -> str:
         pack, mf4 = self.pack, self.mf4
         try:
@@ -1032,6 +1133,53 @@ class AgentContext:
                     "bytes": len(sample.payload),
                     "decoded": decoded is not None,
                 }, indent=2) + "\n" + body
+            if name == "can_values":
+                if pack is None:
+                    return "no pack open"
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                rows = self.can_rows(idx)
+                query = str(args.get("query", "")).strip().lower()
+                if query:
+                    rows = [r for r in rows if query in " ".join(r).lower()]
+                limit = max(1, int(args.get("limit", 400)))
+                return json.dumps({
+                    "frame": idx,
+                    "rows": len(rows),
+                    "truncated": len(rows) > limit,
+                    "values": [
+                        {"channel": channel, "field": field, "value": value}
+                        for channel, field, value in rows[:limit]
+                    ],
+                }, indent=2)
+            if name == "export_can":
+                if pack is None:
+                    return "no pack open"
+                import csv
+                from pathlib import Path as _Path
+
+                idx = int(args.get("frame", self.current_frame))
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                rows = self.can_rows(idx)
+                wanted = args.get("channels")
+                if wanted:
+                    keep = {str(item) for item in wanted}
+                    rows = [row for row in rows if row[0] in keep]
+                query = str(args.get("query", "")).strip().lower()
+                if query:
+                    rows = [row for row in rows if query in " ".join(row).lower()]
+                path = _Path(str(args["path"])).expanduser()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "w", encoding="utf-8", newline="") as handle:
+                    writer = csv.writer(handle)
+                    writer.writerow(["channel", "field", "value"])
+                    writer.writerows(rows)
+                return json.dumps({
+                    "path": str(path),
+                    "frame": idx,
+                    "rows": len(rows),
+                    "bytes": path.stat().st_size,
+                })
             if name == "detect_events":
                 kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
                 if mf4 is not None:
@@ -1744,6 +1892,7 @@ class AgentPanel(QWidget):
         self.worker: ChatWorker | None = None
         self.connector: ConnectWorker | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
+        saved_key, saved_base, remember = load_credentials(self.settings)
         self.context = AgentContext()
         self._status_kind = "hint"
         self._status_text = ""
@@ -1755,7 +1904,9 @@ class AgentPanel(QWidget):
         self.model_box = QComboBox()
         self.model_box.setEditable(True)
         self.model_box.addItems(MODELS)
-        self.model_box.setCurrentText(self.settings.value("model", DEFAULT_MODEL, type=str))
+        self.model_box.setCurrentText(
+            self.settings.value(SETTING_MODEL, DEFAULT_MODEL, type=str)
+        )
         self.model_box.setMinimumWidth(170)
 
         # identity row: state dot + "Hello <name>@SWMotion"
@@ -1777,17 +1928,22 @@ class AgentPanel(QWidget):
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
 
-        self.base_edit = QLineEdit(self.settings.value("base_url", DEFAULT_BASE, type=str))
+        self.base_edit = QLineEdit(saved_base or DEFAULT_BASE)
         self.base_edit.setPlaceholderText("company gateway, or https://api.deepseek.com")
+        self.base_edit.setToolTip(
+            "API address. It is not saved unless you tick “Remember on this PC”."
+        )
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("your personal API key (sk-...)")
         self.key_edit.setClearButtonEnabled(True)
-        self.key_edit.setText(
-            self.settings.value("api_key", "", type=str) or os.environ.get("DEEPSEEK_API_KEY", "")
+        self.key_edit.setToolTip(
+            "Your own key. It stays in memory for this session; tick “Remember on "
+            "this PC” if you want it stored for next time."
         )
+        self.key_edit.setText(saved_key or os.environ.get("DEEPSEEK_API_KEY", ""))
         self.name_edit = QLineEdit(
-            self.settings.value("user_name", default_user_name(), type=str)
+            self.settings.value(SETTING_NAME, default_user_name(), type=str)
         )
         self.name_edit.setPlaceholderText("your name")
         self.name_edit.setToolTip("Shown as “Hello <name>@SWMotion” once connected.")
@@ -1796,6 +1952,7 @@ class AgentPanel(QWidget):
         self.btn_show = QPushButton("Show")
         self.btn_show.setCheckable(True)
         self.btn_show.setFixedWidth(58)
+        self.btn_show.setToolTip("Reveal or hide the key text")
         self.btn_show.toggled.connect(self._toggle_key_visible)
 
         self.btn_settings = QPushButton("Change")
@@ -1829,6 +1986,9 @@ class AgentPanel(QWidget):
         self.btn_forget.clicked.connect(self._forget_key)
         self.btn_connect = QPushButton("Connect")
         self.btn_connect.setObjectName("primary")
+        self.btn_connect.setToolTip(
+            "Verify the address, key and model, then start the assistant"
+        )
         self.btn_connect.clicked.connect(self.connect_agent)
         self.base_edit.returnPressed.connect(self.connect_agent)
         self.key_edit.returnPressed.connect(self.connect_agent)
@@ -1856,6 +2016,14 @@ class AgentPanel(QWidget):
         form.addRow("key", key_row)
         form.addRow("name", self.name_edit)
         form.addRow("model", self.model_box)
+        self.remember_box = QCheckBox("Remember key on this PC")
+        self.remember_box.setToolTip(
+            "Off by default. When off, the key and address stay in memory for this "
+            "session only and are erased when the app closes."
+        )
+        self.remember_box.setChecked(remember)
+        self.remember_box.toggled.connect(self._remember_toggled)
+        form.addRow("privacy", self.remember_box)
 
         form_box = QWidget()
         form_lay = QVBoxLayout(form_box)
@@ -1882,11 +2050,11 @@ class AgentPanel(QWidget):
         self.chat.setHtml(
             "<p style='color:#9aa2ad'>Paste <b>your own</b> API key above and press "
             "<b>Connect</b>: a personal SW Motion token from litellm.sw-motion.cn, or "
-            "your free DeepSeek account key. No key ships with the app — each person "
-            "connects their own, and <b>Forget key</b> removes it from this PC. The "
-            "agent can read every pack and MF4 value, move the viewer, switch tabs, "
-            "select or hide objects, search frames by condition, calculate statistics "
-            "and write files.</p>"
+            "your free DeepSeek account key. No key ships with the app and nothing is "
+            "saved unless you tick <b>Remember on this PC</b>; <b>Forget key</b> erases "
+            "it. The agent can read every pack and MF4 value, move the viewer, switch "
+            "tabs, select or hide objects, search frames by condition, calculate "
+            "statistics and write files.</p>"
         )
 
         self.input = QPlainTextEdit()
@@ -1898,8 +2066,10 @@ class AgentPanel(QWidget):
 
         self.btn_send = QPushButton("Send")
         self.btn_send.setObjectName("primary")
+        self.btn_send.setToolTip("Send the message (Enter); Shift+Enter adds a line")
         self.btn_send.clicked.connect(self.send)
         self.btn_reset = QPushButton("Clear")
+        self.btn_reset.setToolTip("Clear the chat history")
         self.btn_reset.clicked.connect(self.reset)
 
         send_row = QHBoxLayout()
@@ -2015,7 +2185,9 @@ class AgentPanel(QWidget):
 
     def _forget_key(self) -> None:
         self.key_edit.clear()
-        self.settings.remove("api_key")
+        self.settings.remove(SETTING_KEY)
+        if not self.remember_box.isChecked():
+            self.settings.remove(SETTING_BASE)
         self.settings.sync()
         self.connected = False
         self.form_box.setVisible(True)
@@ -2024,6 +2196,22 @@ class AgentPanel(QWidget):
         self._set_status(
             "key removed from this PC — paste your own key to connect again"
         )
+
+    def _remember_toggled(self, checked: bool) -> None:
+        """Erase stored credentials the moment the opt-in is switched off."""
+        self.settings.setValue(SETTING_REMEMBER, bool(checked))
+        if not checked:
+            self.settings.remove(SETTING_KEY)
+            self.settings.remove(SETTING_BASE)
+        self.settings.sync()
+        if checked:
+            self._set_status(
+                "the key will be remembered on this PC after you press Connect"
+            )
+        else:
+            self._set_status(
+                "the key stays in memory for this session only — nothing is saved"
+            )
 
     def _no_key_help(self) -> None:
         box = QMessageBox(self)
@@ -2105,10 +2293,14 @@ class AgentPanel(QWidget):
         moved = bool(key == "" and raw_key.strip().strip("\"' ").startswith(("http://", "https://")))
         self.key_edit.setText(key)
         self.base_edit.setText(base)
-        self.settings.setValue("api_key", key)
-        self.settings.setValue("base_url", base)
-        self.settings.setValue("model", self.model_box.currentText())
-        self.settings.setValue("user_name", self.name_edit.text().strip())
+        save_credentials(
+            self.settings,
+            key,
+            base,
+            self.model_box.currentText(),
+            self.name_edit.text().strip(),
+            self.remember_box.isChecked(),
+        )
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
         if not key and not local:
             self._set_status(

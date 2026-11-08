@@ -86,9 +86,12 @@ class ExportPanel(QFrame):
         # step 1 - data
         self.chk_camera = QCheckBox("Camera images (JPEG)")
         self.chk_camera.setChecked(True)
+        self.chk_camera.setToolTip("Write each frame's camera image as a .jpg")
         self.chk_messages = QCheckBox("Protobuf messages (JSON)")
         self.chk_messages.setChecked(True)
+        self.chk_messages.setToolTip("Write each frame's decoded message tree as JSON")
         self.chk_raw = QCheckBox("Opaque blocks (.bin)")
+        self.chk_raw.setToolTip("Write the raw protobuf bytes of every frame")
         step1 = QVBoxLayout()
         step1.setSpacing(2)
         step1.addWidget(QLabel("1. data"))
@@ -99,13 +102,17 @@ class ExportPanel(QFrame):
         # step 2 - frames
         self.rb_all = QRadioButton("All frames")
         self.rb_all.setChecked(True)
+        self.rb_all.setToolTip("Export every frame in the recording")
         self.rb_current = QRadioButton("Current frame")
+        self.rb_current.setToolTip("Export only the frame shown in the viewer")
         self.rb_range = QRadioButton("Range")
+        self.rb_range.setToolTip("Export the inclusive frame range below")
         self.spin_from = QSpinBox()
         self.spin_to = QSpinBox()
         for s in (self.spin_from, self.spin_to):
             s.setRange(0, 0)
             s.setFixedWidth(80)
+            s.setToolTip("First and last frame of the range to export")
         range_row = QHBoxLayout()
         range_row.setSpacing(4)
         range_row.addWidget(self.spin_from)
@@ -129,12 +136,17 @@ class ExportPanel(QFrame):
         # step 3 - save
         self.btn_export = QPushButton("Save...")
         self.btn_export.setObjectName("primary")
+        self.btn_export.setToolTip(
+            "Choose a destination folder and write the selected data"
+        )
         self.btn_export.clicked.connect(self.choose_and_export)
         self.btn_open = QPushButton("Open folder")
         self.btn_open.setEnabled(False)
+        self.btn_open.setToolTip("Open the folder that received the last export")
         self.btn_open.clicked.connect(self._open_folder)
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
+        self.btn_cancel.setToolTip("Stop the running export")
         self.btn_cancel.clicked.connect(self._cancel)
 
         self.progress = QProgressBar()

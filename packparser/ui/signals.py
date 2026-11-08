@@ -169,7 +169,11 @@ class SignalsPanel(QWidget):
         self.filter.textChanged.connect(self.model.set_filter)
         self.nonzero = QCheckBox("only non-zero")
         self.nonzero.toggled.connect(self._on_nonzero)
-        self.btn_csv = QPushButton("Save CSV...")
+        self.btn_csv = QPushButton("Save CSV…")
+        self.btn_csv.setToolTip(
+            "Save the selected signal rows. With nothing selected, every signal "
+            "currently shown (after the filter) is written."
+        )
         self.btn_csv.clicked.connect(self.save_csv)
         self.lbl = QLabel("load an MF4 to see its signals")
         self.lbl.setObjectName("muted")
@@ -185,6 +189,9 @@ class SignalsPanel(QWidget):
         self.table.setModel(self.model)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(
+            QTableView.SelectionMode.ExtendedSelection
+        )
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
@@ -287,6 +294,14 @@ class SignalsPanel(QWidget):
         if not self.model.rows:
             QMessageBox.information(self, "Save signals", "No signals to save yet.")
             return
+        selected_rows = sorted(
+            {index.row() for index in self.table.selectionModel().selectedRows()}
+        )
+        names = (
+            [self.model.rows[row] for row in selected_rows if row < len(self.model.rows)]
+            if selected_rows
+            else self.model.rows
+        )
         path, _ = QFileDialog.getSaveFileName(
             self, "Save signal values", "signals.csv", "CSV (*.csv)"
         )
@@ -295,12 +310,17 @@ class SignalsPanel(QWidget):
         try:
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write("group,signal,value,unit\n")
-                for name in self.model.rows:
+                for name in names:
                     fh.write(
                         f"{name.split('.')[0]},{name},"
                         f"{_fmt(self.model.values.get(name))},"
                         f"{self.model.units.get(name, '')}\n"
                     )
-            QMessageBox.information(self, "Save signals", f"Saved {len(self.model.rows)} rows.")
+            what = (
+                f"{len(names)} selected signals"
+                if selected_rows
+                else f"{len(names)} rows"
+            )
+            QMessageBox.information(self, "Save signals", f"Saved {what}.")
         except OSError as exc:
             QMessageBox.warning(self, "Save signals", f"Could not write the file:\\n{exc}")

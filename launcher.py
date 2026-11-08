@@ -70,6 +70,22 @@ def _selftest(argv: list[str]) -> int:
             if not boxes:
                 ok = False
                 lines.append("pack failed: no boxes decoded")
+            channels = pack.channels_at(0)
+            decoded = 0
+            for name in channels:
+                try:
+                    if pack.decode_channel(0, name):
+                        decoded += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            lines.append(
+                f"can ok: {len(channels)} channels, {decoded} decoded, "
+                f"speed {pack.ego_at(0).get('speed_kph', 0.0):.1f} kph, "
+                f"yaw {pack.ego_at(0).get('yaw', 0.0):.3f} rad"
+            )
+            if decoded < 10:
+                ok = False
+                lines.append("can failed: too few channels decoded")
         except Exception as exc:  # noqa: BLE001
             ok = False
             lines.append(f"pack failed: {type(exc).__name__}: {exc}")
@@ -82,6 +98,16 @@ def _selftest(argv: list[str]) -> int:
             lines.append(f"mf4 ok: {len(m.signal_names())} channels, {m.duration():.1f} s")
             boxes = m.objects_at(min(1.0, m.duration()))
             lines.append(f"objects_at ok: {len(boxes)} boxes")
+            events = m.detect_events(["AEB", "FCW", "LDW"])
+            summary = ", ".join(
+                f"{event.kind} {event.start:.2f}-{event.end:.2f}s "
+                f"({event.samples} samples)"
+                for event in events
+            ) or "none"
+            lines.append(f"mf4 events: {summary}")
+            if len([e for e in events if e.kind == "AEB"]) > 3:
+                ok = False
+                lines.append("mf4 events failed: too many AEB windows")
             m.close()
         except Exception as exc:  # noqa: BLE001
             ok = False
@@ -94,6 +120,11 @@ def _selftest(argv: list[str]) -> int:
 
 def main() -> int:
     sys.excepthook = _fatal
+    import multiprocessing
+
+    # The pack scan runs in worker processes; a frozen Windows app must call
+    # this before any ProcessPoolExecutor is created.
+    multiprocessing.freeze_support()
     if "--selftest" in sys.argv:
         return _selftest(sys.argv)
     from packparser.ui.app import main as run

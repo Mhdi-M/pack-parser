@@ -144,8 +144,10 @@ class StartPage(QWidget):
         hint.setObjectName("muted")
         btn_file = QPushButton("Select pack file...")
         btn_file.setObjectName("primary")
+        btn_file.setToolTip("Choose one .pack recording from disk")
         btn_file.clicked.connect(self.openFileRequested)
         btn_folder = QPushButton("Select folder...")
+        btn_folder.setToolTip("Choose a folder and open the first .pack recording in it")
         btn_folder.clicked.connect(self.openFolderRequested)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -159,6 +161,7 @@ class StartPage(QWidget):
 
         self.recent = QListWidget()
         self.recent.setMaximumHeight(160)
+        self.recent.setToolTip("Double-click a recent recording to open it")
         self.recent.itemDoubleClicked.connect(
             lambda item: self.recentRequested.emit(item.data(Qt.ItemDataRole.UserRole))
         )
@@ -232,6 +235,12 @@ class LeftPanel(QWidget):
         self.tabs.addTab(self.channels, "Channels")
         self.tabs.addTab(self.frames, "Frames")
         self.tabs.addTab(self.mf4, "MF4")
+        self.tabs.setTabToolTip(0, "Every channel named in the recording header and how "
+                                   "many frames carry it")
+        self.tabs.setTabToolTip(1, "Every frame with its camera-image and message byte sizes")
+        self.tabs.setTabToolTip(2, "Signals of the attached MF4 measurement")
+        self.channels.setToolTip("Channels advertised by the recording header")
+        self.frames.setToolTip("Frames in recording order; click to show one")
         self.frames.currentRowChanged.connect(self.frameSelected)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -325,6 +334,10 @@ class MainWindow(QMainWindow):
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
         self.bottom.addTab(self.events_panel, "Events")
+        self.bottom.setTabToolTip(0, "Save objects, lanes, ego, channels, the message tree "
+                                    "or a frame image to CSV/JSON/PNG")
+        self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
+                                    "signals, with jump-to-frame")
         self.bottom.setMinimumHeight(110)
         self.bottom.setMaximumHeight(420)
 
@@ -471,7 +484,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.5.2\n\n"
+            "pack-parser 0.6.0\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -841,13 +854,13 @@ class MainWindow(QMainWindow):
         """UI actions the agent can perform (tabs, replay, selection, panels)."""
         viewer = self.viewer
         tabs = {
-            "camera": 0, "objects": 1, "bev": 2, "3d": 3,
-            "signals": 4, "message": 5, "pack": 6,
+            "camera": 0, "can": 1, "objects": 2, "bev": 3, "3d": 4,
+            "signals": 5, "message": 6, "pack": 7,
         }
         action = str(action or "").strip().lower()
         if action in tabs:
             index = tabs[action]
-            if index == 4 and self.mf4 is None:
+            if index == 5 and self.mf4 is None:
                 return "the Signals tab needs an MF4; none is loaded"
             viewer.tabs.setCurrentIndex(index)
             return f"switched to {viewer.tabs.tabText(index)}"

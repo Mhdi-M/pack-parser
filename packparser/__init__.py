@@ -5,4 +5,4 @@ from .proto import Field
 from .container import Record
 
 __all__ = ["Pack", "Frame", "Channel", "open_pack", "jpeg_size", "Field", "Record"]
-__version__ = "0.5.2"
+__version__ = "0.6.0"

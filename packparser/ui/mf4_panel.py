@@ -28,6 +28,9 @@ class Mf4Panel(QWidget):
 
         self.btn_load = QPushButton("Load MF4...")
         self.btn_load.setObjectName("primary")
+        self.btn_load.setToolTip(
+            "Attach the .MF4 measurement recorded next to this pack"
+        )
         self.btn_load.clicked.connect(self.loadRequested)
         self.lbl_file = QLabel("no MF4 loaded")
         self.lbl_file.setObjectName("muted")
@@ -49,6 +52,7 @@ class Mf4Panel(QWidget):
         btn_events.setToolTip("Tick the signals used to detect AEB / FCW / LDW")
         btn_events.clicked.connect(self.check_event_signals)
         btn_clear = QPushButton("Clear")
+        btn_clear.setToolTip("Untick every signal")
         btn_clear.clicked.connect(self.clear_selection)
         self.lbl_count = QLabel("0 selected")
         self.lbl_count.setObjectName("muted")

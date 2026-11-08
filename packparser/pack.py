@@ -142,11 +142,12 @@ class Pack:
         names: dict[str, Channel] = {}
         for i, s in enumerate(proto.identifiers(self.meta_strings())):
             names.setdefault(s, Channel(s))
-        # Count how many frame messages mention each name.
+        # Count how many frame messages mention each name.  The channel entries
+        # are read with the targeted wire walk, not a full message tree.
         for frame in self.frames:
             if frame.message is None:
                 continue
-            seen = set(proto.identifiers(proto.summarise(frame.message.fields).strings))
+            seen = set(self.channels_at(frame.index))
             for name in seen:
                 ch = names.get(name)
                 if ch is None:
@@ -230,6 +231,8 @@ class Pack:
         frame = self.frame(index)
         if frame.message is None:
             found: dict[str, ChannelSample] = {}
+        elif frame.message.payload:
+            found = channel_data.extract_channels_raw(frame.message.payload)
         else:
             found = channel_data.extract_channels(frame.message.fields or [])
         self._frame_channels[index] = found
@@ -320,7 +323,7 @@ class Pack:
             return self._frame_times
         raw: list[int | None] = []
         for frame in self.frames:
-            raw.append(self._frame_clock(frame.message.fields) if frame.message else None)
+            raw.append(self._frame_clock_of(frame.message) if frame.message else None)
         first = next((v for v in raw if v is not None), None)
         if first is None:
             # No clock field (e.g. a synthetic pack): assume the reference frame
@@ -331,6 +334,17 @@ class Pack:
             None if v is None else (v - first) / 1_000_000.0 for v in raw
         ]
         return self._frame_times
+
+    def _frame_clock_of(self, message: Record) -> int | None:
+        """Read the frame clock from the raw message without building a tree."""
+        payload = message.payload
+        if payload:
+            for path, scale in (([4, 4], 1000), ([7, 4, 3, 2, 22], 1)):
+                value = proto.find_varint(payload, path)
+                if isinstance(value, int) and value > 0:
+                    return value * scale
+            return None
+        return self._frame_clock(message.fields or [])
 
     @staticmethod
     def _frame_clock(fields: list) -> int | None:

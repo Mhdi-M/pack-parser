@@ -139,5 +139,73 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual("", agent.probe_connection("k", agent.PUBLIC_BASE))
 
 
+class FakeSettings:
+    """Minimal QSettings stand-in, including the ``type=bool`` coercion."""
+
+    def __init__(self, values=None):
+        self.values = dict(values or {})
+
+    def value(self, key, default=None, type=None):
+        value = self.values.get(key, default)
+        if type is bool and not isinstance(value, bool):
+            return str(value).strip().lower() in ("1", "true", "yes", "on")
+        return value
+
+    def setValue(self, key, value):
+        self.values[key] = value
+
+    def remove(self, key):
+        self.values.pop(key, None)
+
+    def sync(self):
+        pass
+
+
+class CredentialPersistenceTests(unittest.TestCase):
+    def test_legacy_key_is_loaded_then_erased_without_opt_in(self):
+        settings = FakeSettings(
+            {agent.SETTING_KEY: "sk-legacy", agent.SETTING_BASE: "https://example/v1"}
+        )
+        key, base, remember = agent.load_credentials(settings)
+        self.assertEqual("sk-legacy", key)
+        self.assertEqual("https://example/v1", base)
+        self.assertFalse(remember)
+        self.assertNotIn(agent.SETTING_KEY, settings.values)
+        self.assertNotIn(agent.SETTING_BASE, settings.values)
+
+    def test_remembered_key_survives_a_reload(self):
+        settings = FakeSettings(
+            {
+                agent.SETTING_REMEMBER: True,
+                agent.SETTING_KEY: "sk-kept",
+                agent.SETTING_BASE: "https://example/v1",
+            }
+        )
+        key, base, remember = agent.load_credentials(settings)
+        self.assertEqual("sk-kept", key)
+        self.assertTrue(remember)
+        self.assertIn(agent.SETTING_KEY, settings.values)
+
+    def test_saving_without_opt_in_keeps_no_secret(self):
+        settings = FakeSettings()
+        agent.save_credentials(
+            settings, "sk-secret", "https://example/v1", "m", "Name", False
+        )
+        self.assertNotIn(agent.SETTING_KEY, settings.values)
+        self.assertNotIn(agent.SETTING_BASE, settings.values)
+        self.assertEqual("m", settings.values[agent.SETTING_MODEL])
+        self.assertEqual("Name", settings.values[agent.SETTING_NAME])
+        self.assertFalse(settings.values[agent.SETTING_REMEMBER])
+
+    def test_saving_with_opt_in_stores_address_and_key(self):
+        settings = FakeSettings()
+        agent.save_credentials(
+            settings, "sk-secret", "https://example/v1", "m", "Name", True
+        )
+        self.assertEqual("sk-secret", settings.values[agent.SETTING_KEY])
+        self.assertEqual("https://example/v1", settings.values[agent.SETTING_BASE])
+        self.assertTrue(settings.values[agent.SETTING_REMEMBER])
+
+
 if __name__ == "__main__":
     unittest.main()

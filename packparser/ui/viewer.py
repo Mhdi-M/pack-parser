@@ -24,6 +24,7 @@ from ..objects import BOX3D_EDGES
 from ..pack import Pack, jpeg_size
 from . import theme
 from .bev import CLASS_COLORS, BevWidget, EventBar, ObjectTable, Scene3D, box_uid
+from .can_panel import CanPanel
 from .signals import SignalsPanel
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
@@ -346,28 +347,44 @@ class Viewer(QWidget):
         self.bev = BevWidget()
         self.scene3d = Scene3D()
         self.signals = SignalsPanel()
+        self.can_panel = CanPanel()
         self.event_bar = EventBar()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
+        self.tabs.addTab(self.can_panel, "CAN")
         self.tabs.addTab(self.objects, "Objects")
         self.tabs.addTab(self.bev, "BEV")
         self.tabs.addTab(self.scene3d, "3D")
         self.tabs.addTab(self.signals, "Signals")
         self.tabs.addTab(self.tree, "Message")
         self.tabs.addTab(self.overview, "Pack")
+        self.tabs.setTabToolTip(0, "Camera image with the pack's pixel boxes and 3D box edges.")
+        self.tabs.setTabToolTip(1, "Every decoded pack channel value for this frame "
+                                   "(speed, yaw, objects, lanes, flags); filter and save to CSV.")
+        self.tabs.setTabToolTip(2, "Object table: id, class, confidence, size, position, heading, speed.")
+        self.tabs.setTabToolTip(3, "Bird's-eye view of the boxes and lane boundaries.")
+        self.tabs.setTabToolTip(4, "3D view of the boxes, ground grid and lane edges.")
+        self.tabs.setTabToolTip(5, "MF4 signals: search 5k+ channels, see live values and save CSV.")
+        self.tabs.setTabToolTip(6, "Raw protobuf field tree of the current frame message.")
+        self.tabs.setTabToolTip(7, "Recording summary: frames, channels, gaps and sizes.")
         self.tabs.currentChanged.connect(self._tab_changed)
 
         self.btn_fit = QPushButton("Fit")
+        self.btn_fit.setToolTip("Fit the whole camera image in the view")
         self.btn_fit.clicked.connect(self.canvas.fit)
         self.btn_zoom_out = QPushButton("-")
+        self.btn_zoom_out.setToolTip("Zoom out")
         self.btn_zoom_in = QPushButton("+")
+        self.btn_zoom_in.setToolTip("Zoom in")
         self.btn_zoom_out.setFixedWidth(32)
         self.btn_zoom_in.setFixedWidth(32)
         self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
         self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
         self.btn_prev = QPushButton("<")
+        self.btn_prev.setToolTip("Previous frame")
         self.btn_next = QPushButton(">")
+        self.btn_next.setToolTip("Next frame")
         self.btn_prev.setFixedWidth(32)
         self.btn_next.setFixedWidth(32)
         self.btn_prev.clicked.connect(lambda: self.step(-1))
@@ -405,11 +422,14 @@ class Viewer(QWidget):
         bar.addWidget(self.lbl_frame)
 
         self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setToolTip("Drag to move through the recording frame by frame")
         self.slider.setRange(0, 0)
         self.slider.valueChanged.connect(self._slider_moved)
 
         self.btn_show_all = QPushButton("Show all boxes")
+        self.btn_show_all.setToolTip("Draw every box on the camera, BEV and 3D views")
         self.btn_hide_all = QPushButton("Hide all boxes")
+        self.btn_hide_all.setToolTip("Hide every box without removing it from the table")
         self.btn_show_all.clicked.connect(self.objects.show_all)
         self.btn_hide_all.clicked.connect(self.objects.hide_all)
         box_row = QHBoxLayout()
@@ -454,12 +474,13 @@ class Viewer(QWidget):
         self.play_timer.stop()
         self.btn_play.setChecked(False)
         self.overview.set_pack(pack)
+        self.can_panel.set_pack(pack)
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
         self.slider.setValue(0)
         self.slider.blockSignals(False)
         self.tabs.setCurrentIndex(0)
-        self.tabs.setTabEnabled(4, self.mf4 is not None)
+        self.tabs.setTabEnabled(5, self.mf4 is not None)
         self.set_frame(0)
 
     def set_context(self, mf4, offset: float) -> None:
@@ -467,7 +488,8 @@ class Viewer(QWidget):
         self.mf4 = mf4
         self.offset = offset
         self._objects_cache.clear()
-        self.tabs.setTabEnabled(4, mf4 is not None)
+        self.tabs.setTabEnabled(5, mf4 is not None)
+        self.can_panel.set_context(mf4, offset)
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -502,8 +524,12 @@ class Viewer(QWidget):
         self.slider.blockSignals(True)
         self.slider.setValue(index)
         self.slider.blockSignals(False)
-        self._load_message(index)
         self._load_objects(index)
+        current = self.tabs.currentIndex()
+        if current == 1 and not self.play_timer.isActive():
+            self.can_panel.set_frame(index)
+        if current == 6:
+            self._load_message(index)
         self.frameChanged.emit(index)
 
     def _toggle_play(self, playing: bool) -> None:
@@ -511,6 +537,8 @@ class Viewer(QWidget):
         self.signals.set_paused(playing)
         if not playing:
             self.play_timer.stop()
+            if self.tabs.currentIndex() == 1 and self.pack is not None:
+                self.can_panel.set_frame(self.frame_index)
             return
         if self.pack is None:
             self.btn_play.setChecked(False)
@@ -589,9 +617,9 @@ class Viewer(QWidget):
         self.scene3d.clear()
         self.event_bar.set_state({}, {})
         self.signals.set_time(None)
-        self.tabs.setTabText(1, "Objects")
-        self.tabs.setTabText(2, "BEV")
-        self.tabs.setTabText(3, "3D")
+        self.tabs.setTabText(2, "Objects")
+        self.tabs.setTabText(3, "BEV")
+        self.tabs.setTabText(4, "3D")
 
     def _load_objects(self, index: int) -> None:
         if self.pack is None:
@@ -620,20 +648,28 @@ class Viewer(QWidget):
         margins: dict = {}
         source = "pack"
 
-        # Optional MF4 fallback: only when the pack has no boxes for this frame.
-        if not boxes and self.mf4 is not None and t is not None:
+        # Optional MF4 overlay.  When an MF4 is loaded the AEB/FCW/LDW
+        # indicators always follow its safety-decision signals (the pack's
+        # `aeb_flag` is a vision flag and turns on later).  Boxes, lanes and ego
+        # motion still come from the pack; the MF4 is only their fallback.
+        if self.mf4 is not None and t is not None:
             mf4_time = self.offset + t
             if 0.0 <= mf4_time <= self.mf4.duration():
                 try:
-                    boxes = self.mf4.objects_at(mf4_time)
-                    lanes = lanes or self.mf4.lanes_at(mf4_time)
-                    ego = ego or self.mf4.ego_at(mf4_time)
-                    margins = self.mf4.lane_margins(lanes)
-                    active = active or self.mf4.active_events(mf4_time)
-                    counts = {k: len(v) for k, v in self.mf4.event_windows().items()}
-                    source = "mf4"
+                    active = self.mf4.active_events(mf4_time)
+                    counts = {
+                        kind: len(windows)
+                        for kind, windows in self.mf4.event_windows().items()
+                    }
+                    source = "pack+mf4"
+                    if not boxes:
+                        boxes = self.mf4.objects_at(mf4_time)
+                        lanes = lanes or self.mf4.lanes_at(mf4_time)
+                        ego = ego or self.mf4.ego_at(mf4_time)
+                        margins = self.mf4.lane_margins(lanes)
+                        source = "mf4"
                 except Exception:  # noqa: BLE001
-                    boxes = []
+                    pass
 
         signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
         self.signals.set_time(signal_time)
@@ -652,11 +688,14 @@ class Viewer(QWidget):
         self.scene3d.set_hidden(hidden)
         self.scene3d.set_selected(self.selected_id)
         self.event_bar.set_state(active, counts)
-        self.event_bar.lbl.setText(source if self.mf4 is None else "MF4")
+        if self.mf4 is not None and t is not None:
+            self.event_bar.lbl.setText(f"{source} · t={self.offset + t:.2f} s")
+        else:
+            self.event_bar.lbl.setText(source)
         self.objects.select_object(self.selected_id)
-        self.tabs.setTabText(1, f"Objects ({len(boxes)})")
-        self.tabs.setTabText(2, f"BEV ({len(boxes)})")
-        self.tabs.setTabText(3, f"3D ({len(boxes)})")
+        self.tabs.setTabText(2, f"Objects ({len(boxes)})")
+        self.tabs.setTabText(3, f"BEV ({len(boxes)})")
+        self.tabs.setTabText(4, f"3D ({len(boxes)})")
 
     def _load_message(self, index: int) -> None:
         if self.pack is None:
@@ -667,13 +706,14 @@ class Viewer(QWidget):
             self.tree.setHeaderLabels(["field", "wire", "value - no message"])
             return
         self.tree.set_fields(frame.message.fields or [], f"frame {index}")
-        if self.tabs.currentIndex() == 5:
-            self.tree.expandToDepth(0)
+        self.tree.expandToDepth(0)
 
     def _tab_changed(self, index: int) -> None:
-        if index == 5:
-            self.tree.expandToDepth(0)
-        if index == 4 and self.mf4 is not None:
+        if index == 1:
+            self.can_panel.set_frame(self.frame_index)
+        if index == 6:
+            self._load_message(self.frame_index)
+        if index == 5 and self.mf4 is not None:
             if self.signals.worker is None and not self.signals.model.all_names:
                 # The full channel list is expensive (~25 s), so only load it
                 # when the Signals tab is actually opened.

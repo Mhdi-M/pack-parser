@@ -31,23 +31,47 @@ CLASS_LABELS = {
     5: "ped/bike",
 }
 
-#: Built-in event definitions: (kind, signal candidates in priority order).
+#: Built-in event definitions: SM decision outputs only.
+#:
+#: The camera status words (``cam2_st_fcwstatus``, ``cam2_st_ldwstatus``) are
+#: level/state fields, not per-event triggers: they sit at 2 or 3 for the whole
+#: recording, so treating "non-zero" as "active" paints nearly every frame as an
+#: event.  ``aeb_pre_fill`` is likewise a pre-charge stage, not an activation.
+#: Only the safety/lateral decision outputs below describe real interventions.
 EVENT_SIGNALS: dict[str, list[str]] = {
     "AEB": [
         "sm_pro_state_machine_can_out.aeb_aeb_act",
-        "sm_pro_state_machine_can_out.aeb_pre_fill",
         "sm_req_safety_decision.intervention_decision",
     ],
     "FCW": [
         "sm_req_safety_decision.warning_decision",
-        "sm_pro_state_machine_can_out.cam2_st_fcwstatus",
     ],
     "LDW": [
         "sm_req_lateral_decision.ldw_trigger_side",
-        "sm_pro_state_machine_can_out.cam2_st_ldwstatus",
-        "sm_pro_state_machine_can_out.camera_ldw_lamp",
     ],
 }
+
+#: Per-signal activation rules: ``signal -> (operator, threshold)``.
+#: Signals not listed fall back to "non-zero means active" (or > 0.5 for floats).
+EVENT_RULES: dict[str, tuple[str, float]] = {
+    "sm_pro_state_machine_can_out.aeb_aeb_act": (">=", 1),
+    "sm_req_safety_decision.intervention_decision": (">=", 1),
+    "sm_req_safety_decision.warning_decision": (">=", 1),
+    # ``ldw_trigger_side`` is a side enum (0 = no trigger), so any non-zero
+    # value is a trigger regardless of which side is encoded.
+    "sm_req_lateral_decision.ldw_trigger_side": ("!=", 0),
+    # Status levels, kept for explicit/custom use only.  They are deliberately
+    # not in the default candidate lists above.
+    "sm_pro_state_machine_can_out.cam2_st_fcwstatus": (">=", 3),
+    "sm_pro_state_machine_can_out.cam2_st_ldwstatus": (">=", 3),
+    "sm_pro_state_machine_can_out.camera_ldw_lamp": (">=", 1),
+}
+
+#: Event detection defaults.  A single-sample spike cannot form an event, and
+#: anything shorter than 200 ms or split by less than 500 ms is ignored.
+EVENT_MIN_GAP = 0.5
+EVENT_MIN_DURATION = 0.2
+EVENT_MIN_SAMPLES = 2
 
 
 @dataclass
@@ -122,6 +146,7 @@ class Event:
     start: float
     end: float
     peak: float = 0.0
+    samples: int = 0
     frame: int | None = None
 
     @property
@@ -136,6 +161,7 @@ class Event:
             "end": round(self.end, 4),
             "duration": round(self.duration, 3),
             "peak": self.peak,
+            "samples": self.samples,
             "frame": self.frame,
         }
 
@@ -332,9 +358,15 @@ class MdfRecording:
     def detect_events(
         self,
         kinds=("AEB", "FCW", "LDW"),
-        min_gap: float = 0.4,
-        min_duration: float = 0.0,
+        min_gap: float = EVENT_MIN_GAP,
+        min_duration: float = EVENT_MIN_DURATION,
+        min_samples: int = EVENT_MIN_SAMPLES,
     ) -> list[Event]:
+        """Find AEB/FCW/LDW interventions from the SM decision signals.
+
+        Each event carries the signal it came from (``source``) and the number
+        of active samples, so the UI can show why something is listed.
+        """
         events: list[Event] = []
         for kind in kinds:
             name = self.find_signal(EVENT_SIGNALS.get(kind, []))
@@ -343,8 +375,11 @@ class MdfRecording:
             ts, samples = self.signal(name)
             if ts is None or len(ts) == 0:
                 continue
-            mask = _active_mask(samples)
-            events.extend(_runs(kind, name, ts, samples, mask, min_gap, min_duration))
+            mask = _active_mask(samples, EVENT_RULES.get(name))
+            events.extend(
+                _runs(kind, name, ts, samples, mask, min_gap, min_duration,
+                      min_samples)
+            )
         events.sort(key=lambda e: e.start)
         return events
 
@@ -354,7 +389,8 @@ class MdfRecording:
         if ts is None or len(ts) == 0:
             return []
         mask = samples > threshold
-        return _runs(signal.split(".")[-1], signal, ts, samples, mask, min_gap, 0.0)
+        return _runs(signal.split(".")[-1], signal, ts, samples, mask, min_gap,
+                     0.0, 1)
 
     # -- ego, lanes and live event state ------------------------------------
 
@@ -544,17 +580,27 @@ def _scalar(v):
         return None
 
 
-def _active_mask(samples):
+def _active_mask(samples, rule: tuple[str, float] | None = None):
     import numpy as np
 
     arr = np.asarray(samples)
+    if rule is not None:
+        op, threshold = rule
+        if op == ">=":
+            return arr >= threshold
+        if op == ">":
+            return arr > threshold
+        if op == "!=":
+            return arr != threshold
+        if op == "==":
+            return arr == threshold
     if arr.dtype.kind in "f":
         return arr > 0.5
     return arr != 0
 
 
 def _runs(kind: str, source: str, ts, samples, mask, min_gap: float,
-          min_duration: float) -> list[Event]:
+          min_duration: float, min_samples: int = 1) -> list[Event]:
     import numpy as np
 
     ts = np.asarray(ts)
@@ -573,12 +619,16 @@ def _runs(kind: str, source: str, ts, samples, mask, min_gap: float,
         prev_i = i
     runs.append((start_i, prev_i))
     for a, b in runs:
+        count = int(np.count_nonzero(mask[a:b + 1]))
+        if count < min_samples:
+            continue
         start, end = float(ts[a]), float(ts[b])
-        if end - start < min_duration:
+        if end - start + 1e-9 < min_duration:
             continue
         try:
             peak = float(np.max(np.asarray(samples[a:b + 1])))
         except Exception:  # noqa: BLE001
             peak = 1.0
-        events.append(Event(kind=kind, source=source, start=start, end=end, peak=peak))
+        events.append(Event(kind=kind, source=source, start=start, end=end,
+                            peak=peak, samples=count))
     return events

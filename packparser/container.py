@@ -39,7 +39,25 @@ class Record:
     length: int
     kind: str
     payload: bytes = b""
-    fields: list | None = None
+    _fields: list | None = None
+
+    @property
+    def fields(self) -> list | None:
+        """The decoded field tree, parsed on first use.
+
+        Scanning no longer builds this tree (that was most of the open time);
+        frames the UI or the tools actually touch pay for it individually.
+        """
+        if self._fields is None and self.kind == KIND_PROTO and self.payload:
+            try:
+                self._fields = proto.parse(self.payload)
+            except proto.ProtoError:
+                self._fields = []
+        return self._fields
+
+    @fields.setter
+    def fields(self, value: list | None) -> None:
+        self._fields = value
 
     @property
     def end(self) -> int:
@@ -101,30 +119,16 @@ def _payload_is_jpeg(data: bytes, start: int, length: int) -> bool:
     return data[start + length - 2:start + length] == JPEG_EOI
 
 
-def _try_proto(data: bytes, start: int, length: int):
+def _try_proto(data: bytes, start: int, length: int) -> bool:
     if length < 2 or length > MAX_PROTO_BYTES:
-        return None
+        return False
     # Cheap prefilter: the first key byte must describe a real field. Keys below
     # 8 encode field number 0, and wire types 3/4/6/7 do not exist. This rejects
     # ~5/8 of all byte offsets before touching the validator.
     first = data[start]
     if first < 8 or (first & 0x7) in (3, 4, 6, 7):
-        return None
-    end = start + length
-    if not proto.validate(data, start, end):
-        return None
-    try:
-        fields = proto.parse(data, start, end)
-    except proto.ProtoError:
-        return None
-    if not fields:
-        return None
-    # Guard against random bytes that happen to parse: require either several
-    # fields or at least one printable identifier-ish string.
-    if len(fields) < 3:
-        if not any(f.as_text() for f in fields):
-            return None
-    return fields
+        return False
+    return proto.validate(data, start, start + length, record=True)
 
 
 def _match(data: bytes, p: int, allow_empty: bool = True) -> tuple[str, int, int, object] | None:
@@ -147,9 +151,8 @@ def _match(data: bytes, p: int, allow_empty: bool = True) -> tuple[str, int, int
         return None
     if _payload_is_jpeg(data, start, length):
         return KIND_JPEG, tag, length, None
-    fields = _try_proto(data, start, length)
-    if fields is not None:
-        return KIND_PROTO, tag, length, fields
+    if _try_proto(data, start, length):
+        return KIND_PROTO, tag, length, None
     return None
 
 
@@ -172,12 +175,91 @@ def read_pack(path: str | Path, progress=None, cancelled=None) -> PackData:
     else:
         data = path.read_bytes()
     try:
+        if size >= PARALLEL_SCAN_BYTES and mm is None:
+            return _scan_parallel(path, size, data, progress, cancelled)
         return _scan(path, data, progress, cancelled)
     finally:
         if mm is not None:
             mm.close()
         if fh is not None:
             fh.close()
+
+
+#: Packs at least this large are scanned in parallel chunks.  The scan is pure
+#: Python byte-walking, so it dominates open time; splitting it across cores is
+#: the difference between tens of seconds and a few.
+PARALLEL_SCAN_BYTES = 8 * 1024 * 1024
+MAX_SCAN_WORKERS = 8
+
+
+def _scan_chunk(args) -> list[tuple[int, int, int, str]]:
+    """Scan ``[start, end)`` of one file and return matching record headers."""
+    path, start, end = args
+    data = Path(path).read_bytes()
+    found: list[tuple[int, int, int, str]] = []
+    p = start
+    while p < end:
+        m = _match(data, p)
+        if m is None:
+            p += 1
+            continue
+        kind, tag, length, _ = m
+        found.append((p, tag, length, kind))
+        p += 8 + length
+    return found
+
+
+def _pack_from_matches(path: Path, size: int, data, found) -> PackData:
+    found.sort(key=lambda item: item[0])
+    records: list[Record] = []
+    cursor = 0
+    for offset, tag, length, kind in found:
+        if offset < cursor:
+            continue
+        end = offset + 8 + length
+        if offset > cursor:
+            records.append(Record(cursor, 0, offset - cursor, KIND_GAP))
+        payload = bytes(data[offset + 8:end]) if kind in (KIND_JPEG, KIND_PROTO) else b""
+        records.append(Record(offset, tag, length, kind, payload))
+        cursor = end
+    if cursor < size:
+        records.append(Record(cursor, 0, size - cursor, KIND_GAP))
+    magic = struct.unpack_from("<I", data, 0)[0] if size >= 4 else 0
+    return PackData(path=path, size=size, magic=magic, records=records)
+
+
+def _scan_parallel(path: Path, size: int, data, progress=None,
+                   cancelled=None) -> PackData:
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    import os
+
+    workers = min(MAX_SCAN_WORKERS, os.cpu_count() or 1)
+    if workers < 2:
+        return _scan(path, data, progress, cancelled)
+    step = max(1, size // workers)
+    chunks = [
+        (str(path), i * step, size if i == workers - 1 else (i + 1) * step)
+        for i in range(workers)
+    ]
+    found: list[tuple[int, int, int, str]] = []
+    try:
+        ctx = mp.get_context("spawn")
+        with cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+            futures = [pool.submit(_scan_chunk, chunk) for chunk in chunks]
+            for done, future in enumerate(cf.as_completed(futures), 1):
+                found.extend(future.result())
+                if progress is not None:
+                    progress(min(size, done * step), size)
+                if cancelled is not None and cancelled():
+                    for pending in futures:
+                        pending.cancel()
+                    raise ScanCancelled("scan cancelled")
+    except ScanCancelled:
+        raise
+    except Exception:  # noqa: BLE001 - fall back to the single-process scan
+        return _scan(path, data, progress, cancelled)
+    return _pack_from_matches(path, size, data, found)
 
 
 def _scan(path: Path, data, progress=None, cancelled=None) -> PackData:
@@ -211,9 +293,9 @@ def _scan(path: Path, data, progress=None, cancelled=None) -> PackData:
             p += 1
             continue
         flush_gap()
-        kind, tag, length, fields = m
+        kind, tag, length, _ = m
         payload = bytes(data[p + 8:p + 8 + length]) if kind in (KIND_JPEG, KIND_PROTO) else b""
-        records.append(Record(p, tag, length, kind, payload, fields))
+        records.append(Record(p, tag, length, kind, payload))
         p += 8 + length
 
     flush_gap()

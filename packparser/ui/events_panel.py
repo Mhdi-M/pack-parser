@@ -48,6 +48,10 @@ class EventsPanel(QWidget):
         # -- header row ----------------------------------------------------
         self.btn_load = QPushButton("Load MF4...")
         self.btn_load.setObjectName("primary")
+        self.btn_load.setToolTip(
+            "Attach the .MF4 measurement recorded next to this pack; events and "
+            "signal values come from it."
+        )
         self.btn_load.clicked.connect(self.loadRequested)
         self.lbl_file = QLabel("no MF4 loaded — load one to detect and export events")
         self.lbl_file.setObjectName("muted")
@@ -78,6 +82,9 @@ class EventsPanel(QWidget):
             "MF4 time shown on the currently selected frame; press Align to apply."
         )
         btn_align = QPushButton("Align to frame")
+        btn_align.setToolTip(
+            "Make the MF4 time in the box line up with the frame selected in the viewer"
+        )
         btn_align.clicked.connect(lambda: self.alignFrameRequested.emit(self.spin_align.value()))
 
         # -- detection row -------------------------------------------------
@@ -88,9 +95,16 @@ class EventsPanel(QWidget):
         for kind in ("AEB", "FCW", "LDW"):
             box = QCheckBox(kind)
             box.setChecked(True)
+            box.setToolTip(
+                f"Detect {kind} windows from the MF4 safety-decision signals "
+                f"(not from camera status flags)"
+            )
             self.kind_boxes[kind] = box
             kinds_row.addWidget(box)
         self.btn_detect = QPushButton("Detect")
+        self.btn_detect.setToolTip(
+            "Find interventions in the MF4 decision signals; each row is one window"
+        )
         self.btn_detect.clicked.connect(
             lambda: self.detectRequested.emit(
                 [k for k, b in self.kind_boxes.items() if b.isChecked()]
@@ -103,17 +117,24 @@ class EventsPanel(QWidget):
         kinds_row.addStretch(1)
 
         # -- table ----------------------------------------------------------
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            ["event", "start s", "end s", "duration s", "frame", "frames exported"]
+            ["event", "source signal", "start s", "end s", "duration s",
+             "samples", "frame", "frames exported"]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setToolTip(
+            "One row per detected window; double-click a row to jump the viewer to it"
+        )
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (2, 3, 4, 5, 6, 7):
+            self.table.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
         self.table.cellDoubleClicked.connect(self._jump)
 
         # -- export column ---------------------------------------------------
@@ -123,15 +144,18 @@ class EventsPanel(QWidget):
         self.spin_pre.setSingleStep(0.5)
         self.spin_pre.setValue(1.5)
         self.spin_pre.setSuffix(" s")
+        self.spin_pre.setToolTip("Extra MF4 time exported before each event starts")
         self.spin_post = QDoubleSpinBox()
         self.spin_post.setRange(0.0, 30.0)
         self.spin_post.setDecimals(1)
         self.spin_post.setSingleStep(0.5)
         self.spin_post.setValue(1.5)
         self.spin_post.setSuffix(" s")
+        self.spin_post.setToolTip("Extra MF4 time exported after each event ends")
 
         self.rb_all = QRadioButton("all MF4 signals")
         self.rb_all.setChecked(True)
+        self.rb_all.setToolTip("Export every signal in the measurement (large file)")
         self.rb_sel = QRadioButton("selected signals")
         self.rb_sel.setToolTip("Signals ticked in the MF4 tab on the left")
         self.spin_pre.valueChanged.connect(lambda *_: self._update_export_hint())
@@ -140,6 +164,9 @@ class EventsPanel(QWidget):
 
         self.btn_export = QPushButton("Export events...")
         self.btn_export.setObjectName("primary")
+        self.btn_export.setToolTip(
+            "Write one CSV per detected window, with the selected MF4 signals"
+        )
         self.btn_export.clicked.connect(self._export)
         self.btn_export.setEnabled(False)
         self.progress = QProgressBar()
@@ -245,15 +272,17 @@ class EventsPanel(QWidget):
             self._frames[row] = frame
             values = [
                 event.kind,
+                event.source,
                 f"{event.start:.2f}",
                 f"{event.end:.2f}",
                 f"{event.duration:.2f}",
+                str(event.samples) if event.samples else "",
                 str(frame) if frame >= 0 else "—",
                 "",
             ]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if col > 0:
+                if col in (2, 3, 4, 5, 6):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
@@ -263,6 +292,11 @@ class EventsPanel(QWidget):
                             event.kind, "#e6e8ea"
                         )
                     ))
+                if col == 1:
+                    item.setToolTip(
+                        "Decoded MF4 signal this window came from "
+                        f"({event.samples} active samples)"
+                    )
                 self.table.setItem(row, col, item)
         self.lbl_detect.setText(f"{len(events)} event(s)")
         self.btn_export.setEnabled(bool(events))
@@ -280,7 +314,7 @@ class EventsPanel(QWidget):
         for row, event in enumerate(self.events):
             frame = int(round((event.start - self._offset) * fps)) if fps > 0 else -1
             self._frames[row] = frame
-            item = self.table.item(row, 4)
+            item = self.table.item(row, 6)
             if item is not None:
                 item.setText(str(frame) if frame >= 0 else "—")
 

@@ -8,14 +8,16 @@ This project reads them independently: no Matrix Client, no proprietary SDK. The
 protobuf definitions were recovered from the client binaries, so the per-frame
 channel payloads decode to named fields: bounding boxes (2D pixel rectangles and
 3D boxes), lanes, ego motion and AEB/FCW flags all come from the pack itself. An
-MF4 measurement is optional and adds the CAN-parser-style signal browser and
-lane-departure events.
+MF4 measurement is optional and adds the 5000-signal browser, the authoritative
+AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.5.2 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
-MF4 as an optional extra. Each user connects the agent with their own API key —
-see [Agent connection](#agent-connection).
+v0.6.0 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+MF4 as an optional extra. It adds a **CAN** tab with every decoded channel value
+per frame, selected-row CSV export, MF4-authoritative event windows, a corrected
+3D view, and an agent key that is not stored unless you tick **Remember on this
+PC** — see [Agent connection](#agent-connection).
 
 | data | status |
 | --- | --- |
@@ -26,13 +28,14 @@ see [Agent connection](#agent-connection).
 | bounding boxes (`vehicle_result`, `ped_result`) | **decoded** — pixel rectangle, pixel width×height, eight image-space corners, ego-frame position/size/yaw |
 | lanes (`lane_result`) | **decoded** — cubic `c0..c3` coefficients sampled for the BEV and 3D views |
 | ego motion (`odometry`) | **decoded** — speed (m/s), yaw, x/y, acceleration |
-| AEB / FCW events (`aeb_flag`) | **decoded** — per-frame flags; in the reference pack AEB on 72 frames, FCW on 26 |
+| AEB / FCW events (`aeb_flag`) | **decoded** — per-frame vision flags; in the reference pack AEB on 72 frames, FCW on 26 |
 | frame timing | **decoded** — `4.4` ms clock, 25 fps |
-| LDW events | **MF4 only** — no pack channel exposes the LDW decision |
+| decoded channel values | **CAN tab** — every channel payload flattened to `channel / field / value` per frame, filterable, CSV for selected rows |
+| LDW events | **MF4 only** — `sm_req_lateral_decision.ldw_trigger_side` (zero in both reference recordings); no pack LDW decision channel |
 | per-frame opaque block (~37 KB) | **not decoded** — reported, exportable as `.bin`, not needed |
 | MF4 signals | **decoded** via `asammdf` — 5240 channels in the reference recording |
 | MF4 bounding boxes / ego / lanes | **decoded** — used only when a pack frame has no boxes |
-| MF4 events | **decoded** — AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side` |
+| MF4 events | **decoded from safety-decision signals only** — AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side`; 200 ms minimum, 500 ms gap, ≥2 samples |
 
 ## Install
 
@@ -86,25 +89,31 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
-* **Center** — seven tabs:
+* **Center** — eight tabs:
   * **Camera** — zoom/pan, fit, frame stepping, timeline; the pack's boxes are drawn
     over the preview with their pixel size (`74x63 px`) and 3D wireframes;
     click a box to select it;
+  * **CAN** — every decoded pack channel for this frame (speed, yaw, yaw rate,
+    odometry, objects, lanes, flags) as `channel / field / value`; filter, select
+    rows and **Save CSV…** (with nothing selected, every shown row is written);
   * **Objects** — boxes decoded from the pack at the current frame (id, class,
-    label, size in cm, pixel width×height, distance, heading). Click a row or a
-    box to select it; untick **show** to hide it; **Show/Hide all boxes** above;
+    confidence, label, source channel, size in cm, pixel width×height, distance,
+    heading, speed). Click a row or a box to select it; untick **show** to hide it;
+    **Show/Hide all boxes** above;
   * **BEV** — top view: lane boundaries from `lane_result`, ego speed from
     `odometry`, boxes with sizes and distance, click-to-select;
-  * **3D** — perspective view: ego, lane ribbon, boxes with size in cm and
-    distance, speed;
+  * **3D** — perspective view: ego, lane ribbon, the real rotated box footprints
+    and every lane side, with size in cm and distance;
   * **Signals** — MF4 only (disabled without an MF4): every channel, CAN-parser
-    style, with its value at the current time, a filter, "only non-zero" and CSV save;
+    style, with its value at the current time, a filter, "only non-zero" and CSV save
+    of the selected rows;
   * **Message** — generic protobuf tree;
   * **Pack** — overview of the recording.
 
 Above the tabs: **Play/Pause** (Space) for the video replay, and the
-**AEB / FCW / LDW** buttons. AEB and FCW light up from the pack's `aeb_flag`
-channel; LDW comes from the MF4 when one is loaded. Clicking one jumps to its
+**AEB / FCW / LDW** buttons. With an MF4 loaded they follow its safety-decision
+signals (`aeb_aeb_act`, `warning_decision`, `ldw_trigger_side`); without one they
+fall back to the pack's `aeb_flag` channel. Clicking one jumps to its
 first active frame. They are indicators only — the app cannot actuate a car.
 * **Right** — the agent panel. The connection card takes **your own** API key:
   paste a personal SW Motion token from <https://litellm.sw-motion.cn/> (the
@@ -129,8 +138,8 @@ first active frame. They are indicators only — the app cannot actuate a car.
   splitter; the bottom dock is a second one. Sizes are remembered between
   sessions, and minimum widths keep every section usable down to 1180x740.
 
-The pack scan takes a few seconds on first open (31 MB reference pack ≈ 20 s);
-the window shows a progress bar.
+The pack scan takes a few seconds on first open (the 82 MB reference pack opens in
+about 4 s); the window shows a progress bar.
 
 ### Agent connection
 
@@ -146,10 +155,13 @@ Overriding the company preset with `PACKPARSER_AI_BASE` / `PACKPARSER_AI_MODEL` 
 `PACKPARSER_AI_PORTAL` is optional — the defaults work out of the box.
 
 **Each person connects their own key.** Nothing is shipped in the repository or
-the executable: the key is written only to that Windows user's `QSettings`
-(HKCU registry) and is never shown in the chat, the status line or the greeting.
-Use **Forget key** before handing the machine to someone else, or delete the value
-from the registry. To get a key:
+the executable. By default neither the key nor the address is written to disk:
+they live in memory for the session and are erased when the app closes. Tick
+**Remember key on this PC** to keep them in that Windows user's `QSettings`
+(HKCU registry) for the next session; the key is never shown in the chat, the
+status line or the greeting. Use **Forget key** before handing the machine to
+someone else, or untick the box (which deletes both stored values immediately). To
+get a key:
 
 | who | where | how |
 | --- | --- | --- |
@@ -162,6 +174,7 @@ from the registry. To get a key:
 | **DeepSeek** | fills `https://api.deepseek.com` and `deepseek-chat` |
 | **Get key** | opens the portal or signup page for the current address |
 | **Forget key** | clears the key from this Windows account and disconnects |
+| **Remember key on this PC** | off by default; stores key+address for the next session |
 | **Connect** | verifies the address, key and model; with no key it offers both routes |
 
 | field | meaning |
@@ -176,11 +189,13 @@ the address and tells you to paste the key itself. Errors are reported with a
 hint: 401 (key rejected), 402 (balance), 403 (permission), 404 (wrong base, try
 `/v1`), 429 (rate limit), DNS/TLS/timeout. `PROXY_URL` / `HTTPS_PROXY` are used
 automatically. If a model rejects function calling, the panel retries as plain chat.
-The key is stored in that Windows user's `QSettings` only — never in the repo —
-for the next session. The name is stored too: after a successful probe the dot is
-green and the header reads `Hello <name>@SWMotion`, with the model and endpoint on
-the line below. Responses that are HTML (a web page instead of API JSON) are
-rejected, so the SPA portal cannot be mistaken for a working API.
+Nothing is stored unless **Remember key on this PC** is ticked; the opt-in saves
+the key and address in that Windows user's `QSettings` only — never in the repo —
+for the next session, and unticking it deletes them. The name and model are kept
+as preferences. After a successful probe the dot is green and the header reads
+`Hello <name>@SWMotion`, with the model and endpoint on the line below. Responses
+that are HTML (a web page instead of API JSON) are rejected, so the SPA portal
+cannot be mistaken for a working API.
 
 The agent drives the app through tools — ask for the action instead of doing the
 clicks yourself:
@@ -193,7 +208,8 @@ clicks yourself:
 | “switch to 3D”, “play”, “hide that car” | `app_action(...)` |
 | “open D:\recordings\x.pack” | `open_path(...)` / `list_packs(...)` |
 | “what was the maximum speed, and when?” | `pack_stats(metric="speed_kph")` / `signal_stats(...)` |
-| “save a report” | `save_text(...)`, `export`, `export_events`, `save_frame` |
+| “save a report” | `save_text(...)`, `export`, `export_events`, `export_can`, `save_frame` |
+| “show me every speed and yaw value in this frame” | `can_values(...)` |
 
 `where` keys: `speed_kph` / `speed_mps` (± tolerance),
 `speed_kph_min` / `speed_kph_max`, `distance_m` (± tolerance),
@@ -201,13 +217,17 @@ clicks yourself:
 `aeb` / `fcw` / `ldw`, or any `channel` + `field` + `op` + `value`.
 
 Event searches (`event="AEB"` etc.) use the **MF4-detected windows** when an MF4
-is loaded — the same windows the Events tab shows, so the toolbar buttons, the
-panel and the agent always agree. Without an MF4 they use the pack's own flags.
-Every event result reports `"source": "mf4"` or `"source": "pack"`; the two can
-differ by design (e.g. the vision `aeb_flag` starts later than the CAN AEB
-signal). `find_frames` also returns `total` (all matches), `count` (the requested
-page) and `truncated`, so “how many frames match?” stays answerable even when the
-list is paged.
+is loaded — the same windows the Events tab and the toolbar indicators show, so
+all three always agree. Without an MF4 they use the pack's own flags. Every event
+result reports `"source": "mf4"` or `"source": "pack"`; the two can differ by
+design (e.g. the vision `aeb_flag` starts later than the CAN AEB signal). Only
+the safety-decision signals count as triggers — camera status words such as
+`cam2_st_fcwstatus` sit at a level for the whole recording and would otherwise
+paint almost every frame as an event. A run must last at least 200 ms, contain at
+least two samples and be separated from the next by at least 500 ms.
+`find_frames` also returns `total` (all matches), `count` (the requested page)
+and `truncated`, so “how many frames match?” stays answerable even when the list
+is paged.
 
 ### Events and the two clocks
 
