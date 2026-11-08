@@ -377,6 +377,7 @@ class MainWindow(QMainWindow):
         self.agent.context.on_show_frame = self.viewer.set_frame
         self.agent.context.on_set_offset = self.set_offset
         self.agent.context.on_show_event = self.viewer._jump_event
+        self.agent.context.on_event_frames = self.viewer._event_frames
         self.agent.context.on_open_path = self._agent_open_path
         self.agent.context.on_action = self._agent_action
         self.viewer.mf4Requested.connect(self.pick_mf4)
@@ -470,7 +471,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.5.1\n\n"
+            "pack-parser 0.5.2\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "

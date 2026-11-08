@@ -136,6 +136,29 @@ class ContextTests(unittest.TestCase):
         result = json.loads(self.context.execute("goto_frame", {"event": "AEB"}))
         self.assertEqual(result["shown"], 2)
         self.assertEqual(result["event_total"], 2)
+        self.assertEqual(result["source"], "pack")
+
+    def test_mf4_event_windows_are_used_when_loaded(self):
+        self.context.mf4 = object()
+        self.context.on_event_frames = lambda kind: [4] if kind == "AEB" else []
+        result = json.loads(self.context.execute("goto_frame", {"event": "AEB"}))
+        self.assertEqual(result["shown"], 4)
+        self.assertEqual(result["source"], "mf4")
+        self.assertEqual(result["event_total"], 1)
+        result = json.loads(self.context.execute("find_frames", {"event": "AEB"}))
+        self.assertEqual([f["frame"] for f in result["frames"]], [4])
+        self.assertEqual(result["source"], "mf4")
+
+    def test_event_without_mf4_window_falls_back_to_pack_flags(self):
+        self.context.mf4 = object()
+        self.context.on_event_frames = lambda kind: []
+        result = json.loads(self.context.execute("goto_frame", {"event": "AEB"}))
+        self.assertEqual(result["shown"], 2)
+        self.assertEqual(result["source"], "pack")
+        self.assertEqual(
+            self.context.execute("goto_frame", {"event": "LDW"}),
+            "no LDW event in this pack",
+        )
 
     def test_goto_condition(self):
         result = json.loads(self.context.execute("goto_frame", {"where": {"speed_kph": 20}}))
@@ -153,6 +176,9 @@ class ContextTests(unittest.TestCase):
     def test_find_frames(self):
         result = json.loads(self.context.execute("find_frames", {"event": "AEB"}))
         self.assertEqual(result["count"], 2)
+        self.assertEqual(result["total"], 2)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["source"], "pack")
         self.assertEqual([f["frame"] for f in result["frames"]], [2, 3])
         result = json.loads(
             self.context.execute("find_frames", {"where": {"speed_kph_min": 15}})

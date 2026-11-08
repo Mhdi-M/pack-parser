@@ -622,7 +622,9 @@ TOOLS = [
         "function": {
             "name": "goto_frame",
             "description": "Move the viewer to a frame and stop the replay. Use index, time_s, an "
-                           "event (first frame where AEB/FCW/LDW is active), or a condition: "
+                           "event (first frame where AEB/FCW/LDW is active — MF4-detected "
+                           "windows when an MF4 is loaded, otherwise the pack's own flags), "
+                           "or a condition: "
                            "where {\"speed_kph\": 20}, {\"distance_m\": 3}, "
                            "{\"object_id\": 7, \"distance_m\": 3}, {\"class\": \"Vehicle\", "
                            "\"distance_m_max\": 5}, {\"channel\": \"odometry\", \"field\": "
@@ -647,7 +649,10 @@ TOOLS = [
             "name": "find_frames",
             "description": "Search the whole pack and return the frames that match a condition, with "
                            "the measured values. Same condition keys as goto_frame. Example: "
-                           "{\"event\": \"AEB\"} or {\"where\": {\"speed_kph\": 20, \"tolerance\": 1}}.",
+                           "{\"event\": \"AEB\"} or {\"where\": {\"speed_kph\": 20, \"tolerance\": 1}}. "
+                           "count is a page size (default 20); total is how many frames match. "
+                           "Event searches report \"source\": \"mf4\" (detected windows, when an "
+                           "MF4 is loaded) or \"pack\" (the pack's own flags).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -794,6 +799,7 @@ class AgentContext:
         self.on_show_frame = None
         self.on_set_offset = None
         self.on_show_event = None
+        self.on_event_frames = None
         self.on_open_path = None
         self.on_action = None
 
@@ -835,13 +841,18 @@ class AgentContext:
         start: int = 0,
         limit: int = 20,
         event: str | None = None,
+        event_frames: set[int] | None = None,
     ) -> list[dict]:
         pack = self.pack
         times = pack.frame_times()
         out: list[dict] = []
         for index in range(max(0, start), len(pack.frames)):
-            if event and not pack.events_at(index).get(event):
-                continue
+            if event:
+                if event_frames is not None:
+                    if index not in event_frames:
+                        continue
+                elif not pack.events_at(index).get(event):
+                    continue
             matched, measured = match_where(pack, index, where, tolerance)
             if not matched:
                 continue
@@ -1295,16 +1306,23 @@ class AgentContext:
                     detail["time_s"] = float(args["time_s"])
                 elif args.get("event"):
                     kind = str(args["event"]).upper()
-                    if self.mf4 is not None and self.on_show_event is not None:
-                        self.on_show_event(kind)          # MF4 windows are the authority
-                        return json.dumps({"shown": self.current_frame, "kind": kind})
-                    frames = [
-                        index for index in range(total) if pack.events_at(index).get(kind)
-                    ]
+                    frames: list[int] = []
+                    source = "pack"
+                    if self.mf4 is not None and self.on_event_frames is not None:
+                        frames = list(self.on_event_frames(kind))   # MF4 is the authority
+                        source = "mf4"
+                    if not frames:
+                        frames = [
+                            index for index in range(total)
+                            if pack.events_at(index).get(kind)
+                        ]
+                        source = "pack"
                     if not frames:
                         return f"no {kind} event in this pack"
                     target = frames[0]
-                    detail.update({"kind": kind, "event_total": len(frames)})
+                    detail.update({
+                        "kind": kind, "source": source, "event_total": len(frames),
+                    })
                 elif as_dict(args.get("where")):
                     where = as_dict(args["where"])
                     tolerance = float(args.get("tolerance", 0.5))
@@ -1328,15 +1346,32 @@ class AgentContext:
                     return f"unknown event {event}"
                 if not where and not event:
                     return "give where and/or event"
+                event_frames = None
+                source = None
+                if event:
+                    if self.mf4 is not None and self.on_event_frames is not None:
+                        event_frames = set(self.on_event_frames(event))
+                        source = "mf4"
+                    if not event_frames:
+                        event_frames = None
+                        source = "pack"
                 matches = self._matches(
                     where, float(args.get("tolerance", 0.5)),
-                    int(args.get("start", 0)), int(args.get("count", 20)), event,
+                    int(args.get("start", 0)), len(pack.frames), event,
+                    event_frames,
                 )
-                return json.dumps({
-                    "count": len(matches),
+                limit = max(1, int(args.get("count", 20)))
+                frames = matches[:limit]
+                payload = {
+                    "count": len(frames),
+                    "total": len(matches),
+                    "truncated": len(matches) > len(frames),
                     "of": len(pack.frames),
-                    "frames": matches,
-                }, indent=2, default=str)
+                    "frames": frames,
+                }
+                if source:
+                    payload["source"] = source
+                return json.dumps(payload, indent=2, default=str)
             if name == "app_action":
                 action = str(args.get("action", "")).strip()
                 if not action:

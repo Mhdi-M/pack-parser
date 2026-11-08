@@ -564,11 +564,12 @@ class Viewer(QWidget):
                     if frame_time is None:
                         continue
                     t = self.offset + frame_time
-                    if t >= event.start - 1e-9:
-                        if t <= event.end + 1e-9:
-                            out.append(index)
+                    if t < event.start - 1e-9:
+                        continue
+                    if t > event.end + 1e-9:
                         break
-            return out
+                    out.append(index)
+            return sorted(set(out))
         return [
             index for index in range(len(self.pack.frames))
             if self.pack.events_at(index).get(kind)

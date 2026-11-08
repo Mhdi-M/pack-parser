@@ -13,7 +13,7 @@ lane-departure events.
 
 ## Status
 
-v0.5.1 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
+v0.5.2 decodes the pack's own data (boxes, lanes, ego motion, events) and keeps
 MF4 as an optional extra. Each user connects the agent with their own API key —
 see [Agent connection](#agent-connection).
 
@@ -199,6 +199,15 @@ clicks yourself:
 `speed_kph_min` / `speed_kph_max`, `distance_m` (± tolerance),
 `distance_m_min` / `distance_m_max`, `object_id`, `class`, `object_count_min`,
 `aeb` / `fcw` / `ldw`, or any `channel` + `field` + `op` + `value`.
+
+Event searches (`event="AEB"` etc.) use the **MF4-detected windows** when an MF4
+is loaded — the same windows the Events tab shows, so the toolbar buttons, the
+panel and the agent always agree. Without an MF4 they use the pack's own flags.
+Every event result reports `"source": "mf4"` or `"source": "pack"`; the two can
+differ by design (e.g. the vision `aeb_flag` starts later than the CAN AEB
+signal). `find_frames` also returns `total` (all matches), `count` (the requested
+page) and `truncated`, so “how many frames match?” stays answerable even when the
+list is paged.
 
 ### Events and the two clocks
 
