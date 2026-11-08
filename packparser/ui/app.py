@@ -294,7 +294,10 @@ class McpDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, pack_path: str | None = None):
         super().__init__()
-        self.setWindowTitle("pack-parser")
+        from ..paths import app_icon
+
+        self.setWindowIcon(app_icon())
+        self.setWindowTitle("Pack Parser")
         self.resize(1500, 940)
         self.pack: Pack | None = None
         self.mf4: MdfRecording | None = None
@@ -344,6 +347,8 @@ class MainWindow(QMainWindow):
         self.left.frameSelected.connect(self.on_frame_selected)
         self.viewer.frameChanged.connect(self.export_panel.set_current_frame)
         self.viewer.frameChanged.connect(self._on_frame_changed)
+        self.viewer.frameChanged.connect(self.agent.set_current_frame)
+        self.agent.context.on_show_frame = self.viewer.set_frame
         self.viewer.mf4Requested.connect(self.pick_mf4)
         self.left.mf4.loadRequested.connect(self.pick_mf4)
         self.events_panel.loadRequested.connect(self.pick_mf4)
@@ -757,6 +762,10 @@ class MainWindow(QMainWindow):
 def main(pack_path: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("pack-parser")
+    app.setApplicationDisplayName("Pack Parser")
+    from ..paths import app_icon
+
+    app.setWindowIcon(app_icon())
     theme.apply(app)
     win = MainWindow(pack_path)
     win.show()

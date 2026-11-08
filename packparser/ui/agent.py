@@ -34,7 +34,13 @@ from ..pack import Pack
 
 DEFAULT_BASE = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
-MODELS = ["deepseek-chat", "deepseek-reasoner"]
+MODELS = [
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek/deepseek-flash",
+    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-v4-pro",
+]
 
 SYSTEM_PROMPT = """You are the assistant inside pack-parser, a tool that reads Matrix
 Client `.pack` recordings and ASAM MDF (.mf4) measurements.
@@ -55,6 +61,8 @@ The MF4 (when loaded):
   exported with frame pictures plus CSV snapshots.
 
 Rules:
+- You are also a general assistant: answer any question, even when no pack or MF4 is
+  open, using your own knowledge.
 - Use tools whenever an answer depends on file contents.
 - Be concrete: quote frame indices, times, distances, sizes, field numbers.
 - Never invent data. If it is not decoded yet, say so.
@@ -216,6 +224,18 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_frame",
+            "description": "Jump the viewer to a pack frame so the user sees it.",
+            "parameters": {
+                "type": "object",
+                "properties": {"index": {"type": "integer"}},
+                "required": ["index"],
+            },
+        },
+    },
 ]
 
 MAX_TOOL_CHARS = 6000
@@ -228,6 +248,8 @@ class AgentContext:
         self.pack: Pack | None = None
         self.mf4 = None
         self.offset: float = 0.0
+        self.current_frame: int = 0
+        self.on_show_frame = None
 
     def execute(self, name: str, args: dict) -> str:
         pack, mf4 = self.pack, self.mf4
@@ -309,6 +331,15 @@ class AgentContext:
                     "mf4_time_s": None if t is None else round(self.offset + t, 3),
                     "offset": self.offset,
                 })
+            if name == "show_frame":
+                if pack is None:
+                    return "no pack open"
+                idx = int(args["index"])
+                idx = max(0, min(len(pack.frames) - 1, idx))
+                if self.on_show_frame is not None:
+                    self.on_show_frame(idx)
+                self.current_frame = idx
+                return json.dumps({"shown": idx, "of": len(pack.frames)})
             return f"error: unknown tool {name}"
         except Exception as exc:  # noqa: BLE001
             return f"error: {type(exc).__name__}: {exc}"
@@ -567,7 +598,7 @@ class AgentPanel(QWidget):
         )
 
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Ask about this pack...  (Ctrl+Enter to send)")
+        self.input.setPlaceholderText("Ask anything: the pack, the MF4, or general questions...  (Ctrl+Enter to send)")
         self.input.setFixedHeight(76)
         self.input.installEventFilter(self)
 
@@ -638,6 +669,9 @@ class AgentPanel(QWidget):
     def set_offset(self, offset: float) -> None:
         self.context.offset = offset
 
+    def set_current_frame(self, index: int) -> None:
+        self.context.current_frame = index
+
     def _set_status(self, text: str, kind: str = "hint") -> None:
         """Show a status line. Only idle/hint states may be replaced by a refresh."""
         self._status_kind = kind
@@ -652,7 +686,7 @@ class AgentPanel(QWidget):
 
     def _update_ready(self) -> None:
         busy = self.worker is not None or self.connector is not None
-        self.btn_send.setEnabled(self.pack is not None and not busy)
+        self.btn_send.setEnabled(not busy)
         self.btn_connect.setEnabled(not busy)
         if self._status_kind not in ("hint", "busy"):
             return
@@ -736,6 +770,7 @@ class AgentPanel(QWidget):
                 f"\n\nOpen pack: {pack.path.name}; {len(pack.frames)} frames, "
                 f"{round(pack.fps(), 2)} fps, {round(pack.duration(), 2)} s, "
                 f"{len(pack.channels())} channels."
+                f"\nThe viewer currently shows frame {self.context.current_frame}."
             )
         if self.context.mf4 is not None:
             m = self.context.mf4
@@ -747,7 +782,7 @@ class AgentPanel(QWidget):
         return text
 
     def send(self) -> None:
-        if self.pack is None or self.worker is not None or self.connector is not None:
+        if self.worker is not None or self.connector is not None:
             return
         text = self.input.toPlainText().strip()
         if not text:
@@ -775,6 +810,8 @@ class AgentPanel(QWidget):
         self.worker.start()
 
     def _failed(self, message: str) -> None:
+        if len(message) > 400:
+            message = message[:400] + " ..."
         self._append("error", message, "#ff7b72")
         self._set_status("request failed: " + message, "error")
 

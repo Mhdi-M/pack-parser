@@ -23,5 +23,8 @@ pack-parser-ui = "packparser.ui.app:main"
 [tool.setuptools.packages.find]
 include = ["packparser*"]
 
+[tool.setuptools.package-data]
+packparser = ["resources/*.ico", "resources/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

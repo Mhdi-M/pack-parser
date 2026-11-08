@@ -40,9 +40,35 @@ Without installation, run from the repository root with `py -3.12 -m packparser 
 
 ## Desktop app
 
+Installed as a normal Windows program (double-click):
+
+* **Desktop / Start Menu** — shortcut **Pack Parser** (per-user install in
+  `%LOCALAPPDATA%\Programs\Pack Parser\`), camera-with-a-car icon;
+* or from a checkout:
+
 ```powershell
 py -3.12 -m packparser ui
 ```
+
+### Build the double-click app
+
+```powershell
+py -3.12 -m pip install pyinstaller
+py -3.12 tools\make_icon.py            # regenerates the camera icon
+py -3.12 -m PyInstaller --noconfirm pack-parser.spec
+# -> dist\Pack Parser.exe  (one file, no console, ~110 MB)
+```
+
+The spec bundles the icon and asammdf, so MF4 files work in the frozen build.
+Verify a build without a console:
+
+```powershell
+& "dist\Pack Parser.exe" --selftest "D:\Recorder_2026-09-08_08-40-37.MF4"
+Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
+```
+
+`tools\make_icon.py` draws the icon with QPainter (multi-resolution `.ico`,
+16–256 px) and Pillow writes the Windows icon container.
 
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
@@ -54,9 +80,11 @@ py -3.12 -m packparser ui
   * **BEV** — top-down drawing of the same boxes with labels and sizes;
   * **Message** — generic protobuf tree;
   * **Pack** — overview of the recording.
-* **Right** — an OpenAI-compatible agent (DeepSeek by default). Fill **address**
-  (`https://api.deepseek.com`, or any gateway) and **key**, press **Connect**.
-  The agent can inspect frames, channels, boxes, detect events and run exports.
+* **Right** — an OpenAI-compatible assistant (DeepSeek by default). Fill **address**
+  (`https://api.deepseek.com`, or any gateway) and **key**, then ask anything:
+  general questions work with no pack open, and with a pack/MF4 loaded the agent
+  inspects frames, channels, boxes, detects events, runs exports and can move the
+  viewer to a frame. A saved key connects automatically at startup.
 * **Bottom** — two tabs:
   * **Save data** — choose data (camera / messages / opaque blocks), choose frames
     (all / current / range), then **Save...**;
@@ -74,7 +102,7 @@ The panel accepts any OpenAI-compatible endpoint:
 | --- | --- |
 | address | API base, e.g. `https://api.deepseek.com` (a `/v1` suffix is fine) |
 | key | the API key (`sk-...`); `Bearer ` prefixes and quotes are stripped |
-| model | `deepseek-chat` (tools), `deepseek-reasoner`, or a gateway-specific name |
+| model | `deepseek-chat` (tools), `deepseek-reasoner`, or a gateway name such as `deepseek/deepseek-flash` |
 
 If you paste the **address** into the key field by mistake, the panel moves it to
 the address and tells you to paste the key itself. Errors are reported with a
@@ -236,9 +264,14 @@ packparser/
   mf4.py           MDF recording: signals, object boxes, event detection
   event_export.py  per-event folders (frames + signals.csv + objects.csv)
   export.py        channel + frame selection export with manifest
+  paths.py         resource lookup for source and frozen builds
   cli.py           command line
   mcp_server.py    MCP stdio server (pack + MF4 tools)
+  resources/       application icon (camera with a car in the lens)
   ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, events, agent)
+launcher.py        entry point of the packaged app (+ --selftest)
+pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
+tools/make_icon.py draws packparser/resources/pack-parser.ico
 tests/             unit tests + tests against the reference pack when present
 notes/container.md recovered container grammar and open questions
 ```
