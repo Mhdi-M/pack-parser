@@ -36,6 +36,7 @@ class ExplainPanel(QWidget):
         self.offset = 0.0
         self.events: list = []
         self.reviews: dict[str, dict] = {}
+        self.code = None
         self._current = None
 
         self.title = QLabel("Why flagged?")
@@ -115,6 +116,11 @@ class ExplainPanel(QWidget):
         self.mf4 = mf4
         self._render()
 
+    def set_code(self, code) -> None:
+        """Attach the optional project-code connector."""
+        self.code = code
+        self._render()
+
     def set_offset(self, offset: float) -> None:
         self.offset = float(offset)
         self._render()
@@ -167,7 +173,9 @@ class ExplainPanel(QWidget):
             self.reviewed.setChecked(False)
             self.note.setPlainText("")
             return
-        result = explain_event(self.pack, self.mf4, event, self.offset, self.reviews)
+        result = explain_event(
+            self.pack, self.mf4, event, self.offset, self.reviews, self.code
+        )
         colour = KIND_COLOURS.get(result.get("kind", ""), "#e6e8ea")
         rows = []
         for label, value in (
@@ -191,6 +199,29 @@ class ExplainPanel(QWidget):
                 f"{evidence.get('active_samples', 0)} active samples · "
                 f"rule {html.escape(str(evidence.get('rule', '')))}</p>"
             )
+        stop = result.get("stop_distance") or {}
+        if stop.get("found"):
+            target = stop.get("target") or {}
+            extra += (
+                "<h4 style='color:#7bd88f;margin-bottom:2px'>Stop distance</h4>"
+                "<table>"
+                f"<tr><td style='color:#9aa2ad'>stop distance</td>"
+                f"<td><b>{stop.get('stop_distance_cm')} cm</b></td></tr>"
+                f"<tr><td style='color:#9aa2ad'>target centre</td>"
+                f"<td>{stop.get('distance_cm')} cm</td></tr>"
+                f"<tr><td style='color:#9aa2ad'>target</td>"
+                f"<td>{html.escape(str(target.get('label', 'target')))}</td></tr>"
+                f"<tr><td style='color:#9aa2ad'>stop frame</td>"
+                f"<td>{stop.get('stop_frame')} ({stop.get('stop_time_s')} s)</td></tr>"
+                f"<tr><td style='color:#9aa2ad'>contact</td>"
+                f"<td>{'likely' if stop.get('likely_impact') else 'not detected'}</td></tr>"
+                "</table>"
+            )
+        code = result.get("code") or {}
+        if code:
+            code_html = self._code_html(code)
+            if code_html:
+                extra += code_html
         self.text.setHtml(
             f"<h3 style='color:{colour}'>{html.escape(result.get('kind', 'EVENT'))} — "
             "why flagged</h3>"
@@ -200,6 +231,73 @@ class ExplainPanel(QWidget):
         review = review_for(self.reviews, event)
         self.reviewed.setChecked(bool(review.get("reviewed")))
         self.note.setPlainText(review.get("note", ""))
+
+    @staticmethod
+    def _code_html(code: dict) -> str:
+        """Render the code-link evidence section for the Explain tab."""
+        verdict = str(code.get("verdict", "") or "")
+        root = str(code.get("root", "") or "")
+        ref = str(code.get("ref", "") or "")
+        if code.get("error"):
+            return (
+                "<h4 style='color:#e3b341;margin-bottom:2px'>Code check</h4>"
+                f"<p style='color:#e3b341'>{html.escape(str(code['error']))}</p>"
+            )
+        if not verdict and not code.get("hits"):
+            return ""
+        parts = ["<h4 style='color:#4f9cf9;margin-bottom:2px'>Code check</h4>"]
+        if root:
+            parts.append(
+                "<p style='color:#9aa2ad;margin-top:0'>"
+                f"{html.escape(root)}"
+                + (f" · {html.escape(ref)}" if ref else "")
+                + "</p>"
+            )
+        if verdict:
+            parts.append(f"<p><b>{html.escape(verdict)}</b></p>")
+        for label, key in (("Trigger code", "triggers"), ("Inhibit code", "inhibits")):
+            entries = code.get(key) or []
+            if not entries:
+                continue
+            parts.append(f"<p style='color:#9aa2ad;margin-bottom:1px'>{label}</p><ul>")
+            for hit in entries[:4]:
+                parts.append(
+                    "<li><code>"
+                    f"{html.escape(str(hit.get('path', '')))}:"
+                    f"{html.escape(str(hit.get('line', '')))}"
+                    "</code> "
+                    f"{html.escape(str(hit.get('text', ''))[:240])}</li>"
+                )
+            parts.append("</ul>")
+        signals = [item for item in (code.get("signals") or []) if not item.get("error")]
+        if signals:
+            rows = []
+            for item in signals[:8]:
+                at = item.get("at_value")
+                value = "-" if at is None else str(at)
+                rng = f"{item.get('min')}..{item.get('max')}"
+                role = item.get("role", "related")
+                state = "active" if item.get("active") else "inactive"
+                rows.append(
+                    "<tr>"
+                    f"<td>{html.escape(str(item.get('signal', '')))}</td>"
+                    f"<td>{html.escape(role)}</td>"
+                    f"<td>{html.escape(value)}</td>"
+                    f"<td>{html.escape(rng)}</td>"
+                    f"<td>{html.escape(state)}</td>"
+                    "</tr>"
+                )
+            parts.append(
+                "<p style='color:#9aa2ad;margin-bottom:1px'>Matched MF4 signals</p>"
+                "<table><tr><td style='color:#9aa2ad'>signal</td>"
+                "<td style='color:#9aa2ad'>role</td>"
+                "<td style='color:#9aa2ad'>at trigger</td>"
+                "<td style='color:#9aa2ad'>range</td>"
+                "<td style='color:#9aa2ad'>state</td></tr>"
+                + "".join(rows)
+                + "</table>"
+            )
+        return "".join(parts)
 
     def _show_frame(self) -> None:
         event = self.current_event()

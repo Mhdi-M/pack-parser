@@ -47,6 +47,7 @@ from ..session import (
 )
 from . import theme
 from .agent import AgentPanel
+from .code_panel import CodePanel
 from .events_panel import EventsPanel
 from .explain_panel import ExplainPanel
 from .export_panel import ExportPanel
@@ -345,6 +346,7 @@ class MainWindow(QMainWindow):
         self.events: list = []
         self.reviews: dict = {}
         self.offset = 0.0
+        self.code = None
         self.worker: LoadWorker | None = None
         self.mf4_worker: Mf4LoadWorker | None = None
         self.compare_worker: CompareLoadWorker | None = None
@@ -365,16 +367,20 @@ class MainWindow(QMainWindow):
         self.export_panel = ExportPanel()
         self.events_panel = EventsPanel()
         self.explain_panel = ExplainPanel()
+        self.code_panel = CodePanel()
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
         self.bottom.addTab(self.events_panel, "Events")
         self.bottom.addTab(self.explain_panel, "Explain")
+        self.bottom.addTab(self.code_panel, "Code")
         self.bottom.setTabToolTip(0, "Save objects, lanes, ego, channels, the message tree "
                                     "or a frame image to CSV/JSON/PNG")
         self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
                                     "signals, with jump-to-frame and review columns")
         self.bottom.setTabToolTip(2, "Why a window was flagged: decision signal, ego motion, "
                                     "lead object, lane margins and the reviewer note")
+        self.bottom.setTabToolTip(3, "Connect a project source tree, choose a branch/tag/commit "
+                                    "and inspect AEB/FCW/LDW trigger and inhibit logic")
         self.bottom.setMinimumHeight(150)
         self.bottom.setMaximumHeight(420)
 
@@ -447,14 +453,17 @@ class MainWindow(QMainWindow):
         self.explain_panel.frameActivated.connect(self._jump_to_frame)
         self.explain_panel.reviewsChanged.connect(self._reviews_changed)
         self.explain_panel.reportRequested.connect(self.export_html_report)
+        self.code_panel.codeChanged.connect(self._code_changed)
+        if self.code_panel.project is not None:
+            self._code_changed(self.code_panel.project)
 
         self._build_menu()
         self.statusBar().showMessage("ready")
 
+        # Start on the start screen.  The last pack is remembered as a recent
+        # file, but it is never opened automatically: the user chooses a pack.
         if pack_path:
             self.load_pack(pack_path)
-        else:
-            QTimer.singleShot(0, self._restore_last_session)
 
     # -- menu --------------------------------------------------------------
 
@@ -556,7 +565,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.7.1\n\n"
+            "pack-parser 0.8.0\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
@@ -564,17 +573,22 @@ class MainWindow(QMainWindow):
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
-            "New in 0.7.1: a Plots tab for pack metrics and MF4 signals, with "
-            "zoom, click-to-seek and PNG export. New in 0.7: speed timeline "
+            "New in 0.8: a read-only Code tab for the ADAS source tree (working tree, "
+            "branch, tag or commit) with AEB/FCW/LDW trigger and inhibit evidence "
+            "compared against the MF4, plus stop distance in cm when the ego reaches "
+            "zero speed. No API address is built in any more: every user enters their "
+            "own endpoint. The start screen always appears first.\n\n"
+            "New in 0.7: a Plots tab for pack metrics and MF4 signals, speed timeline "
             "with event windows, automatic clock "
             "alignment, event review notes, per-event HTML reports, derived "
             "signals, two-pack compare, a joined pack/CAN/MF4 table, stable track "
             "ages and motion trails, a \"why flagged?\" panel, shareable session "
             "files and a cached pack index for near-instant reopen.\n\n"
-            "The agent panel connects to an OpenAI-compatible endpoint (the company "
-            "DeepSeek gateway by default), shows a green dot and Hello <name>@SWMotion, "
-            "and can operate the app: jump to frames by event, speed, distance or any "
-            "channel value, switch views, select or hide objects, open files, calculate "
+            "The agent panel connects to your own OpenAI-compatible endpoint, shows "
+            "a green dot and Hello <name>@SWMotion, and can operate the app: jump to "
+            "frames by event, speed, distance or any "
+            "channel value, switch views, select or hide objects, open files, inspect "
+            "connected source code, calculate "
             "statistics and write exports.\n\n"
             "Events export as folders with frame pictures, all signal values and the "
             "bounding boxes at that moment.",
@@ -748,6 +762,7 @@ class MainWindow(QMainWindow):
         self.agent.set_mf4(mdf, self.offset)
         self.explain_panel.set_mf4(mdf)
         self.explain_panel.set_offset(self.offset)
+        self.code_panel.set_mf4(mdf)
         self.settings.setValue("last_mf4", str(mdf.path))
         self.statusBar().showMessage(
             f"{mdf.path.name}  |  {len(mdf.signal_names())} channels  |  "
@@ -1018,6 +1033,18 @@ class MainWindow(QMainWindow):
 
     def _reviews_changed(self, reviews: dict) -> None:
         self._apply_reviews(reviews)
+
+    def _code_changed(self, project) -> None:
+        """Share the connected source version with Explain and the agent."""
+        self.code = project
+        self.explain_panel.set_code(project)
+        self.agent.set_code(project)
+        if project is None:
+            self.statusBar().showMessage("project code link disconnected")
+        else:
+            self.statusBar().showMessage(
+                f"code link: {project.display_name}"
+            )
 
     # -- session files and last-state restore ------------------------------
 
@@ -1320,6 +1347,9 @@ class MainWindow(QMainWindow):
         if action == "open_explain":
             self.bottom.setCurrentIndex(2)
             return "showing the explain dock"
+        if action == "open_code":
+            self.bottom.setCurrentIndex(3)
+            return "showing the project code dock"
         if action == "auto_align":
             self.auto_align_clocks()
             return "ran automatic clock alignment"

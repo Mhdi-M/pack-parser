@@ -99,8 +99,13 @@ def _signal_evidence(mf4, event) -> dict:
 
 
 def explain_event(pack, mf4, event, offset: float = 0.0,
-                  reviews: dict | None = None) -> dict:
-    """Build a JSON-serialisable explanation for one event."""
+                  reviews: dict | None = None, code=None) -> dict:
+    """Build a JSON-serialisable explanation for one event.
+
+    ``code`` is an optional :class:`packparser.code_link.CodeProject`.  When it
+    is connected, the explanation adds the code trigger/inhibit references and
+    the MF4 values of the signals those references could be matched to.
+    """
     kind = str(getattr(event, "kind", "") or "").upper()
     start = float(getattr(event, "start", 0.0) or 0.0)
     end = float(getattr(event, "end", 0.0) or 0.0)
@@ -158,6 +163,22 @@ def explain_event(pack, mf4, event, offset: float = 0.0,
 
     evidence = _signal_evidence(mf4, event)
     review = review_for(reviews or {}, event)
+    stop = {}
+    if pack is not None:
+        try:
+            stop = pack.stop_distance()
+        except Exception:  # noqa: BLE001
+            stop = {}
+    code_evidence = {}
+    if code is not None:
+        try:
+            code_evidence = code.evidence(kind, mf4, start, end)
+        except Exception as exc:  # noqa: BLE001
+            code_evidence = {
+                "connected": True,
+                "error": f"{type(exc).__name__}: {exc}",
+                "verdict": "the code link could not be read",
+            }
 
     why: list[str] = []
     source = str(getattr(event, "source", "") or "the pack event flag")
@@ -186,6 +207,41 @@ def explain_event(pack, mf4, event, offset: float = 0.0,
     if kind == "LDW" and margins:
         side = "left" if (margins.get("left_m") or 99) < (margins.get("right_m") or 99) else "right"
         why.append(f"The vehicle was closer to the {side} lane boundary.")
+    if stop.get("found"):
+        target = stop.get("target") or {}
+        why.append(
+            f"The vehicle stopped at frame {stop.get('stop_frame')} "
+            f"({stop.get('stop_time_s')} s); the nearest forward target "
+            f"({target.get('label', 'target')}) had a nearest edge "
+            f"{stop.get('stop_distance_cm')} cm from the ego origin "
+            f"(target centre {stop.get('distance_cm')} cm) "
+            + ("(likely contact)." if stop.get("likely_impact")
+               else "(no contact detected).")
+        )
+    if code_evidence:
+        verdict = code_evidence.get("verdict")
+        if verdict:
+            why.append(f"Code check: {verdict}")
+        for hit in (code_evidence.get("triggers") or [])[:2]:
+            why.append(
+                f"Code trigger ({hit.get('path')}:{hit.get('line')}): "
+                f"{str(hit.get('text', ''))[:220]}"
+            )
+        for hit in (code_evidence.get("inhibits") or [])[:2]:
+            why.append(
+                f"Code inhibition ({hit.get('path')}:{hit.get('line')}): "
+                f"{str(hit.get('text', ''))[:220]}"
+            )
+        for item in (code_evidence.get("signals") or [])[:4]:
+            if item.get("error"):
+                continue
+            role = item.get("role", "related")
+            active = "active" if item.get("active") else "inactive"
+            why.append(
+                f"MF4 {role} signal {item.get('signal')}: "
+                f"{item.get('at_value')} at the trigger, range "
+                f"{item.get('min')}..{item.get('max')} ({active})."
+            )
     if review.get("reviewed"):
         why.append("A reviewer marked this window as reviewed.")
     if review.get("note"):
@@ -207,6 +263,8 @@ def explain_event(pack, mf4, event, offset: float = 0.0,
         "lead": lead,
         "margins": margins,
         "evidence": evidence,
+        "stop_distance": stop,
+        "code": code_evidence,
         "review": review,
         "why": why,
     }

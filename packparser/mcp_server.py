@@ -19,7 +19,7 @@ from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.7.1"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.8.0"}
 
 
 TOOLS = [
@@ -368,6 +368,73 @@ TOOLS = [
         },
     },
     {
+        "name": "stop_distance",
+        "description": "Pack-native stop analysis: stops after motion, nearest forward "
+                       "target, centre/edge distance in cm and likely contact.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "code_open",
+        "description": "Connect a project source tree read-only. ref may be a branch, tag, "
+                       "commit or empty for the working tree.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string"},
+                "ref": {"type": "string"},
+            },
+            "required": ["root"],
+        },
+    },
+    {
+        "name": "code_versions",
+        "description": "List selectable versions of the connected project code.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 80}},
+        },
+    },
+    {
+        "name": "code_search",
+        "description": "Search the connected source version for text or a regular expression.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "regex": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 40},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "code_read",
+        "description": "Read a repository-relative source file at the connected version.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "max_chars": {"type": "integer", "default": 20000},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "code_explain",
+        "description": "Find AEB/FCW/LDW trigger and inhibit references and compare matched "
+                       "MF4 signals in a time window.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "limit": {"type": "integer", "default": 10},
+            },
+            "required": ["kind"],
+        },
+    },
+    {
         "name": "compare_packs",
         "description": "Compare two .pack files: metrics, speed series and event windows.",
         "inputSchema": {
@@ -401,6 +468,7 @@ class PackServer:
     def __init__(self) -> None:
         self.pack: Pack | None = None
         self.mf4: MdfRecording | None = None
+        self.code = None
         self.offset: float = 0.0
 
     # -- helpers ------------------------------------------------------------
@@ -740,7 +808,42 @@ class PackServer:
                 raise RuntimeError("no matching event window")
             offset = float(args.get("offset", self.offset))
             return self._text(explain(p, self.mf4, chosen, offset,
-                                      load_reviews(p.path)))
+                                      load_reviews(p.path), self.code))
+        if name == "stop_distance":
+            return self._text(self._require_pack().stop_distance())
+        if name == "code_open":
+            from .code_link import connect_code
+
+            self.code = connect_code(str(args["root"]), str(args.get("ref", "") or ""))
+            return self._text(self.code.to_dict())
+        if name == "code_versions":
+            if self.code is None:
+                raise RuntimeError("no project code open; call code_open first")
+            return self._text([v.to_dict() for v in self.code.versions(
+                int(args.get("limit", 80)))])
+        if name == "code_search":
+            if self.code is None:
+                raise RuntimeError("no project code open; call code_open first")
+            hits = self.code.search(
+                str(args["query"]),
+                limit=int(args.get("limit", 40)),
+                regex=bool(args.get("regex", False)),
+            )
+            return self._text([hit.to_dict() for hit in hits])
+        if name == "code_read":
+            if self.code is None:
+                raise RuntimeError("no project code open; call code_open first")
+            return self._text(self.code.read_file(
+                str(args["path"]), max_chars=int(args.get("max_chars", 20000))
+            ))
+        if name == "code_explain":
+            if self.code is None:
+                raise RuntimeError("no project code open; call code_open first")
+            return self._text(self.code.evidence(
+                str(args["kind"]), self.mf4,
+                start=args.get("start"), end=args.get("end"),
+                limit=int(args.get("limit", 10)),
+            ))
         if name == "compare_packs":
             from .compare import compare_packs as run_compare
 

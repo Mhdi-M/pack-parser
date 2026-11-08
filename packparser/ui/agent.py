@@ -37,25 +37,22 @@ from .. import channels as channel_data
 from .. import export as exporter
 from ..pack import Pack
 
-#: SW Motion's internal OpenAI-compatible gateway. Override with the environment
-#: variables when the company moves the endpoint.
-COMPANY_BASE = os.environ.get("PACKPARSER_AI_BASE", "http://220.248.29.42:23040/v1")
-COMPANY_MODEL = os.environ.get("PACKPARSER_AI_MODEL", "deepseek/deepseek-flash")
-#: Where each person signs in to copy their own token.
-COMPANY_PORTAL = os.environ.get("PACKPARSER_AI_PORTAL", "https://litellm.sw-motion.cn/")
+#: There is no built-in API address.  Every person connects their own
+#: OpenAI-compatible endpoint, so no company or private gateway is shipped in
+#: the repository.  ``https://api.deepseek.com`` is offered only as an optional
+#: public example preset.
 PUBLIC_BASE = "https://api.deepseek.com"
 PUBLIC_MODEL = "deepseek-chat"
 PUBLIC_SIGNUP = "https://platform.deepseek.com/sign_up"
 PUBLIC_KEYS = "https://platform.deepseek.com/api_keys"
 
-DEFAULT_BASE = COMPANY_BASE
-DEFAULT_MODEL = COMPANY_MODEL
+DEFAULT_BASE = ""
+DEFAULT_MODEL = PUBLIC_MODEL
 MODELS = [
-    COMPANY_MODEL,
-    "deepseek/deepseek-v4-flash",
-    "deepseek/deepseek-v4-pro",
     PUBLIC_MODEL,
     "deepseek-reasoner",
+    "gpt-4o-mini",
+    "qwen2.5-72b-instruct",
 ]
 
 #: The company the app belongs to; shown after the user's name.
@@ -123,12 +120,6 @@ def signup_url(base: str) -> str:
     value = (base or "").lower()
     if "deepseek.com" in value:
         return PUBLIC_SIGNUP
-    if (
-        "sw-motion" in value
-        or "litellm" in value
-        or "220.248.29.42" in value
-    ):
-        return COMPANY_PORTAL
     return ""
 
 
@@ -310,7 +301,8 @@ You can drive the app, and you must do it yourself instead of describing the cli
   goto_frame(index=…). It also accepts event=… and where={…}.
 - app_action: camera/can/objects/bev/3d/signals/message/pack, play, pause, toggle_play,
   select_object/hide_object/show_object with value=<uid from objects_at>,
-  show_all_boxes, hide_all_boxes, home, open_export, open_events, load_mf4,
+  show_all_boxes, hide_all_boxes, home, open_export, open_events, open_explain,
+  open_code, load_mf4,
   left_channels, left_frames, left_mf4.
 - open_path opens a .pack/.mf4/folder in the app; list_packs finds recordings.
 - pack_stats and signal_stats calculate count/min/max/mean/median (and the frames of
@@ -321,12 +313,22 @@ You can drive the app, and you must do it yourself instead of describing the cli
   objects, lanes, flags); export_can writes those rows to CSV.
 - app_action tabs include can for the decoded-values panel.
 
+Project code (optional, only when the user connects a source tree in the Code tab):
+- the link is read-only; it can read the working tree or any branch/tag/commit
+  without checking anything out;
+- code_info, code_versions, code_search, code_read and code_explain expose the
+  trigger/inhibit logic for AEB/FCW/LDW;
+- use code_explain before answering "why did AEB/FCW/LDW trigger or not trigger?";
+  cite the file:line references, the inhibitor conditions and the matched MF4
+  signal values at the event window. If no signal matches, say that clearly.
+
 Rules:
 - You are also a general assistant: answer any question, even when no pack or MF4 is
   open, using your own knowledge.
 - Use tools whenever an answer depends on file contents. app_state, objects_at,
   can_values, pack_channel, signal_value, signal_series and find_signals cover most
   data questions; goto_frame, find_frames and app_action operate the app;
+  code_info/code_search/code_read/code_explain inspect the connected source tree;
   export_events, export_can, save_frame, save_text and export write files. Never
   tell the user to click or navigate manually when a tool can do it.
 - After you change the view or jump to a frame, say which frame/time it is and why.
@@ -721,7 +723,7 @@ TOOLS = [
                            "play/pause/toggle_play, select_object (value = uid from "
                            "objects_at), clear_selection, hide_object/show_object (value = uid), "
                            "show_all_boxes, hide_all_boxes, home (start screen), open_export, "
-                           "open_events, load_mf4 (opens the file picker).",
+                           "open_events, open_explain, open_code, load_mf4 (opens the file picker).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -733,7 +735,7 @@ TOOLS = [
                             "play", "pause", "toggle_play", "select_object",
                             "clear_selection", "hide_object", "show_object",
                             "show_all_boxes", "hide_all_boxes", "home", "open_export",
-                            "open_events", "load_mf4",
+                            "open_events", "open_explain", "open_code", "load_mf4",
                         ],
                     },
                     "value": {"description": "uid for select_object/hide_object/show_object"},
@@ -1000,6 +1002,87 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "code_info",
+            "description": "Describe the connected project source link: root, version/ref, "
+                           "commit and whether it is a git repository.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "code_versions",
+            "description": "List selectable code versions (working tree, branches, tags) "
+                           "of the connected project.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "default": 80}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "code_search",
+            "description": "Search the connected source version for text or a regular "
+                           "expression (for example AEB trigger, inhibit, ttc, ldw).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "regex": {"type": "boolean", "default": False},
+                    "limit": {"type": "integer", "default": 40},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "code_read",
+            "description": "Read a repository-relative source file at the connected version.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "max_chars": {"type": "integer", "default": 20000},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "code_explain",
+            "description": "Code-aware explanation: find AEB/FCW/LDW trigger and inhibit "
+                           "references in the connected source version, map identifiers to "
+                           "MF4 signals and compare their values in a time window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+                "required": ["kind"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_distance",
+            "description": "Pack-native stop analysis: stops after motion, nearest "
+                           "forward target, centre/edge distance in cm and likely contact.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "compare_packs",
             "description": "Compare two .pack files: frames, speed, yaw, object counts and event "
                            "windows. Returns a metric table and speed series.",
@@ -1078,6 +1161,7 @@ class AgentContext:
     def __init__(self):
         self.pack: Pack | None = None
         self.mf4 = None
+        self.code = None
         self.offset: float = 0.0
         self.current_frame: int = 0
         self.on_show_frame = None
@@ -1937,6 +2021,50 @@ class AgentContext:
                 )
                 return json.dumps({"signal": signal_name, "target": args["target"],
                                    "crossings": entries}, indent=2)
+            if name == "code_info":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                out = self.code.to_dict()
+                out["versions"] = [v.to_dict() for v in self.code.versions(30)]
+                return json.dumps(out, indent=2)
+            if name == "code_versions":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                limit = max(1, min(250, int(args.get("limit", 80))))
+                return json.dumps(
+                    [v.to_dict() for v in self.code.versions(limit)], indent=2
+                )
+            if name == "code_search":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                hits = self.code.search(
+                    str(args["query"]),
+                    limit=int(args.get("limit", 40)),
+                    regex=bool(args.get("regex", False)),
+                )
+                return json.dumps([hit.to_dict() for hit in hits], indent=2)
+            if name == "code_read":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                text = self.code.read_file(
+                    str(args["path"]), max_chars=int(args.get("max_chars", 20000))
+                )
+                return text
+            if name == "code_explain":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                result = self.code.evidence(
+                    str(args["kind"]),
+                    mf4,
+                    start=args.get("start"),
+                    end=args.get("end"),
+                    limit=int(args.get("limit", 10)),
+                )
+                return json.dumps(result, indent=2)
+            if name == "stop_distance":
+                if pack is None:
+                    return "no pack open"
+                return json.dumps(pack.stop_distance(), indent=2)
             if name == "explain_event":
                 from ..explain import explain_event as explain
                 from ..session import load_reviews
@@ -1974,7 +2102,9 @@ class AgentContext:
                 if chosen is None:
                     return "no matching event window"
                 reviews = load_reviews(pack.path) if pack is not None else {}
-                result = explain(pack, mf4, chosen, self.offset, reviews)
+                result = explain(
+                    pack, mf4, chosen, self.offset, reviews, self.code
+                )
                 return json.dumps(result, indent=2)
             if name == "compare_packs":
                 from ..compare import compare_packs as run_compare
@@ -2068,8 +2198,7 @@ def normalize_endpoint(key: str, base: str) -> tuple[str, str]:
         if not base or base == DEFAULT_BASE:
             base = key
         key = ""
-    if not base:
-        base = DEFAULT_BASE
+    # Deliberately no fallback address: the user must enter their own endpoint.
     base = base.rstrip("/")
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")]
@@ -2335,10 +2464,14 @@ class AgentPanel(QWidget):
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
 
-        self.base_edit = QLineEdit(saved_base or DEFAULT_BASE)
-        self.base_edit.setPlaceholderText("company gateway, or https://api.deepseek.com")
+        self.base_edit = QLineEdit(saved_base)
+        self.base_edit.setPlaceholderText(
+            "your OpenAI-compatible API base, e.g. https://api.deepseek.com"
+        )
         self.base_edit.setToolTip(
-            "API address. It is not saved unless you tick “Remember on this PC”."
+            "Your own API base address (usually ending in /v1). No address is "
+            "built into the app; it is not saved unless you tick “Remember on "
+            "this PC”."
         )
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -2375,17 +2508,14 @@ class AgentPanel(QWidget):
         key_row.addWidget(self.key_edit, 1)
         key_row.addWidget(self.btn_show)
 
-        self.btn_company = QPushButton("Company")
-        self.btn_company.setToolTip(
-            "SW Motion gateway — get your personal token at litellm.sw-motion.cn"
+        self.btn_public = QPushButton("DeepSeek example")
+        self.btn_public.setToolTip(
+            "Optional public example: fill https://api.deepseek.com and deepseek-chat"
         )
-        self.btn_company.clicked.connect(lambda: self._preset(COMPANY_BASE, COMPANY_MODEL))
-        self.btn_public = QPushButton("DeepSeek")
-        self.btn_public.setToolTip("Public DeepSeek API with your own key")
         self.btn_public.clicked.connect(lambda: self._preset(PUBLIC_BASE, PUBLIC_MODEL))
-        self.btn_get_key = QPushButton("Get key")
+        self.btn_get_key = QPushButton("Provider key page")
         self.btn_get_key.setToolTip(
-            "Open the company portal or the DeepSeek signup page to create your own key"
+            "Open the provider's key page for the current address when known"
         )
         self.btn_get_key.clicked.connect(self._get_key)
         self.btn_forget = QPushButton("Forget key")
@@ -2403,7 +2533,6 @@ class AgentPanel(QWidget):
         preset_row = QHBoxLayout()
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.setSpacing(6)
-        preset_row.addWidget(self.btn_company)
         preset_row.addWidget(self.btn_public)
         preset_row.addWidget(self.btn_get_key)
         preset_row.addStretch(1)
@@ -2455,13 +2584,13 @@ class AgentPanel(QWidget):
         self.chat.setOpenExternalLinks(True)
         self.chat.setStyleSheet("QTextBrowser { padding: 8px; }")
         self.chat.setHtml(
-            "<p style='color:#9aa2ad'>Paste <b>your own</b> API key above and press "
-            "<b>Connect</b>: a personal SW Motion token from litellm.sw-motion.cn, or "
-            "your free DeepSeek account key. No key ships with the app and nothing is "
-            "saved unless you tick <b>Remember on this PC</b>; <b>Forget key</b> erases "
-            "it. The agent can read every pack and MF4 value, move the viewer, switch "
-            "tabs, select or hide objects, search frames by condition, calculate "
-            "statistics and write files.</p>"
+            "<p style='color:#9aa2ad'>Enter <b>your own</b> OpenAI-compatible API "
+            "address and key above, then press <b>Connect</b>. No address or key "
+            "ships with the app. Nothing is saved unless you tick <b>Remember on "
+            "this PC</b>; <b>Forget key</b> erases it. The agent can read every "
+            "pack and MF4 value, inspect a connected source tree, move the viewer, "
+            "switch tabs, select or hide objects, search frames by condition, "
+            "calculate statistics and write files.</p>"
         )
 
         self.input = QPlainTextEdit()
@@ -2504,8 +2633,8 @@ class AgentPanel(QWidget):
         """Verify a saved key on startup so the panel never looks disconnected."""
         if self.connected or self.connector is not None:
             return
-        key, _ = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
-        if key:
+        key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
+        if key and base:
             self.connect_agent()
 
     def eventFilter(self, obj, event):  # noqa: N802
@@ -2536,6 +2665,18 @@ class AgentPanel(QWidget):
             self.chat.append(
                 f"<p style='color:#9aa2ad'>MF4 loaded: {mf4.path.name} "
                 f"({len(mf4.signal_names())} channels, {mf4.duration():.1f}s)</p>"
+            )
+
+    def set_code(self, code) -> None:
+        """Share the connected source version with the agent tools."""
+        self.context.code = code
+        if code is not None:
+            self.chat.append(
+                f"<p style='color:#9aa2ad'>Project code connected: "
+                f"{code.display_name}"
+                + (f", commit {code.commit}" if getattr(code, "commit", "") else "")
+                + " (read-only). Ask me to check AEB/FCW/LDW trigger and inhibit "
+                "logic against the MF4.</p>"
             )
 
     def set_offset(self, offset: float) -> None:
@@ -2625,19 +2766,15 @@ class AgentPanel(QWidget):
         box.setWindowTitle("Connect your own API key")
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(
-            "No API key yet — every person connects their own.\n\n"
-            "Company: sign in with your SW Motion account at litellm.sw-motion.cn, "
-            "copy your personal token, paste it here and press Connect.\n\n"
-            "No company account? Create a free DeepSeek account and API key at "
-            "platform.deepseek.com, then use the DeepSeek preset."
+            "No API key yet — every person connects their own endpoint.\n\n"
+            "Enter the API base address from your provider (usually ending in "
+            "/v1) and the matching key. The optional DeepSeek example is public "
+            "and uses your own DeepSeek account key."
         )
-        company = box.addButton("Company portal", QMessageBox.ButtonRole.AcceptRole)
         free = box.addButton("DeepSeek signup", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if box.clickedButton() is company:
-            self._open_url(COMPANY_PORTAL)
-        elif box.clickedButton() is free:
+        if box.clickedButton() is free:
             self._open_url(PUBLIC_SIGNUP)
 
     def _refresh_identity(self) -> None:
@@ -2669,7 +2806,6 @@ class AgentPanel(QWidget):
         busy = self.worker is not None or self.connector is not None
         self.btn_send.setEnabled(not busy)
         self.btn_connect.setEnabled(not busy)
-        self.btn_company.setEnabled(not busy)
         self.btn_public.setEnabled(not busy)
         self._refresh_identity()
         if self.connected:
@@ -2683,14 +2819,16 @@ class AgentPanel(QWidget):
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
-        if not key and not local:
+        if not base:
             self._set_status(
-                "paste your personal API key — or press Get key to create one"
+                "enter your own API address (and key), then press Connect"
             )
-        elif base == COMPANY_BASE:
-            self._set_status("company gateway ready · press Connect")
+        elif not key and not local:
+            self._set_status(
+                "paste your own API key — or press the provider key page button"
+            )
         else:
-            self._set_status(f"key set · press Connect ({base})")
+            self._set_status(f"ready · press Connect ({base})")
 
     # -- actions -----------------------------------------------------------
 
@@ -2700,6 +2838,14 @@ class AgentPanel(QWidget):
         moved = bool(key == "" and raw_key.strip().strip("\"' ").startswith(("http://", "https://")))
         self.key_edit.setText(key)
         self.base_edit.setText(base)
+        if not base:
+            self._set_status(
+                "enter your own API base address (the provider URL, usually ending "
+                "in /v1) before connecting",
+                "error",
+            )
+            self.form_box.setVisible(True)
+            return
         save_credentials(
             self.settings,
             key,
@@ -2711,7 +2857,7 @@ class AgentPanel(QWidget):
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
         if not key and not local:
             self._set_status(
-                "paste your own API key, or press Get key to create one", "error"
+                "paste your own API key, or use the provider key page button", "error"
             )
             self.form_box.setVisible(True)
             self._no_key_help()
@@ -2800,6 +2946,14 @@ class AgentPanel(QWidget):
                 f"{round(m.duration(), 2)} s. Sync offset: {self.context.offset:.3f} s "
                 f"(MF4 time of pack frame 0)."
             )
+        if self.context.code is not None:
+            code = self.context.code
+            text += (
+                f"\nConnected project code: {code.root} at {code.ref_label}"
+                + (f" (commit {code.commit})" if code.commit else "")
+                + ". Use code_search/code_read/code_explain when the question is about "
+                "trigger or inhibit logic."
+            )
         return text
 
     def send(self) -> None:
@@ -2810,8 +2964,16 @@ class AgentPanel(QWidget):
             return
         key, base = normalize_endpoint(self.key_edit.text(), self.base_edit.text())
         local = any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
+        if not base:
+            self._set_status(
+                "enter your own API address in the connection card first", "error"
+            )
+            self.form_box.setVisible(True)
+            return
         if not key and not local:
-            self._set_status("paste your own API key, or press Get key to create one", "error")
+            self._set_status(
+                "paste your own API key, or use the provider key page button", "error"
+            )
             self._no_key_help()
             return
         self.input.clear()

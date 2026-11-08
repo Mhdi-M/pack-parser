@@ -13,7 +13,17 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.7.1 adds a **Plots** tab: choose up to six pack metrics or MF4 signals,
+v0.8.0 adds a **Code** link and stop-distance analysis. Connect the ADAS source
+tree read-only, choose the working tree, a branch, a tag or a commit, and let
+Explain/agent compare code trigger and inhibit references with the MF4 decision
+signals. The pack **Overview** now reports the distance in cm to the nearest
+detected target at the relevant ego stop, with a likely-contact flag. No API address
+is built in any more: every user enters their own OpenAI-compatible endpoint.
+
+The start screen is always shown first; the previous pack is remembered in the
+recent list but is never opened automatically.
+
+v0.7.1 added the **Plots** tab: choose up to six pack metrics or MF4 signals,
 stack them on the recording time axis, follow the frame playhead, zoom with the
 wheel, click/drag to seek and export the view as PNG. It also ships the portable
 `tools/smoke.py` checks so a fresh clone can verify the core, UI, agent and MCP
@@ -141,7 +151,10 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
     a crossing to jump there), **Plot** for the selected rows, plus CSV save of
     the selected rows;
   * **Message** — generic protobuf tree;
-  * **Pack** — overview of the recording;
+  * **Pack** - overview of the recording, including **stop distance (cm)** from
+    the ego origin to the nearest edge of the nearest forward target at the
+    relevant ego stop after motion, the target centre distance, stop frame/time
+    and a likely-contact flag. It uses only pack odometry and object channels;
   * **Compare** — open a second pack: metric table (frames, duration, fps, speed,
     yaw, object counts, pack events), A−B deltas, overlaid speed plot and CSV;
   * **Join** — one row per frame: pack speed/yaw, an optional decoded pack channel
@@ -161,21 +174,21 @@ Above the tabs: **Play/Pause** (Space) for the video replay, and the
 signals (`aeb_aeb_act`, `warning_decision`, `ldw_trigger_side`); without one they
 fall back to the pack's `aeb_flag` channel. Clicking one jumps to its
 first active frame. They are indicators only — the app cannot actuate a car.
-* **Right** — the agent panel. The connection card takes **your own** API key:
-  paste a personal SW Motion token from <https://litellm.sw-motion.cn/> (the
-  **Company** preset) or your free DeepSeek account key (**DeepSeek** preset), add
-  your **name** and press **Connect**. No key is built into the app, so every person
-  connects their own and nothing is shared through the repository. **Get key** opens
-  the right signup/portal page; **Forget key** removes the key from this Windows
-  account. Pressing **Connect** without a key offers both routes. The dot turns
-  green and the header reads **Hello <name>@SWMotion**. The agent then answers
-  general questions, reads every pack value and MF4 signal, and operates the app
-  itself: jump to a frame by index, time, AEB/FCW/LDW, speed, distance or any
-  channel value; switch tabs; play/pause; select or hide objects; open packs and
-  MF4 files; calculate statistics; write reports, CSV, JPEG and event folders.
-  A remembered key (only when **Remember key on this PC** is ticked) connects
-  automatically at startup.
-* **Bottom** — three tabs, each with a centered section title:
+* **Right** — the agent panel. Enter **your own** OpenAI-compatible API address
+  and key, add your **name**, and press **Connect**. No address or key is built
+  into the app, so every person connects their own endpoint and nothing is shared
+  through the repository. The optional **DeepSeek example** fills the public
+  DeepSeek address; **Provider key page** opens the signup page when the address
+  is a known public provider; **Forget key** removes the key from this Windows
+  account. The dot turns green and the header reads **Hello <name>@SWMotion**.
+  The agent then answers general questions, reads every pack value and MF4
+  signal, inspects a connected source tree, and operates the app itself: jump to
+  a frame by index, time, AEB/FCW/LDW, speed, distance or any channel value;
+  switch tabs; play/pause; select or hide objects; open packs and MF4 files;
+  calculate statistics; write reports, CSV, JPEG and event folders. A remembered
+  key (only when **Remember key on this PC** is ticked) connects automatically at
+  startup.
+* **Bottom** — four tabs, each with a centered section title:
   * **Save data** — two centered steps (**1 · What to save**, **2 · Which frames**),
     then **Save data…**, **Open folder** and **Cancel** in one centered row, with a
     live summary of what will be written under the title;
@@ -188,8 +201,16 @@ first active frame. They are indicators only — the app cannot actuate a car.
     progress. Reviews are stored in `<pack>.review.json` next to the recording;
   * **Explain** — **Why flagged?**: choose a window to see the decision signal,
     active samples, ego speed, nearest object and lane margins in plain language,
-    tick **reviewed**, write a note and **Save review**, jump to its frame, or
-    export the **HTML report**.
+    plus the stop distance when the pack reaches zero speed. With a code link it
+    also shows the trigger/inhibit source references and the MF4 values of the
+    signals those references were matched to. Tick **reviewed**, write a note and
+    **Save review**, jump to its frame, or export the **HTML report**;
+  * **Code** — connect the ADAS source tree read-only. **Browse…** chooses the
+    folder, **Version** lists the working tree, branches and tags, and
+    **Connect code** loads the chosen version without changing the checkout.
+    Search the tree, or press **AEB / FCW / LDW** to inspect trigger/inhibit
+    references and the MF4 signals they map to. The same evidence feeds Explain
+    and the agent.
 
 * **Panels** — the left column, the viewer and the agent are one draggable
   splitter; the bottom dock is a second one. Sizes are remembered between
@@ -204,50 +225,40 @@ cache or `PACK_PARSER_CACHE_DIR` to relocate it.
 * **Sessions** — **File → Save view/session…** (Ctrl+Shift+S) writes a plain JSON
   file with the pack, MF4, offset, frame, visible tabs, compare pack, favourites
   and event kinds; **File → Open view/session…** (Ctrl+Shift+O) restores it on
-  another machine. No credentials are ever written. The last state is restored
-  automatically at start-up (`PACK_PARSER_NO_RESTORE=1` disables this).
+  another machine. No credentials are ever written. The app always starts on the
+  start screen: the last pack is offered in the recent list, but it is not opened
+  automatically. Use **Open view/session…** to restore a saved view explicitly.
 
 ### Agent connection
 
-The panel accepts any OpenAI-compatible endpoint. Two presets fill address and
-model:
+The panel accepts any OpenAI-compatible endpoint. **There is no built-in address**
+and no company gateway in the source or the executable: enter the base URL from
+your provider (usually ending in `/v1`) and the matching key. The optional
+**DeepSeek example** button only fills the public `https://api.deepseek.com`
+address; it is not required.
 
-| preset | address | model |
-| --- | --- | --- |
-| **Company** | `http://220.248.29.42:23040/v1` (SW Motion gateway) | `deepseek/deepseek-flash` |
-| **DeepSeek** | `https://api.deepseek.com` | `deepseek-chat` |
-
-Overriding the company preset with `PACKPARSER_AI_BASE` / `PACKPARSER_AI_MODEL` /
-`PACKPARSER_AI_PORTAL` is optional — the defaults work out of the box.
-
-**Each person connects their own key.** Nothing is shipped in the repository or
-the executable. By default neither the key nor the address is written to disk:
-they live in memory for the session and are erased when the app closes. Tick
-**Remember key on this PC** to keep them in that Windows user's `QSettings`
-(HKCU registry) for the next session; the key is never shown in the chat, the
-status line or the greeting. Use **Forget key** before handing the machine to
-someone else, or untick the box (which deletes both stored values immediately). To
-get a key:
-
-| who | where | how |
-| --- | --- | --- |
-| SW Motion staff | <https://litellm.sw-motion.cn/> | sign in, copy **your** token |
-| anyone | <https://platform.deepseek.com/sign_up> | create an account, then a key at `/api_keys` |
+**Each person connects their own key.** By default neither the key nor the
+address is written to disk: they live in memory for the session and are erased
+when the app closes. Tick **Remember key on this PC** to keep them in that
+Windows user's `QSettings` (HKCU registry) for the next session; the key is never
+shown in the chat, the status line or the greeting. Use **Forget key** before
+handing the machine to someone else, or untick the box (which deletes both stored
+values immediately). A public DeepSeek key can be created at
+<https://platform.deepseek.com/sign_up>; other providers have their own key pages.
 
 | button | what it does |
 | --- | --- |
-| **Company** | fills the SW Motion gateway and `deepseek/deepseek-flash` |
-| **DeepSeek** | fills `https://api.deepseek.com` and `deepseek-chat` |
-| **Get key** | opens the portal or signup page for the current address |
+| **DeepSeek example** | fills `https://api.deepseek.com` and `deepseek-chat` |
+| **Provider key page** | opens the signup page when the current address is a known public provider |
 | **Forget key** | clears the key from this Windows account and disconnects |
 | **Remember key on this PC** | off by default; stores key+address for the next session |
-| **Connect** | verifies the address, key and model; with no key it offers both routes |
+| **Connect** | verifies the address, key and model; with no key it explains how to get one |
 
 | field | meaning |
 | --- | --- |
-| address | API base, e.g. `https://api.deepseek.com` (a `/v1` suffix is fine) |
+| address | your OpenAI-compatible API base, e.g. `https://api.deepseek.com` (a `/v1` suffix is fine) |
 | key | the API key (`sk-...`); `Bearer ` prefixes and quotes are stripped |
-| model | `deepseek-chat` (tools), `deepseek-reasoner`, or a gateway name such as `deepseek/deepseek-flash` |
+| model | provider model name, e.g. `deepseek-chat` (tools) or `deepseek-reasoner` |
 | name | shown as `Hello <name>@SWMotion`; defaults to the Windows account name (`PACKPARSER_USER` overrides) |
 
 If you paste the **address** into the key field by mistake, the panel moves it to
@@ -260,8 +271,8 @@ the key and address in that Windows user's `QSettings` only — never in the rep
 for the next session, and unticking it deletes them. The name and model are kept
 as preferences. After a successful probe the dot is green and the header reads
 `Hello <name>@SWMotion`, with the model and endpoint on the line below. Responses
-that are HTML (a web page instead of API JSON) are rejected, so the SPA portal
-cannot be mistaken for a working API.
+that are HTML (a web page instead of API JSON) are rejected, so a web page cannot
+be mistaken for a working API.
 
 The agent drives the app through tools — ask for the action instead of doing the
 clicks yourself:
@@ -286,6 +297,8 @@ clicks yourself:
 | “how long has object 12 been visible?” | `track_history(uid=12)` |
 | “run this folder through event detection” | `batch_detect(folder=..., out_csv=...)` |
 | “save/restore this view” | `save_view(path)`, `load_view(path)` |
+| “why did Fcw not trigger — what inhibits it?” | `code_explain(kind="FCW", start=..., end=...)` |
+| “distance when the car stopped” | `stop_distance()` |
 
 `where` keys: `speed_kph` / `speed_mps` (± tolerance),
 `speed_kph_min` / `speed_kph_max`, `distance_m` (± tolerance),
@@ -304,6 +317,31 @@ least two samples and be separated from the next by at least 500 ms.
 `find_frames` also returns `total` (all matches), `count` (the requested page)
 and `truncated`, so “how many frames match?” stays answerable even when the list
 is paged.
+
+### Project code link
+
+The **Code** tab connects a local ADAS source tree to the app. It is strictly
+read-only: the working tree, branches, tags and commits are read with
+`git ls-tree` / `git grep` / `git show`, so choosing a version never runs a
+checkout, build or modification in your repository.
+
+* **Browse…** selects the repository root.
+* **Version** lists the working tree (untracked files included), local branches
+  and tags. Choosing one reloads the inspector at that ref.
+* **Connect code** validates the folder and makes the version available to
+  Explain and the agent.
+* **Search** finds any text or regular expression in the selected version.
+* **AEB / FCW / LDW** extracts code references with trigger/inhibit vocabulary,
+  maps identifiers to MF4 channel names that actually exist in the loaded
+  recording, and compares their values at the event window. When no signal can
+  be mapped it says so instead of inventing a condition.
+
+The Explain tab then shows a **Code check** section: the verdict, the
+`path:line` trigger and inhibition references, and the matched MF4 signal values.
+If an inhibitor mapped from the code is active, Explain reports that explicitly;
+otherwise it reports the active trigger signal or that no matched trigger was
+active in the window. Signal names and code identifiers differ between projects,
+so the mapping is heuristic and is presented as evidence, not as a hidden rule.
 
 ### Events and the two clocks
 
@@ -401,7 +439,8 @@ MF4 tools: `mf4_open`, `mf4_info`, `mf4_signals`, `mf4_objects`, `mf4_events`,
 
 Workflow tools: `auto_align`, `derived_signal`, `export_html_report`,
 `batch_detect`, `save_view`, `load_view`, `signal_crossings`, `explain_event`,
-`compare_packs`, `review_event`.
+`stop_distance`, `compare_packs`, `review_event`. The read-only source link adds
+`code_open`, `code_versions`, `code_search`, `code_read` and `code_explain`.
 
 Typical flow: `pack_open` → `pack_info` → `pack_objects` / `pack_channel` at a
 frame → `get_image` for the camera preview. With an MF4: `mf4_open` →
@@ -532,6 +571,10 @@ packparser/
   channels.py      channel name -> message type, payload decode, lane/ego/event adapters
   objects.py       PackBox: pixel rect + pixel size + 3D corners + ego geometry
   mf4.py           MDF recording: signals, object boxes, event detection
+  code_link.py     read-only git source link: versions, search, trigger/inhibit
+                   evidence and MF4 signal matching
+  stop_distance.py pack-native stop/target distance (cm) and contact flag
+  explain.py       plain-language event explanation (MF4 + optional code link)
   plot_data.py     Qt-free plot-ready series (pack metrics, MF4 samples, decimation)
   event_export.py  per-event folders (frames + signals.csv + objects.csv)
   export.py        channel + frame selection export with manifest
@@ -539,7 +582,9 @@ packparser/
   cli.py           command line
   mcp_server.py    MCP stdio server (pack + MF4 tools)
   resources/       application icon (camera with a car in the lens)
-  ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots, events, agent)
+  ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots,
+                   events, code link, explain, agent)
+guide.txt          user guide: install, use, plots, code link, API setup
 launcher.py        entry point of the packaged app (+ --selftest)
 Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
@@ -568,3 +613,9 @@ and also covers the plots tab, agent tools and MCP server.
 1. Decode the per-message index table (offset/size/timestamp per channel).
 2. Identify `adas_function_info` (lane/trajectory wrapper) to expose pack-native LDW.
 3. Optional: full-resolution frames if a recording ever stores them.
+
+---
+
+This application is reserved by SWM company.
+
+Made by Mehdi Moosaviun.

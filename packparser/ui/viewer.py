@@ -324,6 +324,24 @@ class Overview(QWidget):
             ("channels", str(s["channels"])),
             ("image bytes", f"{s['image_bytes']:,}"),
         ]
+        try:
+            stop = pack.stop_distance()
+        except Exception:  # noqa: BLE001
+            stop = {}
+        if stop.get("found"):
+            target = stop.get("target") or {}
+            rows += [
+                ("stop distance (cm)", str(stop.get("stop_distance_cm"))),
+                ("target centre (cm)", str(stop.get("distance_cm"))),
+                ("stop target", f"{target.get('label', 'target')} "
+                                 f"({target.get('type', '')})"),
+                ("stop frame", f"{stop.get('stop_frame')} "
+                               f"({stop.get('stop_time_s')} s)"),
+                ("stop result", "likely contact" if stop.get("likely_impact")
+                               else "no contact detected"),
+            ]
+        elif stop.get("reason"):
+            rows.append(("stop distance (cm)", f"n/a — {stop['reason']}"))
         rows += [(f"channel: {c.name}", f"{c.count} frames") for c in pack.channels()[:40]]
         self.table.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):

@@ -58,6 +58,15 @@ def _selftest(argv: list[str]) -> int:
     except Exception as exc:  # noqa: BLE001
         ok = False
         lines.append(f"plots failed: {type(exc).__name__}: {exc}")
+    try:
+        from packparser.code_link import CodeProject, connect_code  # noqa: F401
+        from packparser.stop_distance import stop_target_distance  # noqa: F401
+
+        assert CodeProject is not None and stop_target_distance is not None
+        lines.append("code link + stop distance ok")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"code link + stop distance failed: {type(exc).__name__}: {exc}")
     pack_target = next((a for a in argv[1:] if a.lower().endswith(".pack")), None)
     if pack_target and Path(pack_target).exists():
         try:
@@ -76,6 +85,16 @@ def _selftest(argv: list[str]) -> int:
                 f"events ok: AEB {counts.get('AEB', 0)} frames, "
                 f"FCW {counts.get('FCW', 0)} frames"
             )
+            stop = pack.stop_distance()
+            if stop.get("found"):
+                lines.append(
+                    f"stop ok: frame {stop.get('stop_frame')}, "
+                    f"{stop.get('stop_distance_cm')} cm edge / "
+                    f"{stop.get('distance_cm')} cm centre, "
+                    f"contact={bool(stop.get('likely_impact'))}"
+                )
+            else:
+                lines.append(f"stop: {stop.get('reason', 'unavailable')}")
             if not boxes:
                 ok = False
                 lines.append("pack failed: no boxes decoded")

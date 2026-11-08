@@ -1,0 +1,234 @@
+PACK PARSER - USER GUIDE
+=======================
+
+Pack Parser reads Matrix Client .pack recordings and optional ASAM MDF4 (.mf4)
+measurements. It decodes camera frames, objects, lanes, ego motion and pack
+flags on its own; no Matrix Client or vendor SDK is required.
+
+The application does not open the previous recording automatically. Start on
+the start screen, choose a .pack file (or a folder of packs), and open it.
+
+
+1. INSTALL AND START
+--------------------
+
+Windows executable:
+  - Double-click "Pack Parser.exe".
+  - The executable is self-contained; no Python installation is needed.
+
+From source (Python 3.10 or newer):
+  py -3.12 -m pip install -e ".[ui,mf4,dev]"
+  py -3.12 -m packparser.ui.app
+
+Command line:
+  pack-parser --help
+  pack-parser-mcp          (MCP server over stdio)
+  pack-parser-ui           (desktop app)
+
+A pack is a recording made by the Matrix Client. An MF4 is optional. Without an
+MF4, pack-native objects, lanes, ego data, plots and pack AEB/FCW flags still
+work. With an MF4, the authoritative AEB/FCW/LDW decision windows, the signal
+browser, event review, signal plots and stop analysis comparisons become
+available.
+
+
+2. OPENING DATA
+---------------
+
+  - Start screen: Open pack, Open folder, drag and drop, or a recent file.
+  - MF4: use Load MF4 in the left panel, the Events tab, or drag it onto the
+    viewer. The app computes the pack-to-MF4 clock offset automatically.
+  - The recent list remembers paths only; it never opens a pack on startup.
+  - Saved views/sessions can be restored explicitly with Open view/session.
+
+
+3. MAIN WINDOW
+--------------
+
+Left side:
+  - Channels: every channel named in the recording header and its frame count.
+  - Frames: every frame with camera-image and protobuf sizes.
+  - MF4: filter and tick measurement signals for export.
+
+Center tabs:
+  - Camera: zoom/pan, fit, frame stepping, pack boxes over the image, click to
+    select an object. The timeline above the slider shows speed, AEB/FCW/LDW
+    windows and the playhead; click or drag it to seek.
+  - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
+    objects, lanes, flags), with filtering.
+  - Objects: object table, selection and hide/show.
+  - BEV: top view with boxes, lanes and the selected object.
+  - 3D: perspective view with ego, lanes and speed.
+  - Signals: MF4 signal browser and values.
+  - Message: decoded protobuf tree for the current frame.
+  - Pack: recording overview. It includes the stop-distance result when the
+    pack contains odometry speed and object geometry.
+  - Compare: open a second pack and compare metrics, speed and events.
+  - Join: one row per frame with pack values and selected MF4 signals; CSV.
+  - Plots: up to six pack metrics or MF4 signals on one time axis.
+
+Bottom dock:
+  - Save data: objects, lanes, ego, channels, message tree or a frame image as
+    CSV/JSON/PNG.
+  - Events: MF4-detected AEB/FCW/LDW windows with jump-to-frame and review.
+  - Explain: why an event was flagged, decision signal, ego motion, lead object,
+    lane margins, stop distance, and (when connected) code evidence.
+  - Code: read-only project source link for trigger/inhibit analysis.
+
+Right side:
+  - Agent: your own OpenAI-compatible assistant with tools over the open pack,
+    the MF4 and an optionally connected source tree.
+
+
+4. PLOTS
+--------
+
+Open the Plots tab, tick pack metrics and/or MF4 signals, and press Plot. The
+view follows the frame playhead. Use the mouse wheel to zoom, click or drag to
+seek, and Save PNG to export the current view. Pack metrics work without an
+MF4. The Plot button in the Signals tab sends selected signals to the Plots tab.
+
+
+5. STOP DISTANCE
+----------------
+
+The Pack overview reports the distance in centimetres between the ego vehicle
+and the nearest forward detected target when the ego speed reaches zero after
+moving. It shows:
+  - the stop frame and time;
+  - the target label/class;
+  - the stop distance (nearest edge from the ego origin to the target box);
+  - the target centre distance;
+  - "likely contact" or "no contact detected".
+
+If a recording contains several stops, the app uses the last stop that has a
+detected forward target and keeps the full stop list in the result. The value is
+computed only from pack odometry and object channels. The nearest-edge value is
+the best available clearance estimate; the centre distance is also shown so the
+measurement is unambiguous. If the pack has no odometry, no object channel, or
+the vehicle never stops, the app says why instead of showing a made-up number.
+The same result is available to the agent and MCP through the stop_distance
+tool.
+
+
+6. CONNECTING PROJECT CODE
+--------------------------
+
+Use the Code tab to connect the ADAS source tree. The link is read-only: the app
+reads the working tree or a chosen branch, tag or commit with git commands. It
+never checks anything out, builds, edits or changes your repository.
+
+  1. Press Browse and select the repository root.
+  2. Choose a version:
+       - Working tree (current files, including untracked files)
+       - a local branch
+       - a tag
+       - HEAD or another commit ref (the selector lists branches and tags)
+  3. Press Connect code. The status line shows the folder, version and commit.
+
+Choosing another version reloads the inspector without touching the checkout.
+Search finds text or a regular expression. The AEB, FCW and LDW buttons extract
+code references that mention the event and trigger/inhibit vocabulary, map
+identifiers to MF4 channel names that actually exist in the loaded recording,
+and compare their values in an event window.
+
+The Explain tab then shows a Code check section with:
+  - a verdict: active trigger, active inhibitor, no matched signal, or no code
+    reference found;
+  - path:line trigger references;
+  - path:line inhibition references;
+  - matched MF4 signals and their values/range at the trigger.
+
+Source layouts differ between projects, so the mapping is heuristic evidence,
+not a hidden rule. When no MF4 signal can be matched, the report says so instead
+of inventing a condition. If no code is connected, Explain still works using the
+MF4 decision signals and pack data.
+
+Ask the agent things such as:
+  - "Why did AEB trigger?"
+  - "Why did FCW not trigger? Which inhibition in the code is active?"
+  - "Compare the LDW trigger condition with the MF4 at the selected event."
+
+The agent tools are code_info, code_versions, code_search, code_read and
+code_explain. The MCP server exposes code_open, code_versions, code_search,
+code_read and code_explain.
+
+
+7. AGENT / API SETUP
+--------------------
+
+The app ships with no API address and no API key. Every user connects their own
+OpenAI-compatible endpoint.
+
+  1. Open the agent card on the right.
+  2. Enter the API base address from your provider, usually ending in /v1.
+  3. Enter the matching API key.
+  4. Enter your name (used for the greeting).
+  5. Press Connect.
+
+The optional DeepSeek example button only fills the public address
+https://api.deepseek.com and the deepseek-chat model. It does not create an
+account or a key. Provider key page opens the signup page when the current
+address is a known public provider.
+
+Privacy:
+  - By default the key and address live in memory for the session only.
+  - Tick Remember key on this PC to save them in that Windows user's QSettings.
+  - Forget key removes them and disconnects.
+  - The key is never shown in the chat, status line or greeting.
+  - Nothing is written into the repository or the executable.
+
+The agent can read pack and MF4 values, run tools, inspect connected source,
+move the viewer, switch tabs, select objects, run conditions and write files.
+General questions are allowed even when no pack is open.
+
+
+8. EVENTS AND REVIEW
+--------------------
+
+With an MF4 loaded, Events uses the MF4 safety-decision signals as the
+authoritative source (AEB, FCW, LDW). Without an MF4 it falls back to the pack
+flags. Each row can jump to its frame. Explain shows the evidence in plain
+language. Tick reviewed, write a note and Save review to keep the note next to
+the pack. An HTML report can be exported from Explain or the toolbar.
+
+Exports:
+  - Save data: CSV/JSON/PNG of the current selection or frame.
+  - event_export: one folder per event with frames, signals.csv and objects.csv.
+  - HTML report for the reviewed event set.
+  - Plots: PNG of the current plot view.
+
+MF4 signal names and pack channel names are shown exactly as recorded, so an
+export can be traced back to the measurement.
+
+
+9. TESTING AND TROUBLESHOOTING
+------------------------------
+
+Run the portable checks without private data:
+  py -3.12 -m pytest -q
+  py -3.12 tools\smoke.py
+
+Frozen build self-test:
+  "Pack Parser.exe" --selftest "D:\path\to\recording.MF4"
+  Get-Content "$env:TEMP\pack-parser-selftest.txt"
+
+Common cases:
+  - No API address: enter your provider base URL (often .../v1).
+  - HTTP 404: try adding or removing the /v1 suffix.
+  - HTTP 401: the key is rejected; create/copy a new key.
+  - HTTP 429: rate limit; wait or use another model.
+  - No code evidence: connect the repository in the Code tab and load an MF4;
+    some projects do not use the exact signal identifiers the matcher looks for.
+  - No stop distance: the pack lacks odometry/object geometry or the ego never
+    reached zero speed after moving.
+
+For source details, see README.md, notes/container.md and the tests folder.
+
+
+10. NOTICE
+----------
+
+This application is reserved by SWM company.
+
+Made by Mehdi Moosaviun.

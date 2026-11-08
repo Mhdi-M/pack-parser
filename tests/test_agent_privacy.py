@@ -65,20 +65,32 @@ class RepoPrivacyTests(unittest.TestCase):
 
     def test_endpoint_constants_hold_no_key(self):
         for value in (
-            agent.COMPANY_BASE,
-            agent.COMPANY_MODEL,
-            agent.COMPANY_PORTAL,
             agent.PUBLIC_BASE,
             agent.PUBLIC_MODEL,
             agent.PUBLIC_SIGNUP,
             agent.PUBLIC_KEYS,
+            agent.DEFAULT_BASE,
         ):
             self.assertNotIn("sk-", value)
             self.assertNotIn("Bearer", value)
 
-    def test_company_uses_the_litellm_portal(self):
-        self.assertIn("litellm.sw-motion.cn", agent.COMPANY_PORTAL)
-        self.assertTrue(agent.COMPANY_PORTAL.endswith("/"))
+    def test_no_built_in_api_address(self):
+        self.assertEqual("", agent.DEFAULT_BASE)
+
+    def test_private_gateway_is_not_committed(self):
+        # Build the needle at runtime so this test file itself never contains
+        # the private address that it is checking for.
+        needles = ["220.248.29." + "42", "litellm." + "sw-motion.cn"]
+        hits = []
+        for path in repo_text_files():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for needle in needles:
+                if needle in text:
+                    hits.append(f"{path.relative_to(ROOT)}: {needle}")
+        self.assertEqual([], hits, "remove private API addresses from the repository")
 
     def test_free_deepseek_signup_pages(self):
         self.assertTrue(agent.PUBLIC_SIGNUP.startswith("https://platform.deepseek.com/"))
@@ -86,20 +98,13 @@ class RepoPrivacyTests(unittest.TestCase):
 
 
 class SignupUrlTests(unittest.TestCase):
-    def test_company_addresses_go_to_the_portal(self):
-        for base in (
-            agent.COMPANY_BASE,
-            "https://litellm.sw-motion.cn/",
-            "http://220.248.29.42:23040/v1",
-        ):
-            self.assertEqual(agent.COMPANY_PORTAL, agent.signup_url(base))
-
     def test_deepseek_addresses_go_to_the_free_signup(self):
         for base in (agent.PUBLIC_BASE, "https://api.deepseek.com/v1"):
             self.assertEqual(agent.PUBLIC_SIGNUP, agent.signup_url(base))
 
     def test_unknown_provider_has_no_shortcut(self):
         self.assertEqual("", agent.signup_url("https://example.invalid/v1"))
+        self.assertEqual("", agent.signup_url(""))
 
 
 class NormalizeEndpointTests(unittest.TestCase):
@@ -110,10 +115,10 @@ class NormalizeEndpointTests(unittest.TestCase):
 
     def test_url_pasted_into_the_key_box_becomes_the_base(self):
         key, base = agent.normalize_endpoint(
-            "https://litellm.sw-motion.cn/", agent.DEFAULT_BASE
+            "https://api.example.invalid/v1/", agent.DEFAULT_BASE
         )
         self.assertEqual("", key)
-        self.assertEqual("https://litellm.sw-motion.cn", base)
+        self.assertEqual("https://api.example.invalid/v1", base)
 
     def test_trims_trailing_slash_and_chat_suffix(self):
         _, base = agent.normalize_endpoint(
@@ -121,9 +126,9 @@ class NormalizeEndpointTests(unittest.TestCase):
         )
         self.assertEqual("https://api.deepseek.com/v1", base)
 
-    def test_empty_base_falls_back_to_the_company_gateway(self):
+    def test_empty_base_stays_empty_for_the_user_to_fill(self):
         _, base = agent.normalize_endpoint("k", "")
-        self.assertEqual(agent.DEFAULT_BASE, base)
+        self.assertEqual("", base)
 
 
 class ProbeTests(unittest.TestCase):

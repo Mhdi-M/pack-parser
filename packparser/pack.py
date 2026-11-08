@@ -78,6 +78,7 @@ class Pack:
     _objects: dict[int, list[PackBox]] = field(default_factory=dict)
     _event_counts: dict[str, int] | None = None
     _source_size: tuple[float, float] | None = None
+    _stop_distance: dict | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -313,6 +314,18 @@ class Pack:
                     counts[kind] = counts.get(kind, 0) + 1
         self._event_counts = counts
         return counts
+
+    def stop_distance(self) -> dict:
+        """Distance to the nearest detected target when the ego stops.
+
+        The analysis is pack-native (odometry speed and object channels) and is
+        cached because it walks every frame once.
+        """
+        if self._stop_distance is None:
+            from .stop_distance import stop_target_distance
+
+            self._stop_distance = stop_target_distance(self)
+        return self._stop_distance
 
     # -- timing -------------------------------------------------------------
 
