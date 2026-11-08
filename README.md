@@ -10,7 +10,7 @@ what the pack cannot give: named signals, bounding boxes and AEB/FCW/LDW events.
 
 ## Status
 
-v0.2 reads the container, everything that is currently understood, and the MF4:
+v0.3 reads the container, the MF4, and adds the replay/analysis views:
 
 | data | status |
 | --- | --- |
@@ -22,6 +22,7 @@ v0.2 reads the container, everything that is currently understood, and the MF4:
 | protobuf schema (field names/types) | **not available** — the descriptor set is not in the pack |
 | MF4 signals | **decoded** via `asammdf` — 5240 channels in the reference recording |
 | MF4 bounding boxes | **decoded** — `fusion_pro_object_list.objects._N_.*` (class, length, width, position, corners) |
+| MF4 ego motion and lanes | **decoded** — `sm_req_ego_motion.velocity.x.value` (m/s), `sm_req_ldw_lane_model.left_boundary` / `right_boundary` (`poly_line.c0..c3`) |
 | MF4 events | **decoded** — AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side` |
 | box labels | **inferred** from geometry — the file has no value-to-text table (see below) |
 
@@ -73,18 +74,30 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (load a measurement, filter 5240 signals, tick the ones to export).
-* **Center** — five tabs:
+* **Center** — seven tabs:
   * **Camera** — zoom/pan, fit, frame stepping, timeline;
-  * **Objects** — the bounding boxes at the current frame's MF4 time (id, class,
-    inferred label, length × width, distance, heading);
-  * **BEV** — top-down drawing of the same boxes with labels and sizes;
+  * **Objects** — bounding boxes at the current frame's MF4 time (id, class,
+    inferred label, size in cm, distance, heading). Click a row or a box to
+    select it; untick **show** to hide it; **Show/Hide all boxes** above;
+  * **BEV** — top view: lane boundaries, ego speed, LD margins, boxes with
+    sizes and distance, click-to-select;
+  * **3D** — perspective view: ego, lane ribbon, boxes with size in cm and
+    distance, speed;
+  * **Signals** — every MF4 channel (CAN-parser style) with its value at the
+    current time, a filter, "only non-zero" and save to CSV;
   * **Message** — generic protobuf tree;
   * **Pack** — overview of the recording.
+
+Above the tabs: **Play/Pause** (Space) for the video replay, and the
+**AEB / FCW / LDW** buttons. They light up when the MF4 reports that event active
+at the current time; clicking one jumps to its first frame. They are indicators
+only — the app cannot actuate a car.
 * **Right** — an OpenAI-compatible assistant (DeepSeek by default). Fill **address**
   (`https://api.deepseek.com`, or any gateway) and **key**, then ask anything:
   general questions work with no pack open, and with a pack/MF4 loaded the agent
-  inspects frames, channels, boxes, detects events, runs exports and can move the
-  viewer to a frame. A saved key connects automatically at startup.
+  inspects frames, channels, boxes and lanes, reads ego speed, searches signal
+  values, detects events, runs exports, and can move the viewer, jump to an event
+  and change the sync offset. A saved key connects automatically at startup.
 * **Bottom** — two tabs:
   * **Save data** — choose data (camera / messages / opaque blocks), choose frames
     (all / current / range), then **Save...**;
@@ -210,6 +223,19 @@ the observed geometry and marked as such in the UI:
 | 4 | 3.8 m × 1.8 m | `large-veh` |
 | 5 | 1.4–1.55 m × 0.46 m | `ped/bike` |
 | 3 | no geometry | `unknown` |
+
+Ego motion and lanes:
+
+| quantity | signal | notes |
+| --- | --- | --- |
+| ego speed | `sm_req_ego_motion.velocity.x.value` | m/s (4.97 → 17.9 km/h) |
+| ego accel | `sm_req_ego_motion.acceleration.x.value`, fallback `sm_req_can_in_chassis.lng_accel_val` | m/s² |
+| lane boundaries | `sm_req_ldw_lane_model.left_boundary.*` / `right_boundary.*` | `poly_line.c0..c3`, confidence, long_start/end |
+| fallback lanes | `fusion_req_j3_lane.lka_left_lane_b.*` / `lka_right_lane_b.*` | `lane_model_c0..c3` |
+
+Lane polynomial: `y(x) = c0 + c1·x + c2·x² + c3·x³`, `x` = metres ahead,
+`y` = metres left. Boundaries with confidence < 20, an all-zero polynomial or a
+range shorter than 5 m are skipped. LD margin = `|c0| - 0.9 m` (ego half width).
 
 Event sources (first match wins):
 

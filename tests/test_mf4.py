@@ -53,6 +53,20 @@ def build_mf4(path: Path) -> None:
         add(f"fusion_pro_object_list.objects._0_.geometry.shape_points._{k}_.pos_y",
             np.full(len(t), py))
 
+    # ego motion
+    add("sm_req_ego_motion.velocity.x.value", np.full(len(t), 5.0), "m/s")
+    # lane boundaries: left at +1.75 m, right at -1.75 m, both with a little curvature
+    for side, c0, conf, end in (("left_boundary", 1.75, 90.0, 40.0),
+                                ("right_boundary", -1.75, 80.0, 30.0)):
+        root = f"sm_req_ldw_lane_model.{side}"
+        add(f"{root}.poly_line.c0", np.full(len(t), c0), "m")
+        add(f"{root}.poly_line.c1", np.full(len(t), 0.01))
+        add(f"{root}.poly_line.c2", np.full(len(t), 1e-4))
+        add(f"{root}.poly_line.c3", np.zeros(len(t)))
+        add(f"{root}.confidence", np.full(len(t), conf))
+        add(f"{root}.general.long_start_dist", np.zeros(len(t)))
+        add(f"{root}.general.long_end_dist", np.full(len(t), end))
+
     mdf.append(signals, common_timebase=True)
     mdf.save(str(path), overwrite=True)
     mdf.close()
@@ -115,6 +129,41 @@ class SyntheticMf4Tests(unittest.TestCase):
         self.assertEqual(snap["sm_pro_state_machine_can_out.aeb_aeb_act"], 1)
         self.assertAlmostEqual(
             snap["fusion_pro_object_list.objects._0_.geometry.length"], 4.6
+        )
+
+    def test_ego_at(self):
+        ego = self.mf4.ego_at(1.5)
+        self.assertAlmostEqual(ego["speed_mps"], 5.0, places=3)
+        self.assertAlmostEqual(ego["speed_kph"], 18.0, places=1)
+
+    def test_lanes_at_and_margins(self):
+        lanes = self.mf4.lanes_at(1.5)
+        self.assertEqual({lane["side"] for lane in lanes}, {"left", "right"})
+        for lane in lanes:
+            self.assertGreaterEqual(len(lane["points"]), 2)
+            # sampled points follow the polynomial
+            x, y = lane["points"][1]
+            expected = lane["c0"] + 0.01 * x + 1e-4 * x * x
+            self.assertAlmostEqual(y, expected, places=6)
+        right = next(lane for lane in lanes if lane["side"] == "right")
+        self.assertLessEqual(right["points"][-1][0], 30.0)
+        margins = self.mf4.lane_margins(lanes)
+        self.assertAlmostEqual(margins["left_m"], 0.85, places=2)
+        self.assertAlmostEqual(margins["right_m"], 0.85, places=2)
+
+    def test_active_events(self):
+        self.assertTrue(self.mf4.active_events(1.5)["AEB"])
+        self.assertFalse(self.mf4.active_events(3.0)["AEB"])
+        windows = self.mf4.event_windows()
+        self.assertEqual(len(windows["AEB"]), 1)
+        self.assertEqual(windows["FCW"], [])
+
+    def test_units_are_captured(self):
+        self.assertAlmostEqual(
+            self.mf4.value_at("sm_req_ego_motion.velocity.x.value", 1.5), 5.0
+        )
+        self.assertEqual(
+            self.mf4.unit("sm_req_ego_motion.velocity.x.value"), "m/s"
         )
 
 

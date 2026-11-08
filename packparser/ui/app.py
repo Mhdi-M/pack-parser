@@ -349,6 +349,8 @@ class MainWindow(QMainWindow):
         self.viewer.frameChanged.connect(self._on_frame_changed)
         self.viewer.frameChanged.connect(self.agent.set_current_frame)
         self.agent.context.on_show_frame = self.viewer.set_frame
+        self.agent.context.on_set_offset = self.set_offset
+        self.agent.context.on_show_event = self.viewer._jump_event
         self.viewer.mf4Requested.connect(self.pick_mf4)
         self.left.mf4.loadRequested.connect(self.pick_mf4)
         self.events_panel.loadRequested.connect(self.pick_mf4)
@@ -753,6 +755,7 @@ class MainWindow(QMainWindow):
             if thread is not None and thread.isRunning():
                 thread.requestInterruption()
                 thread.wait(2000)
+        self.viewer.signals.stop_loading()
         if self.mf4 is not None:
             self.mf4.close()
             self.mf4 = None

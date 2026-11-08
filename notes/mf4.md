@@ -70,6 +70,25 @@ There is no value table, so the labels come from the measured geometry:
 
 Treat the names as hints; the class number is always shown next to them.
 
+## Ego motion and lanes
+
+| quantity | signal | notes |
+| --- | --- | --- |
+| ego speed | `sm_req_ego_motion.velocity.x.value` | m/s (4.97 → 17.9 km/h); `.y` is lateral |
+| ego accel | `sm_req_ego_motion.acceleration.x.value`, fallback `sm_req_can_in_chassis.lng_accel_val` | m/s² |
+| lane boundaries | `sm_req_ldw_lane_model.left_boundary.*` / `right_boundary.*` | ISO 11270 polynomial |
+| j3 fallback lanes | `fusion_req_j3_lane.lka_left_lane_b.*` / `lka_right_lane_b.*` | `lane_model_c0..c3` (same convention) |
+
+Lane polynomial: `y(x) = c0 + c1·x + c2·x² + c3·x³`, `x` = distance ahead (m),
+`y` = lateral offset (m, positive to the left). Each boundary also carries
+`confidence` (0–100), `general.long_start_dist` and `general.long_end_dist`
+(the drawn range), so a boundary is skipped when confidence < 20, the polynomial
+is all zeros, or the range is shorter than 5 m.
+
+Reference sample at 26.7 s: left `c0 = 1.575`, right `c0 = -1.898`
+(lane ≈ 3.47 m wide), confidence 83, end 37.5 m, ego 17.9 km/h.
+LD margin = `c0 - 0.9 m` (ego half width); left 0.67 m / right 1.00 m.
+
 ## Events
 
 | kind | primary signal | observed |
@@ -120,4 +139,5 @@ AEB → frame 177.
 | `objects_at(t)` cached | ≈ 2 ms |
 | `detect_events()` | ≈ 0.02 s |
 | `load_all()` (5240 channels) | ≈ 25 s |
+| Signals tab (first open) | background load, paused while the video plays |
 | export of 2 events (with load_all) | ≈ 27 s |

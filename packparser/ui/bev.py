@@ -1,14 +1,15 @@
-"""Bird's-eye view and object table for the MF4 object list."""
+"""Bird's-eye view, 3D-ish scene, object table and event indicator buttons."""
 
 from __future__ import annotations
 
-import math
-
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QHBoxLayout,
     QHeaderView,
+    QLabel,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QWidget,
@@ -26,9 +27,64 @@ CLASS_COLORS = {
     5: "#f97362",
 }
 
+#: Typical height per class, only used for the 3D picture.
+CLASS_HEIGHT = {0: 1.6, 1: 1.5, 2: 1.6, 3: 1.2, 4: 2.9, 5: 1.7}
+
+EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
+
+
+class EventBar(QWidget):
+    """AEB / FCW / LDW indicators: lit when the MF4 says they are active."""
+
+    jumpRequested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.buttons: dict[str, QPushButton] = {}
+        for kind in ("AEB", "FCW", "LDW"):
+            btn = QPushButton(kind)
+            btn.setCheckable(False)
+            btn.setMinimumWidth(64)
+            btn.setToolTip(f"Jump to the first {kind} occurrence in the pack")
+            btn.clicked.connect(lambda _=False, k=kind: self.jumpRequested.emit(k))
+            lay.addWidget(btn)
+            self.buttons[kind] = btn
+        self.lbl = QLabel("no MF4")
+        self.lbl.setObjectName("muted")
+        lay.addSpacing(8)
+        lay.addWidget(self.lbl)
+        lay.addStretch(1)
+        self._last_state: dict | None = None
+        self.set_state({}, {})
+
+    def set_state(self, active: dict, counts: dict) -> None:
+        state = {k: (bool(active.get(k)), counts.get(k, 0)) for k in self.buttons}
+        if state == self._last_state:
+            return
+        self._last_state = state
+        for kind, btn in self.buttons.items():
+            on, count = state[kind]
+            colour = EVENT_COLORS[kind]
+            btn.setText(f"{kind} ({count})" if count else kind)
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {colour}; color: #0b0f14; font-weight: 600; }}"
+                if on else
+                f"QPushButton {{ border: 1px solid {colour}; color: {colour}; }}"
+            )
+            btn.setToolTip(
+                f"Jump to the first {kind} occurrence in the pack"
+                + (" — active at this moment" if on else "")
+            )
+            btn.setEnabled(count > 0)
+
 
 class BevWidget(QWidget):
-    """Top-down view: ego at the origin, boxes from the MF4 object list."""
+    """Top-down view: ego at the origin, lanes, boxes from the MF4 object list."""
+
+    objectClicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -36,29 +92,59 @@ class BevWidget(QWidget):
         self.boxes: list = []
         self.mf4_time: float | None = None
         self.note = "no MF4 loaded"
-        self.subtitle = ""
+        self.lanes: list = []
+        self.ego: dict = {}
+        self.margins: dict = {}
+        self.active: dict = {}
+        self.selected_id: int | None = None
+        self.hidden_ids: set[int] = set()
+        self._hit: list[tuple[int, QPolygonF]] = []
 
     def clear(self) -> None:
         self.boxes = []
         self.mf4_time = None
         self.note = "no MF4 loaded"
-        self.subtitle = ""
+        self.lanes = []
+        self.ego = {}
+        self.margins = {}
+        self.active = {}
+        self._hit = []
         self.update()
 
-    def set_objects(self, boxes: list, mf4_time: float | None, note: str = "") -> None:
+    def set_scene(self, boxes: list, mf4_time: float | None, note: str = "",
+                  lanes=None, ego=None, margins=None, active=None) -> None:
         self.boxes = boxes
         self.mf4_time = mf4_time
         self.note = note or ("no objects at this time" if not boxes else "")
+        self.lanes = lanes or []
+        self.ego = ego or {}
+        self.margins = margins or {}
+        self.active = active or {}
         self.update()
 
-    # -- transform ---------------------------------------------------------
+    def set_selected(self, object_id: int | None) -> None:
+        self.selected_id = object_id
+        self.update()
+
+    def set_hidden(self, ids: set[int]) -> None:
+        self.hidden_ids = set(ids)
+        self.update()
+
+    # -- helpers -----------------------------------------------------------
 
     def _ranges(self) -> tuple[float, float, float]:
         x_max = 50.0
-        y_abs = 12.0
+        y_abs = 8.0
         for b in self.boxes:
+            if b.object_id in self.hidden_ids:
+                continue
             x_max = max(x_max, b.dist_x + b.length / 2 + 8)
-            y_abs = max(y_abs, abs(b.dist_y - b.width / 2) + 4, abs(b.dist_y + b.width / 2) + 4)
+            y_abs = max(y_abs, abs(b.dist_y - b.width / 2) + 3,
+                        abs(b.dist_y + b.width / 2) + 3)
+        for lane in self.lanes:
+            for x, y in lane["points"]:
+                x_max = max(x_max, x + 4)
+                y_abs = max(y_abs, abs(y) + 2)
         return -10.0, x_max, y_abs
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -68,15 +154,13 @@ class BevWidget(QWidget):
 
         margin = 26
         w = max(1, self.width() - 2 * margin)
-        h = max(1, self.height() - 2 * margin - 16)
+        h = max(1, self.height() - 2 * margin - 30)
         x_min, x_max, y_abs = self._ranges()
-        sx = w / (x_max - x_min)
-        sy = h / (2 * y_abs)
-        scale = min(sx, sy)
+        scale = min(w / (x_max - x_min), h / (2 * y_abs))
 
         def to_screen(x: float, y: float) -> QPointF:
             px = margin + (x - x_min) * scale + (w - (x_max - x_min) * scale) / 2
-            py = margin + 16 + h / 2 - y * scale
+            py = margin + 24 + h / 2 - y * scale
             return QPointF(px, py)
 
         # grid: distance rings every 10 m ahead of the ego
@@ -90,13 +174,22 @@ class BevWidget(QWidget):
             b = to_screen(x, y_abs)
             p.drawLine(a, b)
             p.setPen(QColor(theme.MUTED))
-            p.drawText(QPointF(a.x() + 3, margin + 10), f"{x:.0f} m")
+            p.drawText(QPointF(a.x() + 3, margin + 12), f"{x:.0f} m")
             p.setPen(QPen(QColor(theme.BORDER), 1, Qt.PenStyle.DotLine))
             x += 10.0
-        a = to_screen(x_min, 0)
-        b = to_screen(x_max, 0)
         p.setPen(QPen(QColor(theme.BORDER), 1))
-        p.drawLine(a, b)
+        p.drawLine(to_screen(x_min, 0), to_screen(x_max, 0))
+
+        # lane boundaries
+        for lane in self.lanes:
+            if lane["side"] == "center":
+                continue
+            pts = [to_screen(px_, py_) for px_, py_ in lane["points"]]
+            if len(pts) < 2:
+                continue
+            colour = QColor("#dfe7f0") if lane["side"] in ("left", "right") else QColor("#7c8b9c")
+            p.setPen(QPen(colour, 2.2 if lane["side"] in ("left", "right") else 1.2))
+            p.drawPolyline(QPolygonF(pts))
 
         # ego vehicle
         ego = QPolygonF([
@@ -107,40 +200,259 @@ class BevWidget(QWidget):
         p.setBrush(QBrush(QColor(79, 156, 249, 60)))
         p.drawPolygon(ego)
         p.setPen(QColor(theme.MUTED))
-        p.drawText(to_screen(-2.0, -1.8), "ego")
+        p.drawText(to_screen(-2.2, -1.9), "ego")
 
         # objects
+        self._hit = []
         for box in self.boxes:
-            pts = [to_screen(x, y) for x, y in box.outline()]
+            if box.object_id in self.hidden_ids:
+                continue
+            pts = [to_screen(x_, y_) for x_, y_ in box.outline()]
+            poly = QPolygonF(pts)
+            self._hit.append((box.object_id, poly))
             colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
+            selected = box.object_id == self.selected_id
             fill = QColor(colour)
-            fill.setAlpha(55)
-            p.setPen(QPen(colour, 1.6))
+            fill.setAlpha(70 if selected else 45)
+            p.setPen(QPen(QColor("#ffffff") if selected else colour, 3.0 if selected else 1.6))
             p.setBrush(QBrush(fill))
-            p.drawPolygon(QPolygonF(pts))
+            p.drawPolygon(poly)
 
-            anchor = max(pts, key=lambda q: -q.y())  # front-most corner
-            p.setPen(QColor(theme.TEXT))
-            label = f"{box.label}  {box.length:.1f}x{box.width:.1f} m  {box.distance:.0f} m"
-            p.drawText(QPointF(anchor.x() - 10, anchor.y() - 4), label)
+            anchor = max(pts, key=lambda q: -q.y())
+            p.setPen(QColor(theme.TEXT) if selected else QColor("#c9d3de"))
+            label = (
+                f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
+                f"  {box.distance:.1f} m"
+            )
+            p.drawText(QPointF(anchor.x() - 10, anchor.y() - 5), label)
 
-        # header
+        # header / HUD
         p.setPen(QColor(theme.MUTED))
         if self.mf4_time is None:
             p.drawText(margin, 18, self.note)
         else:
             p.drawText(margin, 18, f"MF4 t = {self.mf4_time:.2f} s")
-            p.drawText(
-                self.width() - margin - 130, 18,
-                f"{len(self.boxes)} object(s)" if self.boxes else self.note,
+            speed = self.ego.get("speed_kph")
+            if speed is not None:
+                p.drawText(margin, self.height() - 10, f"ego {speed:.0f} km/h")
+            left = self.margins.get("left_m")
+            right = self.margins.get("right_m")
+            if left is not None or right is not None:
+                text = f"LD margin  L {left if left is not None else '-'} m  R {right if right is not None else '-'} m"
+                p.drawText(margin + 120, self.height() - 10, text)
+        p.drawText(
+            self.width() - margin - 120, 18,
+            f"{len(self.boxes)} object(s)" if self.boxes else self.note,
+        )
+
+    # -- interaction -------------------------------------------------------
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        for object_id, poly in reversed(self._hit):
+            if poly.containsPoint(pos, Qt.FillRule.WindingFill):
+                self.objectClicked.emit(object_id)
+                return
+        self.objectClicked.emit(-1)
+
+
+class Scene3D(QWidget):
+    """Perspective view: ego, lane boundaries and boxes with size in cm."""
+
+    objectClicked = Signal(int)
+
+    CAM_X = -9.0
+    CAM_Z = 5.2
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(360, 260)
+        self.boxes: list = []
+        self.mf4_time: float | None = None
+        self.lanes: list = []
+        self.ego: dict = {}
+        self.margins: dict = {}
+        self.active: dict = {}
+        self.selected_id: int | None = None
+        self.hidden_ids: set[int] = set()
+        self._hit: list[tuple[int, QPolygonF]] = []
+
+    def clear(self) -> None:
+        self.boxes = []
+        self.mf4_time = None
+        self.lanes = []
+        self.ego = {}
+        self.margins = {}
+        self.active = {}
+        self._hit = []
+        self.update()
+
+    def set_scene(self, boxes: list, mf4_time: float | None, note: str = "",
+                  lanes=None, ego=None, margins=None, active=None) -> None:
+        self.boxes = boxes
+        self.mf4_time = mf4_time
+        self.lanes = lanes or []
+        self.ego = ego or {}
+        self.margins = margins or {}
+        self.active = active or {}
+        self.update()
+
+    def set_selected(self, object_id: int | None) -> None:
+        self.selected_id = object_id
+        self.update()
+
+    def set_hidden(self, ids: set[int]) -> None:
+        self.hidden_ids = set(ids)
+        self.update()
+
+    # -- projection --------------------------------------------------------
+
+    def _projector(self):
+        w, h = max(1, self.width()), max(1, self.height())
+        f = w * 0.9
+        horizon = h * 0.30
+        cam_x, cam_z = self.CAM_X, self.CAM_Z
+
+        def project(x: float, y: float, z: float) -> QPointF:
+            depth = max(1.0, x - cam_x)
+            px = w / 2 + f * y / depth
+            py = horizon - f * (z - cam_z) / depth
+            return QPointF(px, py)
+
+        return project
+
+    def _box_corners(self, box) -> list[tuple[float, float]]:
+        return box.outline()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        grad = theme.BG
+        p.fillRect(self.rect(), QColor(grad))
+        proj = self._projector()
+        h = self.height()
+
+        # horizon
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.drawLine(0, int(h * 0.30), self.width(), int(h * 0.30))
+
+        # ground grid every 10 m
+        font = QFont(self.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1))
+        p.setFont(font)
+        for dist in range(10, 81, 10):
+            a = proj(dist, -7.5, 0)
+            b = proj(dist, 7.5, 0)
+            p.setPen(QPen(QColor(theme.BORDER), 1, Qt.PenStyle.DotLine))
+            p.drawLine(a, b)
+            p.setPen(QColor(theme.MUTED))
+            p.drawText(QPointF(a.x() + 4, a.y() - 3), f"{dist} m")
+
+        # lane ribbon
+        for lane in self.lanes:
+            if lane["side"] != "right":
+                continue
+            left = next((l for l in self.lanes if l["side"] == "left"), None)
+            right_pts = [proj(x, y, 0.02) for x, y in lane["points"]]
+            if left is not None:
+                left_pts = [proj(x, y, 0.02) for x, y in left["points"]]
+                count = min(len(left_pts), len(right_pts))
+                if count >= 2:
+                    poly = QPolygonF(left_pts[:count] + list(reversed(right_pts[:count])))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QBrush(QColor(52, 74, 96, 90)))
+                    p.drawPolygon(poly)
+            p.setPen(QPen(QColor("#dfe7f0"), 2))
+            p.drawPolyline(QPolygonF(right_pts))
+        left = next((l for l in self.lanes if l["side"] == "left"), None)
+        if left is not None:
+            p.setPen(QPen(QColor("#dfe7f0"), 2))
+            p.drawPolyline(QPolygonF([proj(x, y, 0.02) for x, y in left["points"]]))
+
+        # ego box (4.4 x 1.9 x 1.5 m at the origin)
+        self._draw_box(p, proj, (-2.2, -0.95, 0.0, 2.2, 0.95, 1.5),
+                       QColor(theme.ACCENT), selected=True, label=None)
+
+        # objects, far to near
+        self._hit = []
+        for box in sorted(self.boxes, key=lambda b: -b.dist_x):
+            if box.object_id in self.hidden_ids:
+                continue
+            height = CLASS_HEIGHT.get(box.cls, 1.6)
+            half_l, half_w = box.length / 2, box.width / 2
+            hx, hy = box.dist_x, box.dist_y
+            corners = self._box_corners(box)
+            xs = [c[0] for c in corners] or [hx - half_l, hx + half_l]
+            ys = [c[1] for c in corners] or [hy - half_w, hy + half_w]
+            colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
+            selected = box.object_id == self.selected_id
+            screen = self._draw_box(
+                p, proj, (min(xs), min(ys), 0.0, max(xs), max(ys), height),
+                colour, selected,
+                label=(f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
+                       f"  {box.distance:.1f} m"),
             )
+            self._hit.append((box.object_id, screen))
+
+        # HUD
+        p.setPen(QColor(theme.TEXT))
+        speed = self.ego.get("speed_kph")
+        if speed is not None:
+            f2 = QFont(self.font())
+            f2.setPointSizeF(max(11.0, f2.pointSizeF() + 5))
+            f2.setBold(True)
+            p.setFont(f2)
+            p.drawText(16, h - 16, f"{speed:.0f} km/h")
+        p.setFont(font)
+        p.setPen(QColor(theme.MUTED))
+        if self.mf4_time is not None:
+            p.drawText(self.width() - 150, 18, f"MF4 t = {self.mf4_time:.2f} s")
+        left_m = self.margins.get("left_m")
+        right_m = self.margins.get("right_m")
+        if left_m is not None or right_m is not None:
+            p.drawText(self.width() - 260, 34,
+                       f"LD margin L {left_m if left_m is not None else '-'} m / "
+                       f"R {right_m if right_m is not None else '-'} m")
+
+    def _draw_box(self, p, proj, bounds, colour, selected, label) -> QPolygonF:
+        x0, y0, z0, x1, y1, z1 = bounds
+        bottom = [proj(x, y, z0) for x, y in
+                  ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        top = [proj(x, y, z1) for x, y in
+               ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        fill = QColor(colour)
+        fill.setAlpha(80 if selected else 40)
+        p.setPen(QPen(QColor("#ffffff") if selected else colour, 2.2 if selected else 1.4))
+        p.setBrush(QBrush(fill))
+        poly = QPolygonF(top)
+        p.drawPolygon(poly)
+        for i in range(4):
+            p.drawLine(bottom[i], top[i])
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolygon(QPolygonF(bottom))
+        if label:
+            anchor = min(top, key=lambda q: q.y())
+            p.setPen(QColor(theme.TEXT) if selected else QColor("#c9d3de"))
+            p.drawText(QPointF(anchor.x() - 10, anchor.y() - 6), label)
+        return QPolygonF(bottom + list(reversed(top)))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        for object_id, poly in reversed(self._hit):
+            if poly.containsPoint(pos, Qt.FillRule.WindingFill):
+                self.objectClicked.emit(object_id)
+                return
+        self.objectClicked.emit(-1)
 
 
 class ObjectTable(QTableWidget):
-    """Bounding-box data: size, label, position, distance."""
+    """Bounding-box data: size in cm, label, position, distance, visibility."""
 
-    COLUMNS = ["id", "class", "label", "length m", "width m", "dist x m",
+    COLUMNS = ["show", "id", "class", "label", "size cm", "dist x m",
                "dist y m", "distance m", "heading rad"]
+
+    visibilityToggled = Signal(int, bool)
+    objectActivated = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(0, len(self.COLUMNS), parent)
@@ -153,23 +465,102 @@ class ObjectTable(QTableWidget):
             QHeaderView.ResizeMode.ResizeToContents
         )
         self.horizontalHeader().setStretchLastSection(True)
-        self.note = QTableWidgetItem("no objects")
-        self.info = ""
+        self._hidden: set[int] = set()
+        self._rows: list[int] = []
+        self._syncing = False
+        self.itemChanged.connect(self._item_changed)
+        self.cellClicked.connect(self._cell_clicked)
+
+    def hidden_ids(self) -> set[int]:
+        return set(self._hidden)
+
+    def set_hidden(self, ids: set[int]) -> None:
+        self._hidden = set(ids)
+        self._refresh_checkboxes()
+
+    def show_all(self) -> None:
+        self._hidden.clear()
+        self._refresh_checkboxes()
+        self.visibilityToggled.emit(-1, True)
+
+    def hide_all(self) -> None:
+        self._hidden = set(self._rows)
+        self._refresh_checkboxes()
+        self.visibilityToggled.emit(-1, False)
+
+    def select_object(self, object_id: int | None) -> None:
+        if object_id is None or object_id < 0:
+            self.clearSelection()
+            return
+        try:
+            row = self._rows.index(object_id)
+        except ValueError:
+            return
+        self._syncing = True
+        self.selectRow(row)
+        self._syncing = False
 
     def set_objects(self, boxes: list) -> None:
+        self._syncing = True
         self.setRowCount(len(boxes))
+        self._rows = [b.object_id for b in boxes]
         for row, b in enumerate(boxes):
+            check = QTableWidgetItem("")
+            check.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            check.setCheckState(
+                Qt.CheckState.Unchecked if b.object_id in self._hidden
+                else Qt.CheckState.Checked
+            )
+            self.setItem(row, 0, check)
             values = [
-                b.object_id, b.cls, b.label, f"{b.length:.2f}", f"{b.width:.2f}",
+                b.object_id, b.cls, b.label,
+                f"{b.length * 100:.0f} x {b.width * 100:.0f}",
                 f"{b.dist_x:.2f}", f"{b.dist_y:.2f}", f"{b.distance:.1f}",
                 f"{b.heading:.3f}",
             ]
-            for col, value in enumerate(values):
+            for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
-                if col in (0, 1, 3, 4, 5, 6, 7, 8):
+                if col in (1, 2, 4, 5, 6, 7, 8):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
-                if col == 2:
+                if col == 3:
                     item.setForeground(QColor(CLASS_COLORS.get(b.cls, "#6b7280")))
                 self.setItem(row, col, item)
+        self._syncing = False
+
+    def _refresh_checkboxes(self) -> None:
+        self._syncing = True
+        for row, object_id in enumerate(self._rows):
+            item = self.item(row, 0)
+            if item is not None:
+                item.setCheckState(
+                    Qt.CheckState.Unchecked if object_id in self._hidden
+                    else Qt.CheckState.Checked
+                )
+        self._syncing = False
+
+    def _item_changed(self, item: QTableWidgetItem) -> None:
+        if self._syncing or item.column() != 0:
+            return
+        try:
+            object_id = self._rows[item.row()]
+        except IndexError:
+            return
+        visible = item.checkState() == Qt.CheckState.Checked
+        if visible:
+            self._hidden.discard(object_id)
+        else:
+            self._hidden.add(object_id)
+        self.visibilityToggled.emit(object_id, visible)
+
+    def _cell_clicked(self, row: int, column: int) -> None:
+        if self._syncing or column == 0:
+            return
+        try:
+            self.objectActivated.emit(self._rows[row])
+        except IndexError:
+            pass

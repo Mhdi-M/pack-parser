@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
 from .. import proto
 from ..pack import Pack, jpeg_size
 from . import theme
-from .bev import BevWidget, ObjectTable
+from .bev import BevWidget, EventBar, ObjectTable, Scene3D
+from .signals import SignalsPanel
 
 WIRE_NAMES = {0: "varint", 1: "fixed64", 2: "bytes", 5: "fixed32"}
 
@@ -224,6 +225,7 @@ class Overview(QWidget):
 class Viewer(QWidget):
     frameChanged = Signal(int)
     mf4Requested = Signal()
+    objectSelected = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -232,17 +234,23 @@ class Viewer(QWidget):
         self.offset = 0.0
         self.frame_index = 0
         self._objects_cache: dict[int, list] = {}
+        self.selected_id: int | None = None
 
         self.canvas = ImageCanvas()
         self.tree = MessageTree()
         self.overview = Overview()
         self.objects = ObjectTable()
         self.bev = BevWidget()
+        self.scene3d = Scene3D()
+        self.signals = SignalsPanel()
+        self.event_bar = EventBar()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
         self.tabs.addTab(self.objects, "Objects")
         self.tabs.addTab(self.bev, "BEV")
+        self.tabs.addTab(self.scene3d, "3D")
+        self.tabs.addTab(self.signals, "Signals")
         self.tabs.addTab(self.tree, "Message")
         self.tabs.addTab(self.overview, "Pack")
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -263,6 +271,7 @@ class Viewer(QWidget):
         self.btn_next.clicked.connect(lambda: self.step(1))
         self.btn_play = QPushButton("Play")
         self.btn_play.setCheckable(True)
+        self.btn_play.setToolTip("Start / stop video replay (Space)")
         self.btn_play.toggled.connect(self._toggle_play)
         self.btn_mf4 = QPushButton("Load MF4")
         self.btn_mf4.setToolTip("Load an MDF recording to show bounding boxes and events")
@@ -293,16 +302,40 @@ class Viewer(QWidget):
         self.slider.setRange(0, 0)
         self.slider.valueChanged.connect(self._slider_moved)
 
+        self.btn_show_all = QPushButton("Show all boxes")
+        self.btn_hide_all = QPushButton("Hide all boxes")
+        self.btn_show_all.clicked.connect(self.objects.show_all)
+        self.btn_hide_all.clicked.connect(self.objects.hide_all)
+        box_row = QHBoxLayout()
+        box_row.setContentsMargins(0, 0, 0, 0)
+        box_row.addWidget(self.event_bar, 1)
+        box_row.addWidget(self.btn_show_all)
+        box_row.addWidget(self.btn_hide_all)
+
+        # object selection is shared by the table and both drawings
+        self.objects.visibilityToggled.connect(self._objects_hidden_changed)
+        self.objects.objectActivated.connect(self._select_object)
+        self.bev.objectClicked.connect(self._select_object)
+        self.scene3d.objectClicked.connect(self._select_object)
+        self.event_bar.jumpRequested.connect(self._jump_event)
+
         from PySide6.QtCore import QTimer
 
         self.play_timer = QTimer(self)
         self.play_timer.setInterval(40)
         self.play_timer.timeout.connect(self._tick)
 
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        self._space = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self._space.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._space.activated.connect(self.toggle_play)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addLayout(bar)
+        lay.addLayout(box_row)
         lay.addWidget(self.tabs, 1)
         lay.addWidget(self.slider)
 
@@ -366,6 +399,7 @@ class Viewer(QWidget):
 
     def _toggle_play(self, playing: bool) -> None:
         self.btn_play.setText("Pause" if playing else "Play")
+        self.signals.set_paused(playing)
         if not playing:
             self.play_timer.stop()
             return
@@ -385,11 +419,62 @@ class Viewer(QWidget):
             return
         self.step(1)
 
+    def toggle_play(self) -> None:
+        self.btn_play.setChecked(not self.btn_play.isChecked())
+
+    # -- object selection ---------------------------------------------------
+
+    def _objects_hidden_changed(self, object_id: int, visible: bool) -> None:
+        hidden = self.objects.hidden_ids()
+        self.bev.set_hidden(hidden)
+        self.scene3d.set_hidden(hidden)
+
+    def _select_object(self, object_id) -> None:
+        if object_id is not None and int(object_id) >= 0:
+            self.selected_id = int(object_id)
+        else:
+            self.selected_id = None
+        self.objects.select_object(self.selected_id)
+        self.bev.set_selected(self.selected_id)
+        self.scene3d.set_selected(self.selected_id)
+        self.objectSelected.emit(self.selected_id)
+
+    # -- events -------------------------------------------------------------
+
+    def _event_frames(self, kind: str) -> list[int]:
+        """Pack frames that fall inside the first window of an event kind."""
+        if self.mf4 is None or self.pack is None:
+            return []
+        out: list[int] = []
+        times = self.pack.frame_times()
+        for event in self.mf4.event_windows().get(kind, []):
+            for index, frame_time in enumerate(times):
+                if frame_time is None:
+                    continue
+                t = self.offset + frame_time
+                if t >= event.start - 1e-9:
+                    if t <= event.end + 1e-9:
+                        out.append(index)
+                    break
+        return out
+
+    def _jump_event(self, kind: str) -> None:
+        frames = self._event_frames(kind)
+        if not frames:
+            return
+        self.btn_play.setChecked(False)
+        self.set_frame(frames[0])
+
     def _load_objects(self, index: int) -> None:
         if self.mf4 is None or self.pack is None:
             self.objects.set_objects([])
             self.bev.clear()
+            self.scene3d.clear()
+            self.event_bar.set_state({}, {})
+            self.signals.set_time(None)
             self.tabs.setTabText(1, "Objects")
+            self.tabs.setTabText(2, "BEV")
+            self.tabs.setTabText(3, "3D")
             return
         times = self.pack.frame_times()
         t = None
@@ -397,8 +482,13 @@ class Viewer(QWidget):
             t = self.offset + times[index]
         if t is None or not (0.0 <= t <= self.mf4.duration()):
             self.objects.set_objects([])
-            self.bev.set_objects([], None, "frame outside the MF4 window — adjust sync")
+            self.bev.set_scene([], None, "frame outside the MF4 window — adjust sync")
+            self.scene3d.set_scene([], None)
+            self.event_bar.set_state({}, {})
+            self.signals.set_time(None)
             self.tabs.setTabText(1, "Objects")
+            self.tabs.setTabText(2, "BEV")
+            self.tabs.setTabText(3, "3D")
             return
         if index not in self._objects_cache:
             try:
@@ -406,9 +496,29 @@ class Viewer(QWidget):
             except Exception:  # noqa: BLE001
                 self._objects_cache[index] = []
         boxes = self._objects_cache[index]
+
+        lanes = self.mf4.lanes_at(t)
+        ego = self.mf4.ego_at(t)
+        margins = self.mf4.lane_margins(lanes)
+        active = self.mf4.active_events(t)
+        counts = {k: len(v) for k, v in self.mf4.event_windows().items()}
+
         self.objects.set_objects(boxes)
-        self.bev.set_objects(boxes, t)
+        hidden = self.objects.hidden_ids()
+        self.bev.set_scene(boxes, t, lanes=lanes, ego=ego,
+                           margins=margins, active=active)
+        self.bev.set_hidden(hidden)
+        self.bev.set_selected(self.selected_id)
+        self.scene3d.set_scene(boxes, t, lanes=lanes, ego=ego,
+                               margins=margins, active=active)
+        self.scene3d.set_hidden(hidden)
+        self.scene3d.set_selected(self.selected_id)
+        self.event_bar.set_state(active, counts)
+        self.signals.set_time(t)
+        self.objects.select_object(self.selected_id)
         self.tabs.setTabText(1, f"Objects ({len(boxes)})")
+        self.tabs.setTabText(2, f"BEV ({len(boxes)})")
+        self.tabs.setTabText(3, f"3D ({len(boxes)})")
 
     def _load_message(self, index: int) -> None:
         if self.pack is None:
@@ -419,12 +529,19 @@ class Viewer(QWidget):
             self.tree.setHeaderLabels(["field", "wire", "value - no message"])
             return
         self.tree.set_fields(frame.message.fields or [], f"frame {index}")
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentIndex() == 5:
             self.tree.expandToDepth(0)
 
     def _tab_changed(self, index: int) -> None:
-        if index == 1:
+        if index == 5:
             self.tree.expandToDepth(0)
+        if index == 4 and self.mf4 is not None:
+            if self.signals.worker is None and not self.signals.model.all_names:
+                # The full channel list is expensive (~25 s), so only load it
+                # when the Signals tab is actually opened.
+                self.signals.start_loading(self.mf4)
+            else:
+                self.signals.refresh()
 
     def _slider_moved(self, value: int) -> None:
         if self.pack is not None and value != self.frame_index:

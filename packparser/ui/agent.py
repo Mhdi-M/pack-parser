@@ -58,12 +58,21 @@ The MF4 (when loaded):
   classification), sm_req_safety_decision.* (AEB/FCW/LDW decisions) and
   sm_pro_state_machine_can_out.*;
 - boxes can be read at a time, and events (AEB/FCW/LDW) can be detected and
-  exported with frame pictures plus CSV snapshots.
+  exported with frame pictures plus CSV snapshots;
+- ego speed: sm_req_ego_motion.velocity.x.value (m/s); lanes and LD margins:
+  sm_req_ldw_lane_model.left_boundary / right_boundary (poly_line.c0..c3).
+
+The app shows: Camera, Objects (click a row or a box to select, untick to hide),
+BEV (top view with lanes), 3D (perspective with ego, lanes, speed), Signals (every
+MF4 signal with its value at the current time), Message and Pack. AEB/FCW/LDW
+buttons light up when the MF4 reports them active.
 
 Rules:
 - You are also a general assistant: answer any question, even when no pack or MF4 is
   open, using your own knowledge.
-- Use tools whenever an answer depends on file contents.
+- Use tools whenever an answer depends on file contents. app_state, signal_value,
+  signal_series and find_signals cover most data questions; show_frame, show_event
+  and set_offset control what the user sees; export_events and save_frame write files.
 - Be concrete: quote frame indices, times, distances, sizes, field numbers.
 - Never invent data. If it is not decoded yet, say so.
 - Keep replies short unless the user asks for detail.
@@ -236,6 +245,147 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "app_state",
+            "description": "Current app state: open pack, frame, MF4, sync offset, selected object.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "signal_value",
+            "description": "MF4 signal values at a time (default: the frame on screen). "
+                           "Accepts exact names or a name fragment.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "names": {"type": "array", "items": {"type": "string"}},
+                    "time": {"type": "number"},
+                },
+                "required": ["names"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "signal_series",
+            "description": "Time series (samples) of one MF4 signal over a time window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "limit": {"type": "integer", "default": 200},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_signals",
+            "description": "Search signal names, optionally keeping only those whose value "
+                           "at the current time is inside [min, max].",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "min": {"type": "number"},
+                    "max": {"type": "number"},
+                    "time": {"type": "number"},
+                    "limit": {"type": "integer", "default": 40},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "lanes_at",
+            "description": "Lane boundaries and LD margins at an MF4 time.",
+            "parameters": {
+                "type": "object",
+                "properties": {"time": {"type": "number"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ego_at",
+            "description": "Ego speed (m/s, km/h) and acceleration at an MF4 time.",
+            "parameters": {
+                "type": "object",
+                "properties": {"time": {"type": "number"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_event",
+            "description": "Jump to the first AEB/FCW/LDW event frame.",
+            "parameters": {
+                "type": "object",
+                "properties": {"kind": {"type": "string", "enum": ["AEB", "FCW", "LDW"]}},
+                "required": ["kind"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_offset",
+            "description": "Change the sync offset (MF4 time of pack frame 0), in seconds.",
+            "parameters": {
+                "type": "object",
+                "properties": {"offset": {"type": "number"}},
+                "required": ["offset"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_events",
+            "description": "Export every AEB/FCW/LDW event: frames + signals.csv + objects.csv.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "out_dir": {"type": "string"},
+                    "kinds": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["AEB", "FCW", "LDW"]},
+                    },
+                    "pre": {"type": "number", "default": 1.5},
+                    "post": {"type": "number", "default": 1.5},
+                    "signals": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["out_dir"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_frame",
+            "description": "Write one camera frame as a JPEG file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "path": {"type": "string"},
+                },
+                "required": ["index", "path"],
+            },
+        },
+    },
 ]
 
 MAX_TOOL_CHARS = 6000
@@ -250,6 +400,18 @@ class AgentContext:
         self.offset: float = 0.0
         self.current_frame: int = 0
         self.on_show_frame = None
+        self.on_set_offset = None
+        self.on_show_event = None
+
+    def _current_time(self):
+        pack = self.pack
+        if pack is None:
+            return None
+        times = pack.frame_times()
+        index = self.current_frame
+        if 0 <= index < len(times) and times[index] is not None:
+            return self.offset + times[index]
+        return None
 
     def execute(self, name: str, args: dict) -> str:
         pack, mf4 = self.pack, self.mf4
@@ -340,6 +502,192 @@ class AgentContext:
                     self.on_show_frame(idx)
                 self.current_frame = idx
                 return json.dumps({"shown": idx, "of": len(pack.frames)})
+            if name == "app_state":
+                out: dict = {
+                    "frame": self.current_frame,
+                    "offset": round(self.offset, 3),
+                    "mf4_time": None,
+                }
+                t = self._current_time()
+                out["mf4_time"] = None if t is None else round(t, 3)
+                if pack is not None:
+                    out["pack"] = {
+                        "name": pack.path.name,
+                        "frames": len(pack.frames),
+                        "fps": round(pack.fps(), 2),
+                    }
+                if mf4 is not None:
+                    out["mf4"] = {
+                        "name": mf4.path.name,
+                        "duration": round(mf4.duration(), 2),
+                        "channels": len(mf4.signal_names()),
+                    }
+                    out["events"] = {
+                        k: len(v) for k, v in mf4.event_windows().items()
+                    }
+                    if t is not None:
+                        out["active_events"] = mf4.active_events(t)
+                        out["ego"] = mf4.ego_at(t)
+                return json.dumps(out, indent=2)
+            if name == "signal_value":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                t = args.get("time")
+                t = self._current_time() if t is None else float(t)
+                if t is None:
+                    return "no time given and this frame has no clock"
+                names: list[str] = []
+                for query in args.get("names") or []:
+                    matches = mf4.signal_names(str(query))
+                    names.extend([query] if query in matches else matches[:5])
+                values = {
+                    n: {"value": mf4.value_at(n, t), "unit": mf4.unit(n)}
+                    for n in names[:60]
+                }
+                return json.dumps(
+                    {"time": round(t, 3), "values": values}, indent=2, default=str
+                )
+            if name == "signal_series":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                name_ = str(args["name"])
+                ts, samples = mf4.signal(name_)
+                if ts is None:
+                    return f"signal not found: {name_}"
+                start = float(args.get("start", 0.0))
+                end = float(args.get("end", mf4.duration()))
+                limit = max(2, int(args.get("limit", 200)))
+                idx = [i for i, value in enumerate(ts) if start <= value <= end]
+                if not idx:
+                    return "no samples in that window"
+                step_ = max(1, len(idx) // limit)
+                idx = idx[::step_][:limit]
+                vals = []
+                for i in idx:
+                    try:
+                        vals.append(float(samples[i]))
+                    except Exception:  # noqa: BLE001
+                        vals.append(str(samples[i]))
+                return json.dumps({
+                    "name": name_,
+                    "unit": mf4.unit(name_),
+                    "t": [round(float(ts[i]), 3) for i in idx],
+                    "v": vals,
+                })
+            if name == "find_signals":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                query = str(args.get("query", ""))
+                limit = int(args.get("limit", 40))
+                candidates = mf4.signal_names(query)
+                low, high = args.get("min"), args.get("max")
+                if low is None and high is None:
+                    return json.dumps({"count": len(candidates), "signals": candidates[:limit]})
+                t = args.get("time")
+                t = self._current_time() if t is None else float(t)
+                if t is None:
+                    return "no time given and this frame has no clock"
+                values = mf4.snapshot(t, preloaded=mf4.load_all())
+                hits = []
+                for name_ in candidates:
+                    value = values.get(name_)
+                    if not isinstance(value, (int, float)):
+                        continue
+                    if low is not None and value < float(low):
+                        continue
+                    if high is not None and value > float(high):
+                        continue
+                    hits.append({"signal": name_, "value": value, "unit": mf4.unit(name_)})
+                    if len(hits) >= limit:
+                        break
+                return json.dumps({"time": round(t, 3), "count": len(hits), "signals": hits},
+                                  indent=2)
+            if name == "lanes_at":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                t = float(args.get("time", self._current_time() or 0.0))
+                lanes = mf4.lanes_at(t)
+                summary = [
+                    {"side": lane["side"], "c0": round(lane["c0"], 3),
+                     "confidence": lane["confidence"],
+                     "points": [[round(x, 2), round(y, 3)] for x, y in lane["points"][::4]]}
+                    for lane in lanes
+                ]
+                return json.dumps({"time": round(t, 3), "lanes": summary,
+                                   "margins": mf4.lane_margins(lanes)}, indent=2)
+            if name == "ego_at":
+                if mf4 is None:
+                    return "no MF4 loaded"
+                t = float(args.get("time", self._current_time() or 0.0))
+                return json.dumps(mf4.ego_at(t), indent=2)
+            if name == "show_event":
+                if self.mf4 is None or pack is None:
+                    return "no pack/MF4 open"
+                kind = str(args["kind"]).upper()
+                windows = self.mf4.event_windows()
+                if not windows.get(kind):
+                    return f"no {kind} event in this recording"
+                if self.on_show_event is not None:
+                    self.on_show_event(kind)
+                    # the viewer emits frameChanged, which updates current_frame
+                    return json.dumps({
+                        "kind": kind,
+                        "frame": self.current_frame,
+                        "events": len(windows[kind]),
+                    })
+                fps = pack.fps() or 25.0
+                frames = [
+                    int(round((event.start - self.offset) * fps))
+                    for event in windows[kind]
+                ]
+                frames = [f for f in frames if 0 <= f < len(pack.frames)]
+                if not frames:
+                    return f"no {kind} event maps into this pack"
+                self.current_frame = frames[0]
+                return json.dumps({"kind": kind, "frames": frames})
+            if name == "set_offset":
+                if self.mf4 is None:
+                    return "no MF4 loaded"
+                value = float(args["offset"])
+                lo, hi = 0.0, self.mf4.duration()
+                if pack is not None:
+                    hi = max(lo, hi - pack.duration())
+                value = max(lo, min(hi, value))
+                if self.on_set_offset is not None:
+                    self.on_set_offset(value)
+                self.offset = value
+                return json.dumps({"offset": round(value, 3)})
+            if name == "export_events":
+                if self.mf4 is None or pack is None:
+                    return "no pack/MF4 open"
+                from ..event_export import export_events as do_export
+
+                kinds = args.get("kinds") or ["AEB", "FCW", "LDW"]
+                events = self.mf4.detect_events(kinds)
+                if not events:
+                    return "no events found"
+                manifest = do_export(
+                    pack, self.mf4, events, args["out_dir"],
+                    offset=self.offset,
+                    pre=float(args.get("pre", 1.5)),
+                    post=float(args.get("post", 1.5)),
+                    signals=args.get("signals"),
+                )
+                return json.dumps(manifest, indent=2)
+            if name == "save_frame":
+                if pack is None:
+                    return "no pack open"
+                index = max(0, min(len(pack.frames) - 1, int(args["index"])))
+                frame = pack.frame(index)
+                if frame.image is None:
+                    return f"frame {index} has no camera image"
+                from pathlib import Path as _Path
+
+                path = _Path(str(args["path"]))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(frame.image.payload)
+                return json.dumps({"frame": index, "path": str(path),
+                                   "bytes": len(frame.image.payload)})
             return f"error: unknown tool {name}"
         except Exception as exc:  # noqa: BLE001
             return f"error: {type(exc).__name__}: {exc}"

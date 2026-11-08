@@ -11,6 +11,7 @@ recording is opened.
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -152,6 +153,12 @@ class MdfRecording:
         self._object_fields: dict[str, dict[str, str]] | None = None
         self._cache: dict[str, tuple] = {}
         self._loaded_all: dict[str, tuple] | None = None
+        self._units: dict[str, str] = {}
+        self._event_cache: list[Event] | None = None
+        self._duration: float | None = None
+        #: asammdf channels are read from worker threads too (Signals tab), so
+        #: every channel load goes through this lock.
+        self._load_lock = threading.Lock()
 
     # -- metadata -----------------------------------------------------------
 
@@ -160,16 +167,16 @@ class MdfRecording:
         return self._mdf.header.start_time
 
     def duration(self) -> float:
+        if self._duration is not None:
+            return self._duration
         best = 0.0
         for name in ("fusion_int_time.system_timestamp", "sm_req_systemtime"):
-            try:
-                s = self._mdf.get(name)
-            except Exception:  # noqa: BLE001
-                continue
-            if s is not None and len(s.timestamps):
-                best = max(best, float(s.timestamps[-1]))
+            ts, _ = self.signal(name)
+            if ts is not None and len(ts):
+                best = max(best, float(ts[-1]))
         if best == 0.0:
             best = float(getattr(self._mdf.header, "duration", 0) or 0)
+        self._duration = best
         return best
 
     def close(self) -> None:
@@ -206,17 +213,23 @@ class MdfRecording:
     # -- signal data --------------------------------------------------------
 
     def signal(self, name: str):
-        """Return (timestamps, samples) as numpy arrays, cached."""
+        """Return (timestamps, samples) as numpy arrays, cached and thread-safe."""
         if name in self._cache:
             return self._cache[name]
-        try:
-            s = self._mdf.get(name)
-        except Exception:  # noqa: BLE001
-            s = None
-        if s is None:
-            self._cache[name] = (None, None)
-        else:
-            self._cache[name] = (s.timestamps, s.samples)
+        with self._load_lock:
+            if name in self._cache:
+                return self._cache[name]
+            try:
+                s = self._mdf.get(name)
+            except Exception:  # noqa: BLE001
+                s = None
+            if s is None:
+                self._cache[name] = (None, None)
+            else:
+                self._cache[name] = (s.timestamps, s.samples)
+                unit = getattr(s, "unit", "") or ""
+                if unit:
+                    self._units[name] = unit
         return self._cache[name]
 
     def value_at(self, name: str, t: float):
@@ -238,11 +251,7 @@ class MdfRecording:
             ts, samples = self.signal(name)
             if ts is not None:
                 infos[name].samples = len(ts)
-                try:
-                    info = self._mdf.get(name)
-                    infos[name].unit = getattr(info, "unit", "") or ""
-                except Exception:  # noqa: BLE001
-                    pass
+                infos[name].unit = self._units.get(name, "")
 
     # -- object boxes -------------------------------------------------------
 
@@ -346,6 +355,135 @@ class MdfRecording:
             return []
         mask = samples > threshold
         return _runs(signal.split(".")[-1], signal, ts, samples, mask, min_gap, 0.0)
+
+    # -- ego, lanes and live event state ------------------------------------
+
+    def _first_value(self, candidates: tuple[str, ...], t: float):
+        for name in candidates:
+            if name in self._mdf.channels_db:
+                value = self.value_at(name, t)
+                if value is not None:
+                    return value
+        return None
+
+    def ego_at(self, t: float) -> dict:
+        """Ego motion: speed (m/s and km/h), longitudinal accel and yaw rate."""
+        speed = self._first_value(
+            ("sm_req_ego_motion.velocity.x.value", "sm_req_ego_motion.velocity.x"), t
+        )
+        accel = self._first_value(
+            ("sm_req_ego_motion.acceleration.x.value",
+             "sm_req_can_in_chassis.lng_accel_val"), t
+        )
+        yaw = self._first_value(
+            ("sm_req_ego_motion.angle.yaw.value",), t
+        )
+        yaw_rate = self._first_value(
+            ("sm_req_ego_motion.angular_velocity.z.value",
+             "sm_req_ego_motion.angle.yaw_rate"), t
+        )
+        out = {
+            "speed_mps": None if speed is None else round(float(speed), 3),
+            "speed_kph": None if speed is None else round(float(speed) * 3.6, 1),
+            "accel_mps2": None if accel is None else round(float(accel), 3),
+            "yaw_rad": None if yaw is None else round(float(yaw), 4),
+            "yaw_rate": None if yaw_rate is None else round(float(yaw_rate), 4),
+        }
+        return out
+
+    LANE_ROOTS = (
+        ("left", "sm_req_ldw_lane_model.left_boundary"),
+        ("right", "sm_req_ldw_lane_model.right_boundary"),
+        ("center", "sm_req_ldw_lane_model.center_line"),
+        ("j3_left", "fusion_req_j3_lane.lka_left_lane_b"),
+        ("j3_right", "fusion_req_j3_lane.lka_right_lane_b"),
+    )
+
+    @staticmethod
+    def _poly(coeffs, x: float) -> float:
+        c0, c1, c2, c3 = coeffs
+        return c0 + c1 * x + c2 * x * x + c3 * x * x * x
+
+    def lanes_at(self, t: float, forward: float = 60.0, step: float = 2.0) -> list[dict]:
+        """Lane boundaries at time t: polynomial (ISO 11270) + sampled points."""
+        lanes: list[dict] = []
+        seen: set[str] = set()
+        for side, root in self.LANE_ROOTS:
+            prefix = root.replace("lka_", "").replace("_b", "")
+            if prefix in seen:
+                continue
+            coeff_names = [f"{root}.poly_line.c{i}" for i in range(4)]
+            if not all(n in self._mdf.channels_db for n in coeff_names):
+                coeff_names = [f"{root}.lane_model_c{i}" for i in range(4)]
+            if not all(n in self._mdf.channels_db for n in coeff_names):
+                continue
+            coeffs = [self.value_at(n, t) for n in coeff_names]
+            if any(c is None for c in coeffs):
+                continue
+            confidence = self.value_at(f"{root}.confidence", t)
+            if confidence is None:
+                confidence = self.value_at(f"{root}.lane_confidence", t)
+            end = self.value_at(f"{root}.general.long_end_dist", t)
+            start = self.value_at(f"{root}.general.long_start_dist", t)
+            end = forward if end in (None, 0.0) else min(float(end), forward)
+            start = 0.0 if start is None else max(0.0, float(start))
+            if end < 5.0:
+                continue
+            if confidence is not None and float(confidence) < 20:
+                continue
+            if all(abs(float(c)) < 1e-9 for c in coeffs):
+                continue
+            points = []
+            x = start
+            while x <= end + 1e-9:
+                points.append((x, self._poly(coeffs, x)))
+                x += step
+            if len(points) < 2:
+                continue
+            seen.add(prefix)
+            lanes.append({
+                "side": side,
+                "source": root,
+                "confidence": None if confidence is None else float(confidence),
+                "c0": float(coeffs[0]),
+                "start": start,
+                "end": end,
+                "points": points,
+            })
+        return lanes
+
+    def lane_margins(self, lanes: list[dict]) -> dict:
+        """Free space between the ego (0.9 m half width) and each boundary."""
+        out = {"left_m": None, "right_m": None}
+        for lane in lanes:
+            if lane["side"] in ("left", "center", "j3_left") and out["left_m"] is None:
+                out["left_m"] = round(lane["c0"] - 0.9, 2)
+            if lane["side"] in ("right", "j3_right") and out["right_m"] is None:
+                out["right_m"] = round(-lane["c0"] - 0.9, 2)
+        return out
+
+    def active_events(self, t: float) -> dict[str, bool]:
+        """Which AEB/FCW/LDW events cover time t (cached detection)."""
+        if self._event_cache is None:
+            self._event_cache = self.detect_events(("AEB", "FCW", "LDW"))
+        return {
+            kind: any(
+                event.kind == kind and event.start <= t <= event.end
+                for event in self._event_cache
+            )
+            for kind in ("AEB", "FCW", "LDW")
+        }
+
+    def event_windows(self) -> dict[str, list]:
+        if self._event_cache is None:
+            self._event_cache = self.detect_events(("AEB", "FCW", "LDW"))
+        out: dict[str, list] = {"AEB": [], "FCW": [], "LDW": []}
+        for event in self._event_cache:
+            out.setdefault(event.kind, []).append(event)
+        return out
+
+    def unit(self, name: str) -> str:
+        return self._units.get(name, "")
 
     # -- snapshots ----------------------------------------------------------
 
