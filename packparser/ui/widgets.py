@@ -1,8 +1,9 @@
-"""Small reusable UI pieces: on/off switches and open/close section boxes."""
+"""Small reusable UI pieces: on/off switches, section boxes and the SWM spinner."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -11,6 +12,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from . import theme
 
 
 class SwitchButton(QPushButton):
@@ -127,3 +130,108 @@ class CollapsibleBox(QFrame):
 
     def is_expanded(self) -> bool:
         return self._expanded
+
+
+class BusyOverlay(QWidget):
+    """A non-blocking SWM loading card drawn over the main window.
+
+    The card is deliberately not modal: the spinning arc and blue/white SWM
+    wordmark communicate that a read, download or upload is still running, while
+    the overlay ignores mouse events so the user can keep inspecting the app.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._message = "Loading..."
+        self._angle = 0
+        self._active = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(45)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    # -- state --------------------------------------------------------------
+
+    def show_busy(self, message: str = "Loading...") -> None:
+        self._message = str(message or "Loading...")
+        self._active = True
+        self._angle = 0
+        self._timer.start()
+        self.show()
+        self.raise_()
+        self.update()
+
+    def hide_busy(self) -> None:
+        self._active = False
+        self._timer.stop()
+        self.hide()
+
+    def is_busy(self) -> bool:
+        return self._active
+
+    def message(self) -> str:
+        return self._message
+
+    def set_message(self, message: str) -> None:
+        self._message = str(message or "Loading...")
+        self.update()
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 12) % 360
+        self.update()
+
+    # -- painting -----------------------------------------------------------
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.fillRect(self.rect(), QColor(8, 11, 16, 120))
+
+        centre = self.rect().center()
+        cx, cy = float(centre.x()), float(centre.y())
+        card = QRectF(cx - 155, cy - 82, 310, 164)
+        p.setPen(QPen(QColor(theme.ACCENT), 1.0))
+        p.setBrush(QColor(27, 29, 33, 238))
+        p.drawRoundedRect(card, 14, 14)
+
+        ring = QRectF(cx - 35, cy - 60, 70, 70)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#2a3a52"), 6.0))
+        p.drawArc(ring, 0, 360 * 16)
+        p.setPen(QPen(
+            QColor(theme.ACCENT), 6.0,
+            Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+        ))
+        p.drawArc(ring, (90 - self._angle) * 16, 250 * 16)
+
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPointSize(max(15, font.pointSize() + 5))
+        p.setFont(font)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(
+            QRectF(cx - 42, cy - 44, 84, 38),
+            Qt.AlignmentFlag.AlignCenter,
+            "SWM",
+        )
+
+        message_font = QFont(self.font())
+        message_font.setPointSize(max(9, message_font.pointSize()))
+        p.setFont(message_font)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(
+            QRectF(card.left() + 16, cy + 22, card.width() - 32, 34),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+            | Qt.TextFlag.TextWordWrap,
+            self._message,
+        )
+        hint = "Please wait — this can take a moment"
+        p.setPen(QColor(theme.MUTED))
+        p.drawText(
+            QRectF(card.left() + 16, card.bottom() - 30, card.width() - 32, 20),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            hint,
+        )
+        p.end()

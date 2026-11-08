@@ -20,6 +20,7 @@ import math
 import os
 import re
 import subprocess
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -105,6 +106,31 @@ def _normalise(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 
 
+def _redact_remote(value: str) -> str:
+    """Drop credentials and query strings from a git remote URL for display."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        return text
+    try:
+        parts = urllib.parse.urlsplit(text)
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.netloc:
+        return text
+    host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port:
+        host = f"{host}:{port}"
+    return urllib.parse.urlunsplit(
+        (parts.scheme, host, parts.path, "", "")
+    )
+
+
 def _is_source(path: str) -> bool:
     suffix = Path(path).suffix.lower()
     return not suffix or suffix in SOURCE_SUFFIXES
@@ -122,6 +148,9 @@ class CodeVersion:
     label: str
     commit: str = ""
     kind: str = "branch"
+    date: str = ""
+    subject: str = ""
+    author: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -129,6 +158,9 @@ class CodeVersion:
             "label": self.label,
             "commit": self.commit,
             "kind": self.kind,
+            "date": self.date,
+            "subject": self.subject,
+            "author": self.author,
         }
 
 
@@ -141,6 +173,7 @@ class CodeHit:
     text: str
     role: str = "mention"
     score: int = 0
+    context: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -149,6 +182,7 @@ class CodeHit:
             "text": self.text,
             "role": self.role,
             "score": self.score,
+            "context": list(self.context),
         }
 
 
@@ -162,6 +196,11 @@ class CodeProject:
     git_root: Path | None = None
     commit: str = ""
     error: str = ""
+    mode: str = "local"
+    commit_date: str = ""
+    commit_subject: str = ""
+    commit_author: str = ""
+    origin_url: str = ""
     _versions: list[CodeVersion] | None = None
     _files: list[str] | None = None
     _cache: dict[str, str] = field(default_factory=dict)
@@ -182,11 +221,16 @@ class CodeProject:
     def to_dict(self) -> dict:
         return {
             "connected": True,
+            "mode": self.mode,
             "root": str(self.root),
             "git_root": str(self.git_root) if self.git_root else "",
             "ref": self.ref,
             "ref_label": self.ref_label,
             "commit": self.commit,
+            "commit_date": self.commit_date,
+            "commit_subject": self.commit_subject,
+            "commit_author": self.commit_author,
+            "origin_url": self.origin_url,
             "is_git": self.is_git,
             "error": self.error,
         }
@@ -223,7 +267,7 @@ class CodeProject:
     # -- versions -----------------------------------------------------------
 
     def versions(self, limit: int = 250) -> list[CodeVersion]:
-        """Working tree plus the repository's branches and tags."""
+        """Working tree, branches/tags and recent commits you can read."""
         if self._versions is not None:
             return list(self._versions[:limit])
         out: list[CodeVersion] = [
@@ -233,7 +277,8 @@ class CodeProject:
             try:
                 result = self._git(
                     "for-each-ref",
-                    "--format=%(refname:short)\t%(objectname:short)\t%(subject)",
+                    "--format=%(refname:short)\t%(objectname:short)\t"
+                    "%(committerdate:short)\t%(authorname)\t%(subject)",
                     "refs/heads",
                     "refs/tags",
                     "refs/remotes",
@@ -250,16 +295,59 @@ class CodeProject:
                     if not ref or ref in seen:
                         continue
                     seen.add(ref)
+                    date = parts[2].strip() if len(parts) > 2 else ""
+                    author = parts[3].strip() if len(parts) > 3 else ""
+                    subject = parts[4].strip() if len(parts) > 4 else ""
                     label = f"{ref}  ·  {commit}"
-                    if len(parts) > 2 and parts[2].strip():
-                        label += f"  —  {parts[2].strip()[:70]}"
-                    out.append(CodeVersion(ref, label, commit, "branch"))
+                    if date:
+                        label += f"  ·  {date}"
+                    if subject:
+                        label += f"  —  {subject[:70]}"
+                    out.append(CodeVersion(
+                        ref, label, commit, "branch", date=date,
+                        subject=subject, author=author,
+                    ))
                 if self.commit and "HEAD" not in seen:
                     out.append(CodeVersion(
-                        "HEAD", f"HEAD  ·  {self.commit}", self.commit, "commit"
+                        "HEAD", f"HEAD  ·  {self.commit}", self.commit, "commit",
+                        date=self.commit_date, subject=self.commit_subject,
+                        author=self.commit_author,
+                    ))
+            # Recent commits let a reviewer paste or pick the exact build that
+            # produced the recording, even when it is not a branch tip.
+            try:
+                log = self._git(
+                    "log", "--all", "-n", "160",
+                    "--date=short",
+                    "--pretty=format:%H\t%h\t%ad\t%an\t%s",
+                )
+            except (OSError, subprocess.SubprocessError):
+                log = None
+            if log is not None and log.returncode == 0:
+                seen_commits = set()
+                for raw in log.stdout.splitlines():
+                    parts = raw.split("\t", 4)
+                    if len(parts) < 5:
+                        continue
+                    full, short, date, author, subject = parts
+                    full = full.strip()
+                    if not full or full in seen_commits:
+                        continue
+                    seen_commits.add(full)
+                    label = f"commit {short.strip()}  ·  {date.strip()}"
+                    if subject.strip():
+                        label += f"  —  {subject.strip()[:70]}"
+                    out.append(CodeVersion(
+                        full, label, short.strip(), "commit",
+                        date=date.strip(), subject=subject.strip(),
+                        author=author.strip(),
                     ))
         self._versions = out
         return list(out[:limit])
+
+    def with_ref(self, ref: str) -> "CodeProject":
+        """Return this source tree at another branch, tag or commit."""
+        return connect_code(self.root, str(ref or "").strip())
 
     # -- files --------------------------------------------------------------
 
@@ -563,8 +651,58 @@ class CodeProject:
         if not triggers:
             triggers = [hit for hit in ordered if hit.role == "mention"][:3]
 
-        tokens = self._tokens([hit.text for hit in ordered])
+        # A matching line is often only the function signature.  Include a few
+        # surrounding lines so the actual guard, threshold or return value is
+        # visible and can be compared with the MF4 signal.
+        for hit in ordered:
+            try:
+                source = self.read_file(hit.path)
+            except (OSError, ValueError):
+                continue
+            lines = source.splitlines()
+            first = max(1, int(hit.line) - 3)
+            last = min(len(lines), int(hit.line) + 3)
+            hit.context = [
+                {"line": number, "text": lines[number - 1].strip()[:300]}
+                for number in range(first, last + 1)
+                if lines[number - 1].strip()
+            ]
+
+        context_lines = [
+            item["text"]
+            for hit in ordered
+            for item in hit.context
+            if item.get("text")
+        ]
+        tokens = self._tokens([hit.text for hit in ordered] + context_lines)
         matched = self._matched_signals(mf4, tokens, kind)
+        # Values written in the code are useful even when no MF4 is loaded, so
+        # report every numeric comparison together with its source line.
+        thresholds: list[dict] = []
+        seen_thresholds: set[tuple] = set()
+        for hit in ordered:
+            candidates = [(hit.line, hit.text)]
+            candidates += [
+                (item.get("line", 0), item.get("text", ""))
+                for item in hit.context
+            ]
+            for line, text in candidates:
+                threshold = self._threshold(str(text or ""))
+                if threshold is None:
+                    continue
+                key = (hit.path, int(line or 0), threshold["op"], threshold["value"])
+                if key in seen_thresholds:
+                    continue
+                seen_thresholds.add(key)
+                thresholds.append({
+                    "path": hit.path,
+                    "line": int(line or 0),
+                    "role": hit.role,
+                    "operator": threshold["op"],
+                    "value": threshold["value"],
+                    "text": str(text or ""),
+                })
+
         comparisons: list[dict] = []
         for name in matched:
             summary = self._series_summary(mf4, name, start, end)
@@ -575,14 +713,42 @@ class CodeProject:
                 summary["role"] = "trigger"
             else:
                 summary["role"] = "related"
-            threshold = None
-            for hit in ordered:
-                if any(token.lower() in hit.text.lower() for token in tokens):
-                    threshold = self._threshold(hit.text)
-                    if threshold is not None:
+            normal_name = _normalise(name)
+            signal_tokens = [
+                token for token in tokens
+                if _normalise(token)
+                and (
+                    _normalise(token) in normal_name
+                    or normal_name.endswith(_normalise(token))
+                )
+            ]
+            role = summary["role"]
+            chosen = None
+            if signal_tokens:
+                for item in thresholds:
+                    line_text = item["text"].lower()
+                    if any(token.lower() in line_text for token in signal_tokens):
+                        chosen = item
                         break
-            if threshold is not None:
+            if chosen is None and role in ("trigger", "inhibit"):
+                for item in thresholds:
+                    if item["role"] == role:
+                        chosen = item
+                        break
+            if chosen is None and role != "inhibit":
+                for item in thresholds:
+                    line_text = item["text"].lower()
+                    if any(token.lower() in line_text for token in tokens):
+                        chosen = item
+                        break
+            if chosen is not None:
+                threshold = {"op": chosen["operator"], "value": chosen["value"]}
                 summary["threshold"] = threshold
+                summary["threshold_source"] = {
+                    "path": chosen["path"],
+                    "line": chosen["line"],
+                    "text": chosen["text"],
+                }
                 at_value = summary.get("at_value")
                 if at_value is not None:
                     summary["condition_met"] = self._compare(
@@ -598,6 +764,24 @@ class CodeProject:
             item for item in comparisons
             if item.get("role") == "inhibit" and item.get("active")
         ]
+        conditions: list[dict] = []
+        for item in comparisons:
+            threshold = item.get("threshold")
+            if not threshold:
+                continue
+            source = item.get("threshold_source") or {}
+            conditions.append({
+                "signal": item.get("signal"),
+                "role": item.get("role", "related"),
+                "operator": threshold.get("op"),
+                "value": threshold.get("value"),
+                "at_value": item.get("at_value"),
+                "condition_met": item.get("condition_met"),
+                "active": bool(item.get("active")),
+                "path": source.get("path", ""),
+                "line": source.get("line", ""),
+                "text": source.get("text", ""),
+            })
 
         if not ordered:
             verdict = (
@@ -635,11 +819,152 @@ class CodeProject:
                 "check the inhibition conditions in the code references."
             )
 
+        # A single, explicit conclusion for the UI.  It separates "the code has
+        # a trigger/inhibit rule" from "the MF4 actually contains the values
+        # needed to decide", so a missing channel is never reported as a pass.
+        missing: list[str] = []
+        if mf4 is None:
+            missing.append(
+                "No MF4 recording is loaded, so the code conditions cannot be "
+                "checked against signal values."
+            )
+        elif not matched:
+            missing.append(
+                "No MF4 channel name matched the identifiers in the code "
+                "references."
+            )
+        else:
+            unavailable = [
+                str(item.get("signal"))
+                for item in comparisons
+                if item.get("at_value") is None
+            ]
+            if unavailable:
+                missing.append(
+                    "No samples in this window for: "
+                    + ", ".join(dict.fromkeys(unavailable))
+                    + "."
+                )
+            if not thresholds:
+                missing.append(
+                    "No numeric trigger/inhibit threshold was found in the code "
+                    "references, so the active signals cannot be compared with a "
+                    "limit."
+                )
+            uncomparable = [
+                str(item.get("signal"))
+                for item in conditions
+                if item.get("condition_met") is None
+            ]
+            if uncomparable:
+                missing.append(
+                    "No comparable code condition for: "
+                    + ", ".join(dict.fromkeys(uncomparable))
+                    + "."
+                )
+
+        active_trigger_names = [item["signal"] for item in active_triggers]
+        active_inhibit_names = [item["signal"] for item in active_inhibits]
+        met_triggers = [
+            item for item in conditions
+            if item.get("role") == "trigger" and item.get("condition_met") is True
+        ]
+        met_inhibits = [
+            item for item in conditions
+            if item.get("role") == "inhibit" and item.get("condition_met") is True
+        ]
+        trigger_names = active_trigger_names or [
+            str(item.get("signal")) for item in met_triggers
+        ]
+        inhibit_names = active_inhibit_names or [
+            str(item.get("signal")) for item in met_inhibits
+        ]
+        if not ordered or mf4 is None or not comparisons:
+            status = "inconclusive"
+        elif active_inhibit_names and not active_trigger_names:
+            status = "inhibited"
+        elif active_trigger_names and not active_inhibit_names:
+            status = "triggered"
+        elif active_trigger_names and active_inhibit_names:
+            status = "mixed"
+        elif met_inhibits and not met_triggers:
+            status = "inhibited"
+        elif met_triggers and not met_inhibits:
+            status = "triggered"
+        else:
+            status = "inconclusive"
+
+        if status == "triggered":
+            headline = (
+                f"{kind} triggered: "
+                + ", ".join(dict.fromkeys(trigger_names[:4]))
+                + " active."
+            )
+        elif status == "inhibited":
+            headline = (
+                f"{kind} inhibited: "
+                + ", ".join(dict.fromkeys(inhibit_names[:4]))
+                + " active."
+            )
+        elif status == "mixed":
+            headline = (
+                f"{kind} had both trigger and inhibitor signals active: "
+                + ", ".join(dict.fromkeys(
+                    active_trigger_names[:3] + active_inhibit_names[:3]
+                ))
+                + "."
+            )
+        else:
+            headline = (
+                f"Not enough data to conclude whether {kind} was triggered or "
+                "inhibited."
+            )
+
+        reasons: list[str] = []
+        for item in (active_triggers + active_inhibits)[:6]:
+            at_value = item.get("at_value")
+            reasons.append(
+                f"{item.get('role', 'related')} signal {item.get('signal')} is "
+                f"active"
+                + (f" (value {at_value})" if at_value is not None else "")
+                + "."
+            )
+        for item in (met_triggers + met_inhibits)[:6]:
+            reasons.append(
+                f"{item.get('signal')} {item.get('operator')} "
+                f"{item.get('value')} is met"
+                + (
+                    f" (MF4 value {item.get('at_value')})."
+                    if item.get("at_value") is not None else "."
+                )
+            )
+        conclusion = {
+            "status": status,
+            "headline": headline,
+            "reasons": reasons[:10],
+            "missing": missing,
+            "active_triggers": active_trigger_names,
+            "active_inhibits": active_inhibit_names,
+            "conditions_total": len(conditions),
+            "conditions_comparable": sum(
+                1 for item in conditions if item.get("condition_met") is not None
+            ),
+            "conditions_met": sum(
+                1 for item in conditions if item.get("condition_met") is True
+            ),
+            "matched_signals": len(matched),
+        }
+
         return {
             "connected": True,
+            "mode": self.mode,
+            "source": self.to_dict(),
             "root": str(self.root),
             "ref": self.ref or "working tree",
             "commit": self.commit,
+            "commit_date": self.commit_date,
+            "commit_subject": self.commit_subject,
+            "origin_url": self.origin_url,
             "kind": kind,
             "files": sorted({hit.path for hit in ordered}),
             "hits": [hit.to_dict() for hit in ordered],
@@ -648,8 +973,12 @@ class CodeProject:
             "tokens": tokens[:30],
             "matched_signals": matched,
             "signals": comparisons,
+            "conditions": conditions,
+            "thresholds": thresholds,
             "active_triggers": [item["signal"] for item in active_triggers],
             "active_inhibits": [item["signal"] for item in active_inhibits],
+            "conclusion": conclusion,
+            "missing": missing,
             "verdict": verdict,
         }
 
@@ -660,9 +989,17 @@ def connect_code(root: str | os.PathLike, ref: str = "") -> CodeProject:
     ``ref`` may be empty (working tree), a branch, a tag or a commit.  Invalid
     refs raise :class:`ValueError` so the UI can show a useful message.
     """
-    path = Path(str(root)).expanduser()
-    if not path.is_dir():
+    raw = str(root or "").strip().strip('"').strip("'")
+    if raw.lower().startswith(("http://", "https://", "ssh://", "git@")):
+        raise ValueError(
+            "that is a remote GitLab address; use the GitLab tab, or choose a "
+            "local checkout folder"
+        )
+    path = Path(raw).expanduser()
+    if not path.exists():
         raise ValueError(f"source folder does not exist: {path}")
+    if not path.is_dir():
+        raise ValueError(f"that path is a file, not a source folder: {path}")
     project = CodeProject(root=path.resolve(), ref=str(ref or "").strip())
     try:
         inside = project._git("rev-parse", "--is-inside-work-tree")
@@ -689,6 +1026,22 @@ def connect_code(root: str | os.PathLike, ref: str = "") -> CodeProject:
             target = project.ref or "HEAD"
             commit = project._git("rev-parse", "--short", target)
             project.commit = commit.stdout.strip() if commit.returncode == 0 else ""
+            info = project._git(
+                "show", "-s", "--date=iso-strict",
+                "--format=%cI%x09%an%x09%s", target,
+            )
+            if info.returncode == 0:
+                parts = info.stdout.strip().split("\t", 2)
+                if len(parts) >= 1:
+                    project.commit_date = parts[0].strip()
+                if len(parts) >= 2:
+                    project.commit_author = parts[1].strip()
+                if len(parts) >= 3:
+                    project.commit_subject = parts[2].strip()
+            remote = project._git("remote", "get-url", "origin")
+            if remote.returncode == 0:
+                project.origin_url = _redact_remote(remote.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         project.commit = ""
+    project.mode = "local"
     return project

@@ -7,10 +7,11 @@ Run from any directory after installing the project:
     python tools/smoke.py --mode core
     python tools/smoke.py --mode ui --pack C:\\data\\drive.pack --mf4 C:\\data\\drive.MF4
 
-The default ``all`` mode exercises the core feature modules, the plots tab,
-the agent tool bridge and the MCP tool server.  It uses small fake recordings
-so it works on a fresh clone without committing multi-gigabyte recordings.
-Passing ``--pack``/``--mf4`` adds an optional integration pass over real data.
+The default ``all`` mode exercises the core feature modules, local code evidence,
+a fake GitLab server, the plots tab, the agent tool bridge and the MCP tool
+server.  It uses small fake recordings and a temporary git repository, so it
+works on a fresh clone without private recordings or network access.  Passing
+``--pack``/``--mf4`` adds an optional integration pass over real data.
 """
 
 from __future__ import annotations
@@ -109,6 +110,85 @@ def check_core() -> None:
         loaded = load_session(session_path)
         assert loaded.pack.endswith("fake.pack"), loaded
     print("core: derived/join/compare/explain/session/plot data OK")
+
+
+def check_code() -> None:
+    """Local git evidence and a fake GitLab server, no network or clone."""
+    import subprocess
+    import threading
+
+    from test_gitlab_link import (
+        COMMIT as GITLAB_COMMIT,
+        FakeGitLab,
+        FakeMF4 as GitLabMF4,
+        TOKEN,
+    )
+    from http.server import ThreadingHTTPServer
+
+    from packparser.code_link import connect_code
+    from packparser.gitlab_link import connect_gitlab
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "repo"
+        root.mkdir()
+        subprocess.run(
+            ["git", "-C", str(root), "init"], check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "-C", str(root), "config", "user.email", "smoke@example.invalid"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(root), "config", "user.name", "Smoke"], check=True
+        )
+        (root / "aeb.c").write_text(
+            "bool aeb_trigger(AebInput *in) {\n"
+            "  if (in->ttc_s < 1.2 && in->aeb_enable) return true;\n"
+            "  return false;\n"
+            "}\n"
+            "bool aeb_inhibit(AebInput *in) {\n"
+            "  if (in->driver_brake > 0.2) return false;\n"
+            "  return true;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(root), "commit", "-m", "aeb"],
+            check=True,
+            capture_output=True,
+        )
+        local = connect_code(root)
+        assert local.versions(), "local versions are empty"
+        hits = local.search("aeb_trigger", kind="AEB")
+        assert hits, "local search found no aeb_trigger"
+        evidence = local.evidence("AEB", GitLabMF4(), 0.0, 2.0)
+        assert evidence["thresholds"], evidence
+        assert any(item["role"] == "inhibit" for item in evidence["conditions"]), evidence
+        print(f"code: local {local.ref_label} -> {len(hits)} hit(s), "
+              f"{len(evidence['conditions'])} condition(s)")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitLab)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            remote = connect_gitlab(
+                base, TOKEN, "group/demo", "main", username="tester", timeout=5
+            )
+            assert remote.commit == GITLAB_COMMIT["short_id"], remote.commit
+            assert remote.search("aeb_trigger", kind="AEB"), "GitLab search failed"
+            remote_evidence = remote.evidence("AEB", GitLabMF4(), 0.0, 2.0)
+            assert remote_evidence["mode"] == "gitlab", remote_evidence
+            assert remote_evidence["conditions"], remote_evidence
+            assert TOKEN not in json.dumps(remote_evidence, default=str)
+            print(
+                f"code: fake GitLab {remote.project_path}@{remote.ref_label} -> "
+                f"{len(remote_evidence['conditions'])} condition(s), token not echoed"
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 def _wait_plots(panel, timeout_ms: int = 6000) -> None:
@@ -341,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("all", "core", "ui", "agent", "mcp"),
+        choices=("all", "core", "code", "ui", "agent", "mcp"),
         default="all",
         help="which smoke checks to run (default: all)",
     )
@@ -352,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.mode in ("all", "core"):
             check_core()
+        if args.mode in ("all", "code"):
+            check_code()
         if args.mode in ("all", "ui"):
             try:
                 check_ui(args.pack, args.mf4)

@@ -13,6 +13,32 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
+v0.9.1 makes the viewer's bars and data comparable. Every bar and tab can be
+hidden, reopened, minimized or maximized from the new **Bars** menu, the corner
+**Bars** button or a right-click on any tab. **Compare** now compares all
+available data in four tabs — **Packs**, **MF4**, **Code** and **Data** — including
+a second MF4 recording and two versions of the connected code without asking for
+the GitLab token again. A free-form **Note** tab writes anywhere on disk. Every
+read, comparison and GitLab download shows the rotating blue/white **SWM** card
+until it finishes. Timeline event lanes are thicker, carry translucent vertical
+bands, and keep an edge marker when an event falls outside the current clock
+window. The Code tab adds **Open GitLab login** / **Create token** portals for
+`https://gitlab.sw-motion.cn`, an explicit conclusion card for each inspection,
+and the sentence **not enough data to conclude** when a required signal or value
+is missing.
+
+v0.9.0 rewrites the **Code** tab. It now has separate **Local folder** and
+**GitLab** connection tabs inside a scrollable column, with the evidence on a
+resizable splitter so titles, fields, buttons and results cannot overlap. Local
+checkouts connect by pasting a path and pressing Enter or **Connect folder**;
+GitLab connects with each user's own address and personal access token, can load
+the project list, and reads branches, tags or a pasted commit hash through an
+in-memory snapshot. Neither path clones credentials or changes the checkout. The
+selected code version, commit and commit date are shown, and a recording-date
+hint warns when the chosen commit is newer than the `.pack`. Trigger/inhibit
+evidence now includes nearby source context, the numeric guards found in code,
+and the matched MF4 values at the event.
+
 v0.8.1 separates the timeline from the frame controls. The camera toolbar now
 holds only camera tools, while **Timeline** and **Frame** have their own labelled
 boxes with independent **Speed ON/OFF** and **Events ON/OFF** switches, a frame
@@ -140,10 +166,13 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
     with their pixel size (`74x63 px`) and 3D wireframes; click a box to select
     it. The **Boxes ON/OFF** switch above the tabs shows or hides every box. Below
     the tabs, **Timeline** shows the ego-speed curve, AEB/FCW/LDW lanes (white
-    outline = reviewed) and playhead; click or drag it to seek, or use its
-    independent **Speed ON/OFF** and **Events ON/OFF** switches. **Frame** is a
-    separate box with a frame number spin box (up/down arrows), previous/next,
-    play and the scrubber, so frame seeking never competes with the timeline;
+    outline = reviewed), translucent vertical event bands and playhead; click or
+    drag it to seek, or use its independent **Speed ON/OFF** and **Events ON/OFF**
+    switches. If the clock offset puts an event outside the pack window, a
+    coloured edge marker and a warning keep it visible instead of silently
+    hiding it. **Frame** is a separate box with a frame number spin box (up/down
+    arrows), previous/next, play and the scrubber, so frame seeking never
+    competes with the timeline;
   * **CAN** — every decoded pack channel for this frame (speed, yaw, yaw rate,
     odometry, objects, lanes, flags) as `channel / field / value`; filter, select
     rows and **Save CSV…** (with nothing selected, every shown row is written);
@@ -166,8 +195,14 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
     the ego origin to the nearest edge of the nearest forward target at the
     relevant ego stop after motion, the target centre distance, stop frame/time
     and a likely-contact flag. It uses only pack odometry and object channels;
-  * **Compare** — open a second pack: metric table (frames, duration, fps, speed,
-    yaw, object counts, pack events), A−B deltas, overlaid speed plot and CSV;
+  * **Compare** — four inner tabs. **Packs** opens a second pack and shows a
+    metric table (frames, duration, fps, speed, yaw, object counts, pack events),
+    A−B deltas, an overlaid speed plot and CSV. **MF4** compares a second
+    recording: duration, channel coverage, common/only channels and AEB/FCW/LDW
+    event counts. **Code** compares the connected project against another branch,
+    tag or commit using the same token and shows the trigger/inhibit evidence
+    side by side. **Data** lists exactly which pack, MF4 and code versions are
+    present and marks missing data with — instead of treating it as zero;
   * **Join** — one row per frame: pack speed/yaw, an optional decoded pack channel
     and any ticked MF4 signals, sampled at `offset + pack time`; CSV export and
     current-frame highlight. The MF4 list is filterable and remembers nothing
@@ -200,7 +235,7 @@ separate **Frame** panel below the tabs.
   calculate statistics; write reports, CSV, JPEG and event folders. A remembered
   key (only when **Remember key on this PC** is ticked) connects automatically at
   startup.
-* **Bottom** — four tabs. Sections are open/close boxes with a clear
+* **Bottom** — five tabs. Sections are open/close boxes with a clear
   **▲ Hide / ▼ Show** switch, a title, and a separate subtitle:
   * **Save data** — **1 · What to save** and **2 · Which frames** are two
     independent open/close boxes, then **Save data…**, **Open folder** and
@@ -216,25 +251,45 @@ separate **Frame** panel below the tabs.
   * **Explain** — **Why flagged?**: choose a window to see the decision signal,
     active samples, ego speed, nearest object and lane margins in plain language,
     plus the stop distance when the pack reaches zero speed. With a code link it
-    also shows the trigger/inhibit source references and the MF4 values of the
-    signals those references were matched to. Tick **reviewed**, write a note and
-    **Save review**, jump to its frame, or export the **HTML report**;
-  * **Code** — connect the ADAS source tree read-only. **Browse…** chooses the
-    folder, **Version** lists the working tree, branches and tags, and
-    **Connect code** loads the chosen version without changing the checkout.
-    Search the tree, or press **AEB / FCW / LDW** to inspect trigger/inhibit
-    references and the MF4 signals they map to. The same evidence feeds Explain
-    and the agent;
+    also shows the conclusion card, the trigger/inhibit source references and the
+    MF4 values of the signals those references were matched to. Tick **reviewed**,
+    write a note and **Save review**, jump to its frame, or export the **HTML
+    report**;
+  * **Code** — connect code read-only from the **Local folder** tab (paste a path
+    and press Enter, or **Browse…**) or from the **GitLab** tab (your server,
+    personal access token, optional project search, then **Load**). The GitLab
+    tab's **Open GitLab login** button opens `https://gitlab.sw-motion.cn` in the
+    browser and **Create token** opens its personal-access-token page; browser
+    cookies cannot be read by the app, so the token is pasted once into the token
+    field and kept in memory.
+    Select the working tree, a branch, a tag or a recent commit, or paste a
+    commit hash; **Connect version** loads it without changing a checkout or
+    cloning a repository. Search the code, or press **AEB / FCW / LDW** to inspect
+    trigger/inhibit references, nearby source lines, the numeric conditions in
+    code and the MF4 signals they map to. The result starts with a plain
+    conclusion — triggered, inhibited, mixed, or **not enough data to
+    conclude** — followed by the reasons and the missing data. The same evidence
+    feeds Explain and the agent. The GitLab token stays in memory and is never
+    saved by Pack Parser;
+  * **Note** — a free-form editor. Write any text, enter a path or use
+    **Browse…**, then **Save**; **Load** reads an existing note back.
+    **Insert data paths** appends the current pack, MF4 and code versions. The
+    default path is `<pack>.notes.md` beside the recording;
 
 * **Panels** — the left column, the viewer and the agent are one draggable
   splitter; the bottom dock is a second one. Sizes are remembered between
-  sessions, and minimum widths keep every section usable down to 1180x740.
+  sessions, and minimum widths keep every section usable down to 1180x740. The
+  **Bars** menu (also available as a corner button on each tab bar) hides and
+  reopens any panel or tab, minimizes or maximizes the bottom bar, and restores
+  the previous layout; right-clicking any tab offers the same actions.
 
 The pack scan is cached in the per-user cache directory, keyed by absolute path,
 size and modification time. The first open of the 82 MB reference pack takes
 about 4 s (progress bar); later opens load the cached record headers and read
-only payloads, taking about 0.1 s. Set `PACK_PARSER_NO_INDEX=1` to bypass the
-cache or `PACK_PARSER_CACHE_DIR` to relocate it.
+only payloads, taking about 0.1 s. During every pack/MF4 read, GitLab download and
+code comparison, a rotating blue/white **SWM** card stays on screen until the
+work finishes. Set `PACK_PARSER_NO_INDEX=1` to bypass the cache or
+`PACK_PARSER_CACHE_DIR` to relocate it.
 
 * **Sessions** — **File → Save view/session…** (Ctrl+Shift+S) writes a plain JSON
   file with the pack, MF4, offset, frame, visible tabs, compare pack, favourites
@@ -334,25 +389,56 @@ is paged.
 
 ### Project code link
 
-The **Code** tab connects a local ADAS source tree to the app. It is strictly
-read-only: the working tree, branches, tags and commits are read with
-`git ls-tree` / `git grep` / `git show`, so choosing a version never runs a
-checkout, build or modification in your repository.
+The **Code** tab connects code to the app in one of two read-only ways. The two
+connection forms are separate tabs inside a scrollable column; the evidence is on
+its own resizable pane, so the form and the results never overlap.
 
-* **Browse…** selects the repository root.
-* **Version** lists the working tree (untracked files included), local branches
-  and tags. Choosing one reloads the inspector at that ref.
-* **Connect code** validates the folder and makes the version available to
-  Explain and the agent.
-* **Search** finds any text or regular expression in the selected version.
-* **AEB / FCW / LDW** extracts code references with trigger/inhibit vocabulary,
-  maps identifiers to MF4 channel names that actually exist in the loaded
-  recording, and compares their values at the event window. When no signal can
-  be mapped it says so instead of inventing a condition.
+**Local folder** uses the git checkout already on this PC:
 
-The Explain tab then shows a **Code check** section: the verdict, the
-`path:line` trigger and inhibition references, and the matched MF4 signal values.
-If an inhibitor mapped from the code is active, Explain reports that explicitly;
+* paste the repository root and press **Enter**, or use **Browse…**;
+* **Code version** lists the working tree (untracked files included), local
+  branches, tags, remotes and recent commits; paste a branch, tag or commit hash
+  if the one you need is not listed;
+* choosing a version or pressing **Connect version** reads that version with
+  `git ls-tree` / `git grep` / `git show`. It never runs `git checkout`, a build
+  or any command that edits the working tree;
+* git uses the user's existing SSH/key/credential helper, so no credential is
+  copied into Pack Parser.
+
+**GitLab** uses the GitLab v4 API and each user's own credentials:
+
+* enter the server address (`https://gitlab.example.com`, a `/sub` path and an
+  `/api/v4` suffix are accepted);
+* enter a personal access token with `read_api` and `read_repository`; a plain
+  account password is not accepted by the GitLab API. Use the **Local folder**
+  tab when you want to rely on an existing SSH/key checkout instead;
+* **Load** lists projects visible to the token; choose one or paste a
+  `group/project` path or project id;
+* select a branch, tag or commit hash. **Connect** validates the token,
+  project and ref, then downloads a `repository/archive.tar.gz` snapshot into
+  memory. Nothing is cloned to disk;
+* the token is held only in the field and the in-memory client. **Remember
+  server and project** stores only the non-secret address,
+  username, project and version; no token or password key exists in QSettings.
+  **Forget GitLab token** clears the token and the saved non-secret GitLab
+  preferences.
+
+Both tabs show the selected version, short commit and commit date. The recording
+date is taken from the pack filename; if the selected commit is more than a week
+newer, the hint warns that the pack may belong to an older build and asks you to
+choose an older commit.
+
+**Search** finds text or a regular expression in the selected version. **AEB /
+FCW / LDW** extracts trigger/inhibit references and nearby context lines, reports
+the numeric guards written in the code, maps identifiers to MF4 channel names
+that actually exist in the loaded recording, and compares their values at the
+event window. When no signal can be mapped it says so instead of inventing a
+condition.
+
+The Explain tab then shows a **Code check** section: the source mode, version,
+commit/date, verdict, `path:line` trigger and inhibition references, the code
+conditions, and the matched MF4 signal values with met/not-met state. If an
+inhibitor mapped from the code is active, Explain reports that explicitly;
 otherwise it reports the active trigger signal or that no matched trigger was
 active in the window. Signal names and code identifiers differ between projects,
 so the mapping is heuristic and is presented as evidence, not as a hidden rule.
@@ -402,8 +488,9 @@ The repository owns a portable smoke script. It builds synthetic pack/MF4
 recordings, so it runs on a fresh clone with no private data:
 
 ```powershell
-py -3.12 tools\smoke.py                    # core + UI + agent + MCP
+py -3.12 tools\smoke.py                    # core + code + UI + agent + MCP
 py -3.12 tools\smoke.py --mode core        # no PySide6 needed
+py -3.12 tools\smoke.py --mode code        # local git + fake GitLab server
 py -3.12 tools\smoke.py --mode ui --pack "C:\data\drive.pack" --mf4 "C:\data\drive.MF4"
 ```
 
@@ -585,8 +672,10 @@ packparser/
   channels.py      channel name -> message type, payload decode, lane/ego/event adapters
   objects.py       PackBox: pixel rect + pixel size + 3D corners + ego geometry
   mf4.py           MDF recording: signals, object boxes, event detection
-  code_link.py     read-only git source link: versions, search, trigger/inhibit
-                   evidence and MF4 signal matching
+  code_link.py     read-only local git source link: versions, search,
+                   trigger/inhibit evidence and MF4 signal matching
+  gitlab_link.py   read-only GitLab v4 API link: projects, refs, in-memory
+                   archive reads, search and token-free preferences
   stop_distance.py pack-native stop/target distance (cm) and contact flag
   explain.py       plain-language event explanation (MF4 + optional code link)
   plot_data.py     Qt-free plot-ready series (pack metrics, MF4 samples, decimation)

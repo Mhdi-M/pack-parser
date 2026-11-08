@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTabWidget,
     QTextBrowser,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -52,7 +54,9 @@ from .events_panel import EventsPanel
 from .explain_panel import ExplainPanel
 from .export_panel import ExportPanel
 from .mf4_panel import Mf4Panel
+from .note_panel import NotePanel
 from .viewer import Viewer
+from .widgets import BusyOverlay
 
 
 class LoadWorker(QThread):
@@ -343,6 +347,7 @@ class MainWindow(QMainWindow):
         self.pack: Pack | None = None
         self.mf4: MdfRecording | None = None
         self.compare_pack: Pack | None = None
+        self.compare_mf4: MdfRecording | None = None
         self.events: list = []
         self.reviews: dict = {}
         self.offset = 0.0
@@ -350,11 +355,17 @@ class MainWindow(QMainWindow):
         self.worker: LoadWorker | None = None
         self.mf4_worker: Mf4LoadWorker | None = None
         self.compare_worker: CompareLoadWorker | None = None
+        self.compare_mf4_worker: Mf4LoadWorker | None = None
         self.events_worker: EventExportWorker | None = None
         self.progress: QProgressDialog | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
         self._closing = False
         self._restore_after_load: dict | None = None
+        self._busy_pending = 0
+        self._busy_message = "Loading..."
+        self._layout_snapshot: dict | None = None
+        self._tab_actions: dict[tuple[str, int], QAction] = {}
+        self._panel_actions: dict[str, QAction] = {}
         self._pending_restore: dict | None = None
 
         self.start = StartPage()
@@ -368,21 +379,25 @@ class MainWindow(QMainWindow):
         self.events_panel = EventsPanel()
         self.explain_panel = ExplainPanel()
         self.code_panel = CodePanel()
+        self.note_panel = NotePanel()
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
         self.bottom.addTab(self.events_panel, "Events")
         self.bottom.addTab(self.explain_panel, "Explain")
         self.bottom.addTab(self.code_panel, "Code")
+        self.bottom.addTab(self.note_panel, "Note")
         self.bottom.setTabToolTip(0, "Save objects, lanes, ego, channels, the message tree "
                                     "or a frame image to CSV/JSON/PNG")
         self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
                                     "signals, with jump-to-frame and review columns")
         self.bottom.setTabToolTip(2, "Why a window was flagged: decision signal, ego motion, "
                                     "lead object, lane margins and the reviewer note")
-        self.bottom.setTabToolTip(3, "Connect a project source tree, choose a branch/tag/commit "
-                                    "and inspect AEB/FCW/LDW trigger and inhibit logic")
-        self.bottom.setMinimumHeight(300)
-        self.bottom.setMaximumHeight(500)
+        self.bottom.setTabToolTip(3, "Connect a local checkout or GitLab project, choose a "
+                                    "branch/tag/commit and inspect AEB/FCW/LDW trigger "
+                                    "and inhibit logic")
+        self.bottom.setTabToolTip(4, "Write a free-form note, choose a path and save it")
+        self.bottom.setMinimumHeight(320)
+        self.bottom.setMaximumHeight(520)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.left)
@@ -407,7 +422,7 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(0, 1)
         self.vsplit.setStretchFactor(1, 0)
         self._vsplit_sizes = self._saved_sizes(
-            self.settings.value("vsplit_sizes_v2"), [600, 300]
+            self.settings.value("vsplit_sizes_v2"), [560, 360]
         )
         self.vsplit.setSizes(self._vsplit_sizes)
         self._sizes_applied = False
@@ -422,6 +437,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.viewer_page)
         self.setCentralWidget(self.stack)
+        self.busy = BusyOverlay(self)
+        self.busy.setGeometry(self.centralWidget().geometry())
+        self.busy.hide()
 
         self.start.openFileRequested.connect(self.pick_file)
         self.start.openFolderRequested.connect(self.pick_folder)
@@ -448,16 +466,23 @@ class MainWindow(QMainWindow):
         self.events_panel.autoAlignRequested.connect(self.auto_align_clocks)
         self.events_panel.reviewToggled.connect(self._toggle_review)
         self.viewer.compareRequested.connect(self.pick_compare_pack)
+        self.viewer.compare_panel.mf4Requested.connect(self.pick_compare_mf4)
+        self.viewer.compare_panel.codeRequested.connect(
+            lambda: self.bottom.setCurrentWidget(self.code_panel)
+        )
+        self.viewer.compare_panel.busyChanged.connect(self._external_busy_changed)
         self.viewer.signals.timeRequested.connect(self._jump_mf4_time)
         self.viewer.plots.timeRequested.connect(self._jump_mf4_time)
         self.explain_panel.frameActivated.connect(self._jump_to_frame)
         self.explain_panel.reviewsChanged.connect(self._reviews_changed)
         self.explain_panel.reportRequested.connect(self.export_html_report)
         self.code_panel.codeChanged.connect(self._code_changed)
+        self.code_panel.busyChanged.connect(self._external_busy_changed)
         if self.code_panel.project is not None:
             self._code_changed(self.code_panel.project)
 
         self._build_menu()
+        self._install_layout_controls()
         self.statusBar().showMessage("ready")
 
         # Start on the start screen.  The last pack is remembered as a recent
@@ -489,6 +514,304 @@ class MainWindow(QMainWindow):
         self.split.setSizes(self._split_sizes)
         self.vsplit.setSizes(self._vsplit_sizes)
         self._sizes_applied = True
+
+    # -- busy overlay -------------------------------------------------------
+
+    def _show_busy(self, message: str) -> None:
+        """Show the rotating SWM card; nested operations are reference-counted."""
+        self._busy_pending += 1
+        self._busy_message = str(message or "Loading...")
+        if not self.busy.isVisible():
+            QTimer.singleShot(80, self._show_busy_if_pending)
+
+    def _show_busy_if_pending(self) -> None:
+        if self._busy_pending > 0 and not self._closing:
+            self.busy.show_busy(self._busy_message)
+
+    def _hide_busy(self) -> None:
+        self._busy_pending = max(0, self._busy_pending - 1)
+        if self._busy_pending == 0:
+            self.busy.hide_busy()
+
+    def _external_busy_changed(self, busy: bool, message: str) -> None:
+        if busy:
+            self._show_busy(message or "Working...")
+        else:
+            self._hide_busy()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "busy"):
+            central = self.centralWidget()
+            self.busy.setGeometry(
+                central.geometry() if central is not None else self.rect()
+            )
+            if self.busy.isVisible():
+                self.busy.raise_()
+
+    # -- bar / tab layout ---------------------------------------------------
+
+    def _build_layout_menu(self, menu: QMenu) -> None:
+        for key, label in (
+            ("left", "Left panel"),
+            ("viewer", "Viewer"),
+            ("agent", "Agent panel"),
+            ("bottom", "Bottom panel"),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.toggled.connect(
+                lambda checked, k=key: self._set_panel_visible(k, checked)
+            )
+            menu.addAction(action)
+            self._panel_actions[key] = action
+
+        menu.addSeparator()
+        self.act_restore_layout = QAction("Restore layout", self)
+        self.act_restore_layout.setToolTip("Show every bar at its previous size")
+        self.act_restore_layout.triggered.connect(self._restore_layout)
+        menu.addAction(self.act_restore_layout)
+        self.act_min_bottom = QAction("Minimize bottom bar", self)
+        self.act_min_bottom.setToolTip(
+            "Leave only the bottom tab bar visible; click a tab to reopen it"
+        )
+        self.act_min_bottom.triggered.connect(self._minimize_bottom)
+        menu.addAction(self.act_min_bottom)
+        self.act_max_bottom = QAction("Maximize bottom bar", self)
+        self.act_max_bottom.triggered.connect(lambda: self._maximize_panel("bottom"))
+        menu.addAction(self.act_max_bottom)
+
+        menu.addSeparator()
+        for tabs, kind, label in (
+            (self.bottom, "bottom", "Bottom tabs"),
+            (self.viewer.tabs, "viewer", "Viewer tabs"),
+            (self.left.tabs, "left", "Left tabs"),
+        ):
+            submenu = menu.addMenu(label)
+            for index in range(tabs.count()):
+                action = QAction(tabs.tabText(index), self)
+                action.setCheckable(True)
+                action.setChecked(True)
+                action.toggled.connect(
+                    lambda checked, t=kind, i=index: self._set_tab_visible(
+                        t, i, checked
+                    )
+                )
+                submenu.addAction(action)
+                self._tab_actions[(kind, index)] = action
+
+    def _install_layout_controls(self) -> None:
+        for tabs, kind in (
+            (self.bottom, "bottom"),
+            (self.viewer.tabs, "viewer"),
+            (self.left.tabs, "left"),
+        ):
+            bar = tabs.tabBar()
+            bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            bar.customContextMenuRequested.connect(
+                lambda pos, t=kind: self._tab_context_menu(t, pos)
+            )
+            bar.setToolTip(
+                "Right-click a tab to hide it; use the Bars menu to minimize or "
+                "maximize this bar"
+            )
+        self.bottom.setCornerWidget(
+            self._corner_bar_button("bottom"), Qt.Corner.TopRightCorner
+        )
+        self.viewer.tabs.setCornerWidget(
+            self._corner_bar_button("viewer"), Qt.Corner.TopRightCorner
+        )
+        self.left.tabs.setCornerWidget(
+            self._corner_bar_button("left"), Qt.Corner.TopRightCorner
+        )
+        self._sync_layout_actions()
+
+    def _corner_bar_button(self, kind: str) -> QToolButton:
+        button = QToolButton()
+        button.setText("Bars")
+        button.setToolTip("Hide, minimize, maximize or restore this bar")
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(button)
+        panel_action = self._panel_actions.get(kind)
+        if panel_action is not None:
+            menu.addAction(panel_action)
+        menu.addSeparator()
+        if kind == "bottom":
+            menu.addAction(self.act_min_bottom)
+            menu.addAction(self.act_max_bottom)
+        else:
+            minimize = QAction("Minimize this bar", menu)
+            minimize.triggered.connect(
+                lambda: self._set_panel_visible(kind, False)
+            )
+            menu.addAction(minimize)
+            maximize = QAction("Maximize this bar", menu)
+            maximize.triggered.connect(lambda: self._maximize_panel(kind))
+            menu.addAction(maximize)
+        menu.addAction(self.act_restore_layout)
+        tabs = self._tabs_for(kind)
+        if tabs is not None and tabs.count():
+            menu.addSeparator()
+            for index in range(tabs.count()):
+                action = self._tab_actions.get((kind, index))
+                if action is not None:
+                    menu.addAction(action)
+        button.setMenu(menu)
+        return button
+
+    def _tabs_for(self, kind: str):
+        return {
+            "bottom": self.bottom,
+            "viewer": self.viewer.tabs,
+            "left": self.left.tabs,
+        }.get(kind)
+
+    def _set_panel_visible(self, key: str, visible: bool) -> None:
+        widgets = {
+            "left": self.left,
+            "viewer": self.viewer,
+            "agent": self.agent,
+            "bottom": self.bottom,
+        }
+        widget = widgets.get(key)
+        if widget is None:
+            return
+        widget.setVisible(bool(visible))
+        action = self._panel_actions.get(key)
+        if action is not None:
+            action.blockSignals(True)
+            action.setChecked(bool(visible))
+            action.blockSignals(False)
+        self._sync_layout_actions()
+
+    def _set_tab_visible(self, kind: str, index: int, visible: bool) -> None:
+        tabs = self._tabs_for(kind)
+        if tabs is None or not (0 <= index < tabs.count()):
+            return
+        tabs.tabBar().setTabVisible(index, bool(visible))
+        action = self._tab_actions.get((kind, index))
+        if action is not None:
+            action.blockSignals(True)
+            action.setChecked(bool(visible))
+            action.blockSignals(False)
+        if visible:
+            tabs.setCurrentIndex(index)
+        self._sync_layout_actions()
+
+    def _snapshot_layout(self) -> dict:
+        return {
+            "split": list(self.split.sizes()),
+            "vsplit": list(self.vsplit.sizes()),
+            "left": self.left.isVisible(),
+            "viewer": self.viewer.isVisible(),
+            "agent": self.agent.isVisible(),
+            "bottom": self.bottom.isVisible(),
+        }
+
+    def _maximize_panel(self, kind: str) -> None:
+        if kind not in ("left", "viewer", "agent", "bottom"):
+            return
+        if self._layout_snapshot is None:
+            self._layout_snapshot = self._snapshot_layout()
+        self.bottom.setMinimumHeight(0)
+        self.bottom.setMaximumHeight(16777215)
+        if kind == "bottom":
+            self.split.setVisible(False)
+            self.bottom.setVisible(True)
+            total = max(240, self.vsplit.height())
+            self.vsplit.setSizes([0, total])
+        else:
+            self.split.setVisible(True)
+            self.bottom.setVisible(False)
+            target = {"left": self.left, "viewer": self.viewer, "agent": self.agent}[kind]
+            for widget in (self.left, self.viewer, self.agent):
+                widget.setVisible(widget is target)
+            total = max(300, self.split.width())
+            sizes = [0, 0, 0]
+            sizes[("left", "viewer", "agent").index(kind)] = total
+            self.split.setSizes(sizes)
+        self._sync_layout_actions()
+
+    def _minimize_bottom(self) -> None:
+        if self._layout_snapshot is None:
+            self._layout_snapshot = self._snapshot_layout()
+        self.split.setVisible(True)
+        self.bottom.setVisible(True)
+        height = max(24, self.bottom.tabBar().sizeHint().height() + 4)
+        self.bottom.setMinimumHeight(0)
+        self.bottom.setMaximumHeight(height)
+        total = max(160, self.vsplit.height())
+        self.vsplit.setSizes([max(120, total - height), height])
+        self._sync_layout_actions()
+
+    def _restore_layout(self) -> None:
+        snapshot = self._layout_snapshot
+        self._layout_snapshot = None
+        self.bottom.setMinimumHeight(320)
+        self.bottom.setMaximumHeight(520)
+        self.split.setVisible(True)
+        self.bottom.setVisible(True)
+        for widget in (self.left, self.viewer, self.agent):
+            widget.setVisible(True)
+        if snapshot is not None:
+            self.split.setSizes(snapshot.get("split") or [250, 900, 430])
+            self.vsplit.setSizes(snapshot.get("vsplit") or [560, 360])
+            self.left.setVisible(bool(snapshot.get("left", True)))
+            self.viewer.setVisible(bool(snapshot.get("viewer", True)))
+            self.agent.setVisible(bool(snapshot.get("agent", True)))
+            self.bottom.setVisible(bool(snapshot.get("bottom", True)))
+        else:
+            self.split.setSizes([250, 900, 430])
+            self.vsplit.setSizes([560, 360])
+        self._sync_layout_actions()
+
+    def _sync_layout_actions(self) -> None:
+        if not self._panel_actions:
+            return
+        states = {
+            "left": self.left.isVisible(),
+            "viewer": self.viewer.isVisible(),
+            "agent": self.agent.isVisible(),
+            "bottom": self.bottom.isVisible(),
+        }
+        for key, action in self._panel_actions.items():
+            action.blockSignals(True)
+            action.setChecked(bool(states.get(key, True)))
+            action.blockSignals(False)
+        for (kind, index), action in self._tab_actions.items():
+            tabs = self._tabs_for(kind)
+            if tabs is None or not (0 <= index < tabs.count()):
+                continue
+            action.blockSignals(True)
+            action.setChecked(bool(tabs.tabBar().isTabVisible(index)))
+            action.blockSignals(False)
+
+    def _tab_context_menu(self, kind: str, pos) -> None:
+        tabs = self._tabs_for(kind)
+        if tabs is None:
+            return
+        index = tabs.tabBar().tabAt(pos)
+        if index < 0:
+            return
+        menu = QMenu(self)
+        hide = menu.addAction(f"Hide “{tabs.tabText(index)}”")
+        hide.triggered.connect(
+            lambda: self._set_tab_visible(kind, index, False)
+        )
+        menu.addSeparator()
+        if kind == "bottom":
+            menu.addAction(self.act_min_bottom)
+            menu.addAction(self.act_max_bottom)
+        else:
+            minimize = menu.addAction("Minimize this bar")
+            minimize.triggered.connect(
+                lambda: self._set_panel_visible(kind, False)
+            )
+            maximize = menu.addAction("Maximize this bar")
+            maximize.triggered.connect(lambda: self._maximize_panel(kind))
+        menu.addAction(self.act_restore_layout)
+        menu.exec(tabs.tabBar().mapToGlobal(pos))
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -556,6 +879,10 @@ class MainWindow(QMainWindow):
         )
         tools_menu.addAction(act_events)
 
+        bars_menu = self.menuBar().addMenu("&Bars")
+        bars_menu.setToolTip("Hide, minimize, maximize or reopen every bar and tab")
+        self._build_layout_menu(bars_menu)
+
         help_menu = self.menuBar().addMenu("&Help")
         act_about = QAction("About", self)
         act_about.triggered.connect(self._about)
@@ -565,11 +892,17 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.8.1\n\n"
+            "pack-parser 0.9.1\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
             "lanes, ego motion and AEB/FCW flags are decoded from the pack itself.\n\n"
+            "0.9.1: every bar and tab can be hidden, reopened, minimized or "
+            "maximized from the Bars menu or a right-click; Compare now covers "
+            "packs, a second MF4 and two code versions; the Note tab saves "
+            "anywhere; reads and downloads show the rotating SWM card; the Code "
+            "tab opens the SWM GitLab login and states plainly when there is not "
+            "enough data to conclude why an event triggered or was inhibited.\n\n"
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
@@ -649,11 +982,13 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             return
         self.statusBar().showMessage(f"scanning {path} ...")
-        self.progress = QProgressDialog("Scanning pack...", "Cancel", 0, 100, self)
-        self.progress.setWindowTitle("pack-parser")
-        self.progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._show_busy(f"Reading {Path(path).name}...")
+        self.progress = QProgressDialog("SWM — scanning pack...", "Cancel", 0, 100, self)
+        self.progress.setWindowTitle("SWM")
+        self.progress.setWindowModality(Qt.WindowModality.NonModal)
         self.progress.setMinimumDuration(0)
         self.progress.setValue(0)
+        QTimer.singleShot(0, self._position_progress)
         self.worker = LoadWorker(path, self)
         self.worker.progress.connect(self._on_progress)
         self.worker.loaded.connect(self._on_loaded)
@@ -664,9 +999,25 @@ class MainWindow(QMainWindow):
     def _on_progress(self, done: int, total: int) -> None:
         if self.progress is not None and total:
             self.progress.setValue(int(done * 100 / total))
+            percent = int(done * 100 / total)
+            self._busy_message = f"Reading pack... {percent}%"
+            if self.busy.is_busy():
+                self.busy.set_message(self._busy_message)
+
+    def _position_progress(self) -> None:
+        """Keep the small progress dialog out of the SWM card's way."""
+        if self.progress is None:
+            return
+        rect = self.geometry()
+        size = self.progress.sizeHint()
+        self.progress.move(
+            max(rect.left() + 20, rect.right() - size.width() - 30),
+            max(rect.top() + 20, rect.bottom() - size.height() - 60),
+        )
 
     def _on_failed(self, message: str) -> None:
         self._close_progress()
+        self._hide_busy()
         if self._closing:
             return
         self.statusBar().showMessage("load failed")
@@ -676,6 +1027,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         self._close_progress()
+        self._hide_busy()
         self.pack = pack
         self.start.add_recent(str(pack.path))
         self.left.set_pack(pack)
@@ -683,8 +1035,13 @@ class MainWindow(QMainWindow):
         self.agent.set_pack(pack)
         self.export_panel.set_pack(pack)
         self.events_panel.set_pack(pack)
+        self.code_panel.set_pack(pack)
         self.events_panel.set_fps(pack.fps())
         self.explain_panel.set_pack(pack)
+        self.viewer.compare_panel.set_pack(pack)
+        self.note_panel.set_context(
+            pack=pack, mf4=self.mf4, code=self.code_panel.project
+        )
         self.reviews = load_reviews(pack.path)
         self._apply_reviews(self.reviews)
         self.stack.setCurrentIndex(1)
@@ -734,6 +1091,7 @@ class MainWindow(QMainWindow):
         if self.mf4_worker is not None:
             return
         self.statusBar().showMessage(f"reading {path} ...")
+        self._show_busy(f"Reading {Path(path).name}...")
         self.left.mf4.set_loading(True, f"reading {Path(path).name} ...")
         self.events_panel.set_busy(True, "reading MF4 ...")
         self.mf4_worker = Mf4LoadWorker(path, self)
@@ -743,12 +1101,14 @@ class MainWindow(QMainWindow):
 
     def _on_mf4_failed(self, message: str) -> None:
         self.mf4_worker = None
+        self._hide_busy()
         self.left.mf4.set_loading(False, "no MF4 loaded")
         self.events_panel.set_busy(False)
         QMessageBox.critical(self, "pack-parser", f"Could not read MF4:\n{message}")
 
     def _on_mf4_loaded(self, mdf: MdfRecording) -> None:
         self.mf4_worker = None
+        self._hide_busy()
         if self.mf4 is not None:
             self.mf4.close()
         self.mf4 = mdf
@@ -763,6 +1123,11 @@ class MainWindow(QMainWindow):
         self.explain_panel.set_mf4(mdf)
         self.explain_panel.set_offset(self.offset)
         self.code_panel.set_mf4(mdf)
+        self.viewer.compare_panel.set_mf4(mdf)
+        self.viewer.compare_panel.set_code(self.code_panel.project)
+        self.note_panel.set_context(
+            pack=self.pack, mf4=mdf, code=self.code_panel.project
+        )
         self.settings.setValue("last_mf4", str(mdf.path))
         self.statusBar().showMessage(
             f"{mdf.path.name}  |  {len(mdf.signal_names())} channels  |  "
@@ -975,6 +1340,7 @@ class MainWindow(QMainWindow):
         if self.compare_worker is not None:
             return
         self.statusBar().showMessage(f"opening comparison pack {Path(path).name} ...")
+        self._show_busy(f"Reading comparison pack {Path(path).name}...")
         self.compare_worker = CompareLoadWorker(path, self)
         self.compare_worker.loaded.connect(self._on_compare_loaded)
         self.compare_worker.failed.connect(self._on_compare_failed)
@@ -982,6 +1348,7 @@ class MainWindow(QMainWindow):
 
     def _on_compare_loaded(self, pack: Pack) -> None:
         self.compare_worker = None
+        self._hide_busy()
         self.compare_pack = pack
         self.viewer.compare_panel.set_compare_pack(pack)
         self.viewer.set_tab(8)
@@ -991,7 +1358,54 @@ class MainWindow(QMainWindow):
 
     def _on_compare_failed(self, message: str) -> None:
         self.compare_worker = None
+        self._hide_busy()
         QMessageBox.critical(self, "Compare", f"Could not open pack B:\n{message}")
+
+    # -- compare MF4 --------------------------------------------------------
+
+    def pick_compare_mf4(self) -> None:
+        start = self.settings.value("last_mf4_dir", str(Path.home()), type=str)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open MF4 B", start,
+            "MDF files (*.mf4 *.MF4 *.mdf *.MDF);;All files (*)",
+        )
+        if path:
+            self.settings.setValue("last_mf4_dir", str(Path(path).parent))
+            self.load_compare_mf4(path)
+
+    def load_compare_mf4(self, path: str) -> None:
+        if self.compare_mf4_worker is not None:
+            return
+        self.statusBar().showMessage(f"reading comparison MF4 {Path(path).name} ...")
+        self._show_busy(f"Reading comparison MF4 {Path(path).name}...")
+        self.compare_mf4_worker = Mf4LoadWorker(path, self)
+        self.compare_mf4_worker.loaded.connect(self._on_compare_mf4_loaded)
+        self.compare_mf4_worker.failed.connect(self._on_compare_mf4_failed)
+        self.compare_mf4_worker.start()
+
+    def _on_compare_mf4_loaded(self, mdf: MdfRecording) -> None:
+        self.compare_mf4_worker = None
+        self._hide_busy()
+        if self.compare_mf4 is not None:
+            self.compare_mf4.close()
+        self.compare_mf4 = mdf
+        # Counting channels and detecting events can take a moment on a large
+        # recording; keep the SWM card visible while the comparison is built.
+        self._busy_message = "Comparing MF4 recordings..."
+        self._busy_pending += 1
+        self.busy.show_busy(self._busy_message)
+        QApplication.processEvents()
+        self.viewer.compare_panel.set_mf4_b(mdf)
+        self._hide_busy()
+        self.viewer.set_tab(8)
+        self.statusBar().showMessage(
+            f"comparing MF4 A with {mdf.path.name}  |  {mdf.duration():.1f} s"
+        )
+
+    def _on_compare_mf4_failed(self, message: str) -> None:
+        self.compare_mf4_worker = None
+        self._hide_busy()
+        QMessageBox.critical(self, "Compare", f"Could not open MF4 B:\n{message}")
 
     # -- reviews ------------------------------------------------------------
 
@@ -1039,6 +1453,10 @@ class MainWindow(QMainWindow):
         self.code = project
         self.explain_panel.set_code(project)
         self.agent.set_code(project)
+        self.viewer.compare_panel.set_code(project)
+        self.note_panel.set_context(
+            pack=self.pack, mf4=self.mf4, code=project
+        )
         if project is None:
             self.statusBar().showMessage("project code link disconnected")
         else:
@@ -1397,8 +1815,12 @@ class MainWindow(QMainWindow):
                 "last_compare_pack",
                 str(self.compare_pack.path) if self.compare_pack is not None else "",
             )
+        self.code_panel.stop()
+        self.viewer.compare_panel.stop()
         for thread in (self.worker, self.mf4_worker, self.compare_worker,
-                       self.events_worker):
+                       self.compare_mf4_worker, self.events_worker,
+                       getattr(self.agent, "connector", None),
+                       getattr(self.agent, "worker", None)):
             if thread is None or not thread.isRunning():
                 continue
             thread.requestInterruption()
@@ -1408,11 +1830,15 @@ class MainWindow(QMainWindow):
             if not thread.wait(5000):
                 thread.terminate()
                 thread.wait(1500)
+        self.busy.hide_busy()
         self.viewer.signals.stop_loading()
         self.viewer.plots.stop_plotting()
         if self.mf4 is not None:
             self.mf4.close()
             self.mf4 = None
+        if self.compare_mf4 is not None:
+            self.compare_mf4.close()
+            self.compare_mf4 = None
         super().closeEvent(event)
 
 

@@ -242,6 +242,20 @@ def explain_event(pack, mf4, event, offset: float = 0.0,
                 f"{item.get('at_value')} at the trigger, range "
                 f"{item.get('min')}..{item.get('max')} ({active})."
             )
+        for item in (code_evidence.get("conditions") or [])[:4]:
+            why.append(
+                f"Code condition for {item.get('signal')}: "
+                f"{item.get('operator')} {item.get('value')} "
+                f"(MF4 value {item.get('at_value')}, "
+                f"{'met' if item.get('condition_met') else 'not met' if item.get('condition_met') is not None else 'not comparable'})."
+            )
+        conclusion = code_evidence.get("conclusion") or {}
+        if conclusion:
+            why.append(
+                f"Conclusion: {conclusion.get('headline') or 'Not enough data to conclude.'}"
+            )
+            for missing in (conclusion.get("missing") or [])[:3]:
+                why.append(f"Missing data: {missing}")
     if review.get("reviewed"):
         why.append("A reviewer marked this window as reviewed.")
     if review.get("note"):

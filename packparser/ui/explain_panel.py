@@ -238,12 +238,15 @@ class ExplainPanel(QWidget):
         verdict = str(code.get("verdict", "") or "")
         root = str(code.get("root", "") or "")
         ref = str(code.get("ref", "") or "")
+        commit = str(code.get("commit", "") or "")
+        commit_date = str(code.get("commit_date", "") or "")
+        mode = str(code.get("mode", "") or "")
         if code.get("error"):
             return (
                 "<h4 style='color:#e3b341;margin-bottom:2px'>Code check</h4>"
                 f"<p style='color:#e3b341'>{html.escape(str(code['error']))}</p>"
             )
-        if not verdict and not code.get("hits"):
+        if not verdict and not code.get("hits") and not code.get("conclusion"):
             return ""
         parts = ["<h4 style='color:#4f9cf9;margin-bottom:2px'>Code check</h4>"]
         if root:
@@ -253,8 +256,49 @@ class ExplainPanel(QWidget):
                 + (f" · {html.escape(ref)}" if ref else "")
                 + "</p>"
             )
+        if commit or commit_date or mode:
+            details = []
+            if mode:
+                details.append(html.escape(mode))
+            if commit:
+                details.append(f"commit {html.escape(commit)}")
+            if commit_date:
+                details.append(html.escape(commit_date))
+            parts.append(
+                "<p style='color:#9aa2ad;margin-top:0'>"
+                + "  |  ".join(details)
+                + "</p>"
+            )
         if verdict:
             parts.append(f"<p><b>{html.escape(verdict)}</b></p>")
+        conclusion = code.get("conclusion") or {}
+        if conclusion:
+            status = str(conclusion.get("status", "inconclusive") or "inconclusive")
+            colour = {
+                "triggered": "#ff7b72",
+                "inhibited": "#7bd88f",
+                "mixed": "#e3b341",
+            }.get(status, "#e3b341")
+            headline = str(
+                conclusion.get("headline")
+                or "Not enough data to conclude whether this event was triggered "
+                   "or inhibited."
+            )
+            parts.append(
+                "<div style='margin:8px 0;padding:8px;border:1px solid "
+                f"{colour};border-radius:6px'>"
+                f"<p style='margin:0;color:{colour}'><b>{html.escape(headline)}</b></p>"
+            )
+            for reason in (conclusion.get("reasons") or [])[:6]:
+                parts.append(
+                    f"<p style='margin:2px 0;color:#c9ced6'>• {html.escape(str(reason))}</p>"
+                )
+            for missing in (conclusion.get("missing") or [])[:4]:
+                parts.append(
+                    "<p style='margin:2px 0;color:#e3b341'>Missing data: "
+                    f"{html.escape(str(missing))}</p>"
+                )
+            parts.append("</div>")
         for label, key in (("Trigger code", "triggers"), ("Inhibit code", "inhibits")):
             entries = code.get(key) or []
             if not entries:
@@ -269,6 +313,32 @@ class ExplainPanel(QWidget):
                     f"{html.escape(str(hit.get('text', ''))[:240])}</li>"
                 )
             parts.append("</ul>")
+        conditions = code.get("conditions") or []
+        if conditions:
+            rows = []
+            for item in conditions[:10]:
+                met = item.get("condition_met")
+                state = "-" if met is None else ("met" if met else "not met")
+                rows.append(
+                    "<tr>"
+                    f"<td>{html.escape(str(item.get('signal', '')))}</td>"
+                    f"<td>{html.escape(str(item.get('role', 'related')))}</td>"
+                    f"<td>{html.escape(str(item.get('operator', '')))} "
+                    f"{html.escape(str(item.get('value', '')))}</td>"
+                    f"<td>{html.escape(str(item.get('at_value')))}</td>"
+                    f"<td>{html.escape(state)}</td>"
+                    "</tr>"
+                )
+            parts.append(
+                "<p style='color:#9aa2ad;margin-bottom:1px'>Code conditions vs MF4"
+                "</p><table><tr><td style='color:#9aa2ad'>signal</td>"
+                "<td style='color:#9aa2ad'>role</td>"
+                "<td style='color:#9aa2ad'>condition</td>"
+                "<td style='color:#9aa2ad'>at trigger</td>"
+                "<td style='color:#9aa2ad'>state</td></tr>"
+                + "".join(rows)
+                + "</table>"
+            )
         signals = [item for item in (code.get("signals") or []) if not item.get("error")]
         if signals:
             rows = []

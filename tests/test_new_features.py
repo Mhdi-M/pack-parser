@@ -10,10 +10,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 from packparser import container, pack_index
 from packparser.align import auto_align, pack_event_windows, pack_speed_series
 from packparser.batch import batch_detect, find_mf4_for_pack
-from packparser.compare import compare_packs, event_windows, pack_stats, write_csv
+from packparser.compare import (
+    code_evidence_rows,
+    compare_mf4,
+    compare_packs,
+    event_windows,
+    mf4_stats,
+    pack_stats,
+    write_csv,
+)
 from packparser.derived import DerivedError, derived_series, evaluate
 from packparser.explain import event_frame, explain_event, summary_text
 from packparser.joined import field_at, join_table, write_csv as write_join_csv
@@ -133,6 +143,14 @@ class FakeMF4:
 
     def duration(self):
         return self._duration
+
+    def summary(self):
+        return {
+            "path": str(self.path),
+            "duration": self._duration,
+            "channels": len(self._signals),
+            "start_time": "",
+        }
 
     def detect_events(self, kinds=("AEB", "FCW", "LDW")):
         wanted = {str(kind).upper() for kind in kinds}
@@ -356,6 +374,90 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(stats["event_count"], 2)
         windows = event_windows(pack)
         self.assertEqual(windows["AEB"][0]["samples"], 2)
+
+    def test_mf4_stats_and_recording_comparison(self):
+        event = make_event("AEB", 1.0, 1.5)
+        a = FakeMF4(
+            {"sig.a": ([0.0, 1.0, 2.0], [1.0, 2.0, 3.0]),
+             "sig.b": ([0.0, 1.0], [0.0, 1.0])},
+            events=[event],
+        )
+        b = FakeMF4({"sig.a": ([0.0, 2.0], [1.0, 3.0])})
+        stats = mf4_stats(a)
+        self.assertEqual(2, stats["channels"])
+        self.assertEqual(1, stats["events"]["AEB"])
+        result = compare_mf4(a, b)
+        self.assertIn("sig.a", result["common"])
+        self.assertIn("sig.b", result["only_a"])
+        self.assertTrue(any(row["metric"] == "Duration" for row in result["rows"]))
+        self.assertEqual(1, result["a"]["event_count"])
+
+    def test_code_evidence_rows_compare_two_versions(self):
+        a = {
+            "ref": "main",
+            "commit": "abc",
+            "files": ["aeb.c"],
+            "hits": [1, 2],
+            "thresholds": [1],
+            "conditions": [1, 2],
+            "matched_signals": [1, 2, 3],
+            "active_triggers": ["aeb_trigger"],
+            "active_inhibits": [],
+            "conclusion": {
+                "status": "triggered",
+                "headline": "AEB triggered: aeb_trigger active.",
+            },
+        }
+        b = {
+            "ref": "v1.0",
+            "commit": "def",
+            "files": [],
+            "hits": [],
+            "thresholds": [],
+            "conditions": [],
+            "matched_signals": [],
+            "active_triggers": [],
+            "active_inhibits": [],
+            "conclusion": {
+                "status": "inconclusive",
+                "headline": "Not enough data to conclude.",
+            },
+        }
+        rows = code_evidence_rows(a, b)
+        values = {row["metric"]: (row["a"], row["b"]) for row in rows}
+        self.assertEqual(("main", "v1.0"), values["Version"])
+        self.assertEqual((2, 0), values["Reference lines"])
+        self.assertEqual(("triggered", "inconclusive"), values["Conclusion"])
+
+
+class ComparePanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_panel_has_packs_mf4_code_and_data_tabs(self):
+        from packparser.ui.compare_panel import ComparePanel
+
+        panel = ComparePanel()
+        self.assertEqual(4, panel.tabs.count())
+        a = FakePack()
+        b = FakePack(speeds=[0.0, 5.0, 10.0, 5.0, 0.0])
+        panel.set_pack(a)
+        panel.set_compare_pack(b)
+        self.assertGreater(panel.table.rowCount(), 0)
+        self.assertIn("A:", panel.lbl_a.text())
+
+        mf4_a = FakeMF4({"sig.a": ([0.0, 1.0], [1.0, 2.0])})
+        mf4_b = FakeMF4({"sig.a": ([0.0, 1.0], [2.0, 3.0])})
+        panel.set_mf4(mf4_a)
+        panel.set_mf4_b(mf4_b)
+        self.assertGreater(panel.mf4_table.rowCount(), 0)
+        self.assertIn("common channel names", panel.mf4_note.text())
+        self.assertEqual(3, panel.data_table.rowCount())
+        self.assertEqual("fake.pack", panel.data_table.item(0, 1).text())
+        panel.close()
 
 
 class JoinedTests(unittest.TestCase):

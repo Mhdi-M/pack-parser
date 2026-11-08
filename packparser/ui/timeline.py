@@ -14,6 +14,8 @@ from . import theme
 
 EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 EVENT_ROWS = ("AEB", "FCW", "LDW")
+EVENT_LANE_HEIGHT = 8.0
+EVENT_LANE_GAP = 2.0
 
 
 class TimelineStrip(QWidget):
@@ -23,8 +25,8 @@ class TimelineStrip(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(74)
-        self.setMaximumHeight(104)
+        self.setMinimumHeight(88)
+        self.setMaximumHeight(132)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self.setToolTip(
@@ -119,7 +121,10 @@ class TimelineStrip(QWidget):
 
     def _plot_rect(self) -> QRectF:
         label_height = 18.0
-        event_height = len(EVENT_ROWS) * 7.0 if self.show_events else 0.0
+        event_height = (
+            len(EVENT_ROWS) * (EVENT_LANE_HEIGHT + EVENT_LANE_GAP) + 4.0
+            if self.show_events else 0.0
+        )
         top = 6.0
         bottom = max(top + 8.0, self.height() - label_height - event_height - 2.0)
         return QRectF(8.0, top, max(1.0, self.width() - 16.0), bottom - top)
@@ -169,13 +174,15 @@ class TimelineStrip(QWidget):
             p.drawText(QPointF(rect.left() + 3, rect.top() + 11), f"{top:.0f} km/h")
 
         # Event lanes live in their own band under the plot, never on top of the
-        # time labels.  The coloured legend is in the timeline header above.
+        # time labels.  Thicker lanes, translucent vertical bands and edge
+        # markers keep an event visible even when the current clock offset puts
+        # it outside the pack window.
         label_height = 18.0
-        event_height = len(EVENT_ROWS) * 7.0 if self.show_events else 0.0
+        row_height = EVENT_LANE_HEIGHT
+        gap = EVENT_LANE_GAP
         event_bottom = self.height() - label_height - 2.0
+        offscreen = 0
         if self.show_events:
-            row_height = 5.0
-            gap = 2.0
             for row, kind in enumerate(EVENT_ROWS):
                 y = event_bottom - (len(EVENT_ROWS) - row) * (row_height + gap)
                 p.setPen(Qt.PenStyle.NoPen)
@@ -184,13 +191,34 @@ class TimelineStrip(QWidget):
                 for entry in self.events:
                     if entry["kind"] != kind:
                         continue
-                    x0 = self._x_for(entry["start"] - self.offset)
-                    x1 = self._x_for(entry["end"] - self.offset)
-                    if x1 <= x0:
-                        x1 = x0 + 1.0
+                    start = entry["start"] - self.offset
+                    end = entry["end"] - self.offset
                     colour = QColor(EVENT_COLORS.get(kind, "#e6e8ea"))
+                    band = QColor(colour)
+                    band.setAlpha(34)
+                    p.setBrush(band)
+                    if end >= 0 and start <= self.duration:
+                        bx0 = self._x_for(max(0.0, start))
+                        bx1 = self._x_for(min(self.duration, end))
+                        p.drawRect(QRectF(
+                            bx0, rect.top(), max(1.0, bx1 - bx0), rect.height()
+                        ))
+                    else:
+                        offscreen += 1
+                    x0 = self._x_for(start)
+                    x1 = self._x_for(end)
+                    if end < 0:
+                        # The window is before the pack: keep a coloured edge
+                        # marker so the event does not silently disappear.
+                        x0 = rect.left()
+                        x1 = rect.left() + 6.0
+                    elif start > self.duration:
+                        x0 = rect.right() - 6.0
+                        x1 = rect.right()
+                    if x1 <= x0:
+                        x1 = x0 + 2.0
                     p.setBrush(colour)
-                    p.drawRect(QRectF(x0, y, max(1.0, x1 - x0), row_height))
+                    p.drawRect(QRectF(x0, y, max(2.0, x1 - x0), row_height))
                     mark = (
                         kind,
                         int(round(entry["start"] * 100)),
@@ -199,8 +227,18 @@ class TimelineStrip(QWidget):
                     if mark in self.reviewed:
                         p.setBrush(Qt.BrushStyle.NoBrush)
                         p.setPen(QPen(QColor("#ffffff"), 1.0))
-                        p.drawRect(QRectF(x0, y - 0.5, max(1.0, x1 - x0), row_height + 1))
+                        p.drawRect(QRectF(x0, y - 0.5, max(2.0, x1 - x0), row_height + 1))
                         p.setPen(Qt.PenStyle.NoPen)
+            if offscreen:
+                p.setPen(QColor("#e3b341"))
+                font = p.font()
+                font.setPointSize(max(8, font.pointSize() - 1))
+                p.setFont(font)
+                p.drawText(
+                    QRectF(rect.left() + 4, rect.top() + 2, rect.width() - 8, 14),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+                    f"{offscreen} event(s) outside this pack window — use Auto-align",
+                )
 
         # Playhead stops above the time label row so the two never overlap.
         if 0 <= self.frame_index < len(self.times) and self.times[self.frame_index] is not None:

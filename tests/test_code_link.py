@@ -53,6 +53,33 @@ class CodeLinkTests(unittest.TestCase):
         self.assertIn("", refs)
         self.assertTrue(any(ref for ref in refs if ref))
         self.assertTrue(any(version.kind == "branch" for version in project.versions()))
+        commits = [version for version in project.versions() if version.kind == "commit"]
+        self.assertTrue(commits)
+        self.assertTrue(commits[0].date)
+        self.assertIn("initial", commits[0].subject)
+
+    def test_quoted_path_and_remote_url_message(self):
+        project = connect_code(f'"{self.root}"')
+        self.assertTrue(project.is_git)
+        with self.assertRaises(ValueError) as caught:
+            connect_code("https://gitlab.example.com/group/repo")
+        self.assertIn("GitLab tab", str(caught.exception))
+
+    def test_remote_url_credentials_are_redacted(self):
+        _git(
+            self.root,
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret-token@gitlab.example.invalid/group/repo.git",
+        )
+        try:
+            project = connect_code(self.root)
+            self.assertNotIn("secret-token", project.origin_url)
+            self.assertNotIn("user:", project.origin_url)
+            self.assertIn("gitlab.example.invalid/group/repo.git", project.origin_url)
+        finally:
+            _git(self.root, "remote", "remove", "origin")
 
     def test_search_read_and_ref_without_checkout(self):
         project = connect_code(self.root, "HEAD")
@@ -84,10 +111,38 @@ class CodeLinkTests(unittest.TestCase):
         self.assertTrue(evidence["triggers"])
         self.assertTrue(evidence["inhibits"])
         self.assertTrue(evidence["signals"])
+        self.assertTrue(evidence["conditions"])
+        self.assertTrue(evidence["thresholds"])
+        roles = {item.get("role") for item in evidence["conditions"]}
+        self.assertIn("trigger", roles)
+        self.assertIn("inhibit", roles)
+        self.assertTrue(any(item.get("operator") for item in evidence["conditions"]))
+        self.assertTrue(any(item.get("path") for item in evidence["thresholds"]))
+        self.assertTrue(any(hit.get("context") for hit in evidence["hits"]))
         self.assertIn("sm_req_safety_decision.aeb_trigger_request",
                       evidence["active_triggers"])
         self.assertTrue(evidence["verdict"])
+        conclusion = evidence["conclusion"]
+        self.assertEqual("triggered", conclusion["status"])
+        self.assertIn("AEB triggered", conclusion["headline"])
+        self.assertEqual([], conclusion["missing"])
+        self.assertTrue(conclusion["conditions_comparable"])
         self.assertEqual("HEAD", evidence["ref"])
+
+    def test_evidence_without_mf4_is_not_reported_as_a_pass(self):
+        project = connect_code(self.root, "HEAD")
+        evidence = project.evidence("AEB", None)
+        self.assertEqual("inconclusive", evidence["conclusion"]["status"])
+        self.assertIn("Not enough data to conclude", evidence["conclusion"]["headline"])
+        self.assertTrue(
+            any("No MF4" in item for item in evidence["conclusion"]["missing"])
+        )
+
+    def test_with_ref_reads_another_version_without_checkout(self):
+        project = connect_code(self.root, "HEAD")
+        older = project.with_ref("v1.0")
+        self.assertEqual("v1.0", older.ref)
+        self.assertIn("aeb_trigger", older.read_file("aeb.c"))
 
     def test_unknown_ref_is_rejected(self):
         with self.assertRaises(ValueError):

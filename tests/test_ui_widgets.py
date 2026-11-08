@@ -3,20 +3,39 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from PySide6.QtWidgets import QApplication
 
+    from packparser.ui.app import MainWindow
+    from packparser.ui.note_panel import NotePanel
     from packparser.ui.timeline import TimelineStrip
-    from packparser.ui.widgets import CollapsibleBox, SwitchButton
+    from packparser.ui.widgets import BusyOverlay, CollapsibleBox, SwitchButton
 except ImportError:  # pragma: no cover - optional dependency
     QApplication = None
+    MainWindow = None
+    NotePanel = None
     TimelineStrip = None
+    BusyOverlay = None
     CollapsibleBox = None
     SwitchButton = None
+
+
+class FakeTimelinePack:
+    def __init__(self):
+        self.times = [0.0, 1.0, 2.0, 3.0, 4.0]
+
+    def frame_times(self):
+        return self.times
+
+    def ego_at(self, index):
+        return {"speed_kph": 10.0 + index}
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -60,6 +79,80 @@ class WidgetTests(unittest.TestCase):
         strip.set_events_visible(True)
         shown = strip._plot_rect()
         self.assertGreaterEqual(hidden.height(), shown.height())
+
+    def test_timeline_colors_event_edges_when_outside_window(self):
+        strip = TimelineStrip()
+        strip.resize(420, 120)
+        strip.set_pack(FakeTimelinePack())
+        event = SimpleNamespace(kind="AEB", start=10.0, end=11.0, source="")
+        # Offset 0 puts the event after the 4 s pack; the edge marker must
+        # still paint the AEB red lane instead of silently dropping it.
+        strip.set_events([event], offset=0.0)
+        strip.set_frame(0)
+        image = strip.grab().toImage()
+        red = 0
+        for y in range(image.height()):
+            for x in range(image.width()):
+                colour = image.pixelColor(x, y)
+                if colour.red() > 180 and colour.green() < 120:
+                    red += 1
+        self.assertGreater(red, 10)
+
+    def test_busy_overlay_spins_and_hides(self):
+        overlay = BusyOverlay()
+        overlay.resize(500, 320)
+        overlay.show_busy("Reading test.mf4...")
+        self.app.processEvents()
+        self.assertTrue(overlay.is_busy())
+        self.assertEqual("Reading test.mf4...", overlay.message())
+        self.assertFalse(overlay.grab().isNull())
+        overlay.hide_busy()
+        self.assertFalse(overlay.is_busy())
+
+    def test_note_panel_saves_to_a_chosen_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = NotePanel()
+            pack = SimpleNamespace(path=Path(tmp) / "recording.pack")
+            note.set_context(pack=pack)
+            self.assertTrue(note.path_edit.text().endswith("recording.notes.md"))
+            note.set_note_text("AEB triggered at 64.3 s")
+            target = Path(tmp) / "reports" / "review.md"
+            self.assertTrue(note.save_note(str(target)))
+            self.assertEqual("AEB triggered at 64.3 s", target.read_text())
+            self.assertIn("Saved", note.status.text())
+
+    def test_main_window_bars_hide_minimize_maximize_and_reopen(self):
+        window = MainWindow()
+        window.stack.setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.bottom.isVisible())
+
+        window._set_panel_visible("bottom", False)
+        self.assertFalse(window.bottom.isVisible())
+        self.assertFalse(window._panel_actions["bottom"].isChecked())
+        window._set_panel_visible("bottom", True)
+        self.assertTrue(window.bottom.isVisible())
+
+        window._minimize_bottom()
+        self.app.processEvents()
+        self.assertLessEqual(window.bottom.maximumHeight(), 40)
+
+        window._maximize_panel("bottom")
+        self.app.processEvents()
+        self.assertFalse(window.split.isVisible())
+        self.assertGreater(window.bottom.maximumHeight(), 1000)
+
+        window._restore_layout()
+        self.app.processEvents()
+        self.assertTrue(window.split.isVisible())
+        self.assertEqual(520, window.bottom.maximumHeight())
+
+        window._set_tab_visible("bottom", 4, False)
+        self.assertFalse(window.bottom.tabBar().isTabVisible(4))
+        window._set_tab_visible("bottom", 4, True)
+        self.assertTrue(window.bottom.tabBar().isTabVisible(4))
+        window.close()
 
 
 if __name__ == "__main__":

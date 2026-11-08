@@ -19,7 +19,7 @@ from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.8.1"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.9.0"}
 
 
 TOOLS = [
@@ -375,20 +375,26 @@ TOOLS = [
     },
     {
         "name": "code_open",
-        "description": "Connect a project source tree read-only. ref may be a branch, tag, "
-                       "commit or empty for the working tree.",
+        "description": "Connect code read-only. Use root for a local checkout, or "
+                       "url/project/token for GitLab. ref may be a branch, tag, commit "
+                       "or empty for the working tree / default branch. The GitLab "
+                       "token is used for this session only and is never stored.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root": {"type": "string"},
+                "url": {"type": "string"},
+                "username": {"type": "string"},
+                "token": {"type": "string"},
+                "project": {"type": "string"},
                 "ref": {"type": "string"},
             },
-            "required": ["root"],
         },
     },
     {
         "name": "code_versions",
-        "description": "List selectable versions of the connected project code.",
+        "description": "List selectable versions (working tree, branches, tags and "
+                       "recent commits) of the connected local or GitLab code.",
         "inputSchema": {
             "type": "object",
             "properties": {"limit": {"type": "integer", "default": 80}},
@@ -812,9 +818,31 @@ class PackServer:
         if name == "stop_distance":
             return self._text(self._require_pack().stop_distance())
         if name == "code_open":
-            from .code_link import connect_code
+            ref = str(args.get("ref", "") or "")
+            if args.get("url") or args.get("project"):
+                from .gitlab_link import connect_gitlab
 
-            self.code = connect_code(str(args["root"]), str(args.get("ref", "") or ""))
+                url = str(args.get("url", "") or "")
+                project = str(args.get("project", "") or "")
+                token = str(args.get("token", "") or "")
+                if not url or not project or not token:
+                    raise RuntimeError(
+                        "GitLab code_open needs url, project and token"
+                    )
+                self.code = connect_gitlab(
+                    url,
+                    token,
+                    project,
+                    ref,
+                    username=str(args.get("username", "") or ""),
+                )
+            else:
+                from .code_link import connect_code
+
+                root = str(args.get("root", "") or "")
+                if not root:
+                    raise RuntimeError("code_open needs root or GitLab url/project")
+                self.code = connect_code(root, ref)
             return self._text(self.code.to_dict())
         if name == "code_versions":
             if self.code is None:

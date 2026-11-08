@@ -54,10 +54,11 @@ Center tabs:
   - Camera: zoom/pan and fit, pack boxes over the image, click to select an
     object. The Boxes ON/OFF switch above the tabs shows or hides every box.
     Timeline and Frame are separate boxes below the tabs. Timeline shows speed,
-    AEB/FCW/LDW lanes and the playhead; click or drag it to seek. Its Speed ON/OFF
-    and Events ON/OFF switches hide either layer without moving the playhead.
-    Frame has its own frame-number up/down control, previous/next, play and
-    scrubber, so it never competes with the timeline.
+    AEB/FCW/LDW lanes, translucent event bands and the playhead; click or drag
+    it to seek. Its Speed ON/OFF and Events ON/OFF switches hide either layer
+    without moving the playhead. Events outside the current clock window keep a
+    coloured edge marker. Frame has its own frame-number up/down control,
+    previous/next, play and scrubber, so it never competes with the timeline.
   - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
     objects, lanes, flags), with filtering.
   - Objects: object table, selection and hide/show.
@@ -67,7 +68,11 @@ Center tabs:
   - Message: decoded protobuf tree for the current frame.
   - Pack: recording overview. It includes the stop-distance result when the
     pack contains odometry speed and object geometry.
-  - Compare: open a second pack and compare metrics, speed and events.
+  - Compare: four inner tabs. Packs compares a second pack (metrics, speed,
+    events and CSV); MF4 compares duration, channel coverage and AEB/FCW/LDW
+    event counts for a second recording; Code compares two versions of the
+    connected project without re-entering the token; Data lists which pack, MF4
+    and code versions are present and marks missing data with —.
   - Join: one row per frame with pack values and selected MF4 signals; CSV.
   - Plots: up to six pack metrics or MF4 signals on one time axis.
 
@@ -80,8 +85,21 @@ Bottom dock:
     Export options box holds padding, signal choice and progress.
   - Explain: why an event was flagged, decision signal, ego motion, lead object,
     lane margins, stop distance, and (when connected) code evidence.
-  - Code: read-only project source link for trigger/inhibit analysis. Repository
-    and Inspect code are separate boxes.
+  - Code: read-only project source link for trigger/inhibit analysis. Local
+    folder and GitLab are separate connection tabs; the connection form scrolls
+    and the results have their own resizable pane. GitLab has Open GitLab login
+    and Create token buttons for https://gitlab.sw-motion.cn. Each inspection
+    starts with a plain conclusion and says not enough data to conclude when a
+    signal or value is missing.
+  - Note: a free-form editor. Write anything, choose a path with Browse or type
+    one, then Save. Load opens an existing note; Insert data paths appends the
+    current pack, MF4 and code versions. The default is <pack>.notes.md.
+
+Every bar and tab can be hidden, reopened, minimized or maximized with the Bars
+menu, the corner Bars button on a tab bar, or a right-click on any tab. Restore
+layout returns every panel to its previous size. Pack/MF4 reads, GitLab
+downloads and code comparisons keep a rotating blue/white SWM card on screen
+until they finish.
 
 Right side:
   - Agent: your own OpenAI-compatible assistant with tools over the open pack,
@@ -122,29 +140,62 @@ tool.
 6. CONNECTING PROJECT CODE
 --------------------------
 
-Use the Code tab to connect the ADAS source tree. The link is read-only: the app
-reads the working tree or a chosen branch, tag or commit with git commands. It
-never checks anything out, builds, edits or changes your repository.
+Use the Code tab to connect code read-only. The connection form and the evidence
+are separate panes with a draggable divider, so every label, field, button and
+result has its own space. Choose one of the two connection tabs.
 
-  1. Press Browse and select the repository root.
+LOCAL FOLDER
+  1. Paste the repository root into Source folder and press Enter, or press
+     Browse and select it.
   2. Choose a version:
        - Working tree (current files, including untracked files)
        - a local branch
        - a tag
-       - HEAD or another commit ref (the selector lists branches and tags)
-  3. Press Connect code. The status line shows the folder, version and commit.
+       - a remote-tracking branch or a recent commit
+     You can also paste a commit hash into the version box.
+  3. Press Connect folder or Connect version.
 
-Choosing another version reloads the inspector without touching the checkout.
-Search finds text or a regular expression. The AEB, FCW and LDW buttons extract
-code references that mention the event and trigger/inhibit vocabulary, map
-identifiers to MF4 channel names that actually exist in the loaded recording,
-and compare their values in an event window.
+Local reads use git ls-tree, git grep and git show. The app never runs git
+checkout, builds, edits or changes the working tree. Git uses your existing
+SSH/key/credential helper; Pack Parser does not copy that credential.
+
+GITLAB
+  1. Enter your GitLab address. The default is https://gitlab.sw-motion.cn.
+     Open GitLab login opens that page in your browser; browser sign-in cookies
+     cannot be read by a desktop app, so the app asks for a token once.
+  2. Press Create token to open the personal-access-token page. Create a token
+     with read_api and read_repository, paste it into the token field, and enter
+     your username for clarity. The GitLab API does not accept a plain account
+     password; use Local folder if you want to rely on an existing SSH/key
+     checkout instead.
+  3. Press Load to list projects visible to the token, or paste a
+     group/project path or numeric project id.
+  4. Press Connect in the Project row to open the default branch, or choose a
+     branch, tag or commit below and press Connect version.
+
+GitLab reads use an in-memory repository/archive.tar.gz snapshot. Nothing is
+cloned to disk. The token stays in the password field and the in-memory client.
+Remember server and project stores only the non-secret
+address, username, project and version; the token is never written to QSettings.
+Forget GitLab token clears the token and those saved non-secret values.
+
+The status line and evidence header show the source, version, commit and commit
+date. A recording-date hint is taken from the pack filename. If the selected
+commit is more than a week newer than the recording, the hint warns that the pack
+may belong to an older build and asks you to choose an older commit.
+
+Search finds text or a regular expression in the selected version. The AEB, FCW
+and LDW buttons extract references that mention the event and trigger/inhibit
+vocabulary, include nearby context lines, report the numeric guards written in
+code, map identifiers to MF4 channel names that actually exist in the loaded
+recording, and compare their values in an event window.
 
 The Explain tab then shows a Code check section with:
-  - a verdict: active trigger, active inhibitor, no matched signal, or no code
-    reference found;
-  - path:line trigger references;
-  - path:line inhibition references;
+  - a conclusion card: triggered, inhibited, mixed, or not enough data to
+    conclude, followed by the reasons and any missing signal/value;
+  - the source mode, version, commit and commit date;
+  - path:line trigger and inhibition references;
+  - the code conditions and whether the MF4 value meets each one;
   - matched MF4 signals and their values/range at the trigger.
 
 Source layouts differ between projects, so the mapping is heuristic evidence,
@@ -184,6 +235,9 @@ Privacy:
   - Tick Remember key on this PC to save them in that Windows user's QSettings.
   - Forget key removes them and disconnects.
   - The key is never shown in the chat, status line or greeting.
+  - The GitLab token in the Code tab is also memory-only and has no QSettings
+    key; only the non-secret GitLab address, username, project and version can be
+    remembered when you tick that separate box.
   - Nothing is written into the repository or the executable.
 
 The agent can read pack and MF4 values, run tools, inspect connected source,
@@ -228,6 +282,12 @@ Common cases:
   - HTTP 429: rate limit; wait or use another model.
   - No code evidence: connect the repository in the Code tab and load an MF4;
     some projects do not use the exact signal identifiers the matcher looks for.
+  - GitLab 401: create a personal access token with read_api and
+    read_repository; a plain password is not accepted by the API.
+  - GitLab 404 on a project: check the group/project path or numeric id and
+    that the token can see that project.
+  - Wrong code version: use the recording-date hint, or paste an older commit
+    hash into the version box. The pack may belong to an earlier build.
   - No stop distance: the pack lacks odometry/object geometry or the ego never
     reached zero speed after moving.
 

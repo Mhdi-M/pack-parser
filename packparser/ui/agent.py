@@ -314,8 +314,8 @@ You can drive the app, and you must do it yourself instead of describing the cli
 - app_action tabs include can for the decoded-values panel.
 
 Project code (optional, only when the user connects a source tree in the Code tab):
-- the link is read-only; it can read the working tree or any branch/tag/commit
-  without checking anything out;
+- the link is read-only; it can read a local checkout or a GitLab project at any
+  branch/tag/commit without checking anything out or cloning credentials;
 - code_info, code_versions, code_search, code_read and code_explain expose the
   trigger/inhibit logic for AEB/FCW/LDW;
 - use code_explain before answering "why did AEB/FCW/LDW trigger or not trigger?";
@@ -1012,8 +1012,8 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "code_versions",
-            "description": "List selectable code versions (working tree, branches, tags) "
-                           "of the connected project.",
+            "description": "List selectable code versions (working tree, branches, tags "
+                           "and recent commits) of the connected local or GitLab project.",
             "parameters": {
                 "type": "object",
                 "properties": {"limit": {"type": "integer", "default": 80}},
@@ -2675,6 +2675,7 @@ class AgentPanel(QWidget):
                 f"<p style='color:#9aa2ad'>Project code connected: "
                 f"{code.display_name}"
                 + (f", commit {code.commit}" if getattr(code, "commit", "") else "")
+                + (f", {code.commit_date}" if getattr(code, "commit_date", "") else "")
                 + " (read-only). Ask me to check AEB/FCW/LDW trigger and inhibit "
                 "logic against the MF4.</p>"
             )
@@ -2833,6 +2834,8 @@ class AgentPanel(QWidget):
     # -- actions -----------------------------------------------------------
 
     def connect_agent(self) -> None:
+        if self.connector is not None or self.worker is not None:
+            return
         raw_key = self.key_edit.text()
         key, base = normalize_endpoint(raw_key, self.base_edit.text())
         moved = bool(key == "" and raw_key.strip().strip("\"' ").startswith(("http://", "https://")))
@@ -2951,6 +2954,8 @@ class AgentPanel(QWidget):
             text += (
                 f"\nConnected project code: {code.root} at {code.ref_label}"
                 + (f" (commit {code.commit})" if code.commit else "")
+                + (f", commit date {code.commit_date}" if getattr(code, "commit_date", "") else "")
+                + f" [{getattr(code, 'mode', 'local')}]"
                 + ". Use code_search/code_read/code_explain when the question is about "
                 "trigger or inhibit logic."
             )

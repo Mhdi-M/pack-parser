@@ -12,7 +12,15 @@ import math
 
 from .align import pack_event_windows, pack_speed_series
 
-__all__ = ["compare_packs", "pack_stats", "event_windows", "write_csv"]
+__all__ = [
+    "compare_packs",
+    "pack_stats",
+    "event_windows",
+    "mf4_stats",
+    "compare_mf4",
+    "code_evidence_rows",
+    "write_csv",
+]
 
 _METRICS = (
     ("frames", "Frames", ""),
@@ -167,4 +175,145 @@ def write_csv(path, result: dict) -> str:
             f"{_fmt(row['delta'])},{row.get('unit', '')}"
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(path)
+
+
+# -- MF4 comparison ---------------------------------------------------------
+
+def mf4_stats(mf4) -> dict:
+    """A compact inventory of one MF4 recording."""
+    if mf4 is None:
+        return {}
+    try:
+        summary = mf4.summary()
+    except Exception:  # noqa: BLE001
+        summary = {}
+    try:
+        names = set(mf4.signal_names())
+    except Exception:  # noqa: BLE001
+        names = set()
+    try:
+        events = list(mf4.detect_events(("AEB", "FCW", "LDW")))
+    except Exception:  # noqa: BLE001
+        events = []
+    counts = {
+        kind: sum(
+            1 for event in events
+            if str(getattr(event, "kind", "")).upper() == kind
+        )
+        for kind in ("AEB", "FCW", "LDW")
+    }
+    return {
+        "path": str(getattr(mf4, "path", "") or summary.get("path", "")),
+        "duration": summary.get("duration"),
+        "channels": summary.get("channels", len(names)),
+        "start_time": summary.get("start_time"),
+        "events": counts,
+        "event_count": len(events),
+        "signal_names": names,
+    }
+
+
+def compare_mf4(a, b) -> dict:
+    """Compare two MF4 recordings: duration, channels, events and coverage."""
+    stats_a = mf4_stats(a)
+    stats_b = mf4_stats(b)
+    names_a = stats_a.get("signal_names") or set()
+    names_b = stats_b.get("signal_names") or set()
+    common = sorted(names_a & names_b)
+    only_a = sorted(names_a - names_b)
+    only_b = sorted(names_b - names_a)
+
+    rows: list[dict] = []
+
+    def add(label: str, key_a, key_b, unit: str = ""):
+        delta = None
+        if isinstance(key_a, (int, float)) and isinstance(key_b, (int, float)):
+            delta = round(float(key_a) - float(key_b), 3)
+        rows.append({
+            "metric": label,
+            "unit": unit,
+            "a": key_a,
+            "b": key_b,
+            "delta": delta,
+        })
+
+    add("Duration", stats_a.get("duration"), stats_b.get("duration"), "s")
+    add("Channels", stats_a.get("channels"), stats_b.get("channels"))
+    add("Common signal names", len(common), len(common))
+    add("Only in A", len(only_a), None)
+    add("Only in B", None, len(only_b))
+    for kind in ("AEB", "FCW", "LDW"):
+        add(
+            f"{kind} events",
+            (stats_a.get("events") or {}).get(kind),
+            (stats_b.get("events") or {}).get(kind),
+        )
+    add("All detected events", stats_a.get("event_count"), stats_b.get("event_count"))
+    return {
+        "a": stats_a,
+        "b": stats_b,
+        "rows": rows,
+        "common": common,
+        "only_a": only_a,
+        "only_b": only_b,
+    }
+
+
+# -- code comparison --------------------------------------------------------
+
+def _evidence_value(evidence: dict, key: str):
+    if not isinstance(evidence, dict):
+        return None
+    if key == "version":
+        return evidence.get("ref") or evidence.get("ref_label") or ""
+    if key == "commit":
+        return evidence.get("commit") or ""
+    if key == "files":
+        return len(evidence.get("files") or [])
+    if key == "hits":
+        return len(evidence.get("hits") or [])
+    if key == "thresholds":
+        return len(evidence.get("thresholds") or [])
+    if key == "conditions":
+        return len(evidence.get("conditions") or [])
+    if key == "signals":
+        return len(evidence.get("matched_signals") or [])
+    if key == "triggers":
+        return len(evidence.get("active_triggers") or [])
+    if key == "inhibits":
+        return len(evidence.get("active_inhibits") or [])
+    if key == "conclusion":
+        conclusion = evidence.get("conclusion") or {}
+        return str(conclusion.get("status") or "inconclusive")
+    if key == "headline":
+        conclusion = evidence.get("conclusion") or {}
+        return str(conclusion.get("headline") or "Not enough data to conclude.")
+    return None
+
+
+def code_evidence_rows(evidence_a: dict, evidence_b: dict) -> list[dict]:
+    """Rows for comparing two versions of the same code evidence."""
+    labels = (
+        ("Version", "version", ""),
+        ("Commit", "commit", ""),
+        ("Files with references", "files", ""),
+        ("Reference lines", "hits", ""),
+        ("Thresholds", "thresholds", ""),
+        ("Conditions", "conditions", ""),
+        ("Matched MF4 signals", "signals", ""),
+        ("Active triggers", "triggers", ""),
+        ("Active inhibitors", "inhibits", ""),
+        ("Conclusion", "conclusion", ""),
+    )
+    rows = []
+    for label, key, unit in labels:
+        rows.append({
+            "metric": label,
+            "unit": unit,
+            "a": _evidence_value(evidence_a, key),
+            "b": _evidence_value(evidence_b, key),
+            "delta": None,
+        })
+    return rows
     return str(path)
