@@ -5,11 +5,43 @@ build/
 dist/
 .venv/
 venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# packaged builds: keep only the one current root executable
+*.exe
+!Pack Parser.exe
+*.spec.bak
+*.pdb
+*.ilk
+*.exp
+*.log
+*.tmp
+*.bak
+*.old
+*.orig
+*.rej
+*.swp
+*.swo
+*~
 
 # recordings and exports are data, not source
 *.pack
+*.MF4
+*.mf4
+*.mdf
+*.bin
+*.csv
 exports/
 out/
 shots/
 *.jpg
 !docs/*.jpg
+
+# OS/editor droppings
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -193,6 +193,8 @@ The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json
 `guide.txt` and asammdf, so pack decoding, the **Guide** action and MF4 files work
 in the frozen build. A build of the current version is committed at the
 repository root as `Pack Parser.exe`, so the app can be used without Python.
+Only that current root build is tracked; `build/`, `dist/`, older executables and
+other generated artifacts are ignored (see `.gitignore`).
 
 Verify a build without a console:
 
