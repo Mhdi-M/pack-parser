@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, QThread, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSlider,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -23,6 +24,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .bev import CLASS_COLORS, CLASS_COLORS_B, BevWidget, Scene3D
+from .plots_panel import PlotCanvas, SERIES_COLORS
+from .widgets import install_full_text_tooltips
+from ..plot_data import finite_series
 
 
 def _fmt(value, unit: str = "") -> str:
@@ -36,12 +41,13 @@ def _fmt(value, unit: str = "") -> str:
 
 
 class SpeedPlot(QWidget):
-    """Two ego-speed curves over pack time."""
+    """Two ego-speed curves over pack time, with event bands and a clear legend."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(170)
         self.result: dict | None = None
+        self.setToolTip("Ego speed of pack A and pack B on a shared time axis")
 
     def set_result(self, result: dict | None) -> None:
         self.result = result
@@ -50,8 +56,8 @@ class SpeedPlot(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(theme.BG))
-        rect = self.rect().adjusted(10, 10, -10, -18)
+        p.fillRect(self.rect(), QColor(theme.PANEL))
+        rect = self.rect().adjusted(42, 28, -12, -24)
         p.setPen(QPen(QColor(theme.BORDER), 1))
         p.drawLine(rect.bottomLeft(), rect.bottomRight())
         p.drawLine(rect.bottomLeft(), rect.topLeft())
@@ -62,15 +68,59 @@ class SpeedPlot(QWidget):
         values = list(a.get("v") or []) + list(b.get("v") or [])
         if not times or not values:
             p.setPen(QColor(theme.MUTED))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "open a second pack to compare")
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "open a second pack to compare speeds")
             return
         duration = max(times) or 1.0
         top = max(values) or 1.0
         bottom = min(0.0, min(values))
         span = max(1.0, top - bottom)
-        for name, source, colour in (
-            ("A", a, "#4f9cf9"),
-            ("B", b, "#f97362"),
+        font = QFont(self.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+        p.setFont(font)
+
+        # horizontal and vertical grid
+        p.setPen(QPen(QColor(theme.BORDER), 1, Qt.PenStyle.DotLine))
+        for ratio in (0.25, 0.5, 0.75):
+            y = rect.top() + ratio * rect.height()
+            p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+            x = rect.left() + ratio * rect.width()
+            p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+        p.setPen(QColor(theme.MUTED))
+        for ratio, value in ((0.0, top), (0.5, (top + bottom) / 2), (1.0, bottom)):
+            y = rect.bottom() - ratio * rect.height()
+            p.drawText(
+                QRectF(0, y - 7, rect.left() - 5, 14),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"{value:.0f}",
+            )
+
+        # event windows from both packs, shaded behind the curves
+        events = (self.result or {}).get("events") or {}
+        for label, source, colour, alpha in (
+            ("A", events.get("a"), "#ff5d52", 34),
+            ("B", events.get("b"), "#f97316", 22),
+        ):
+            for kind, windows in (source or {}).items():
+                for window in windows:
+                    if isinstance(window, dict):
+                        start = float(window.get("start", 0.0) or 0.0)
+                        end = float(window.get("end", start) or start)
+                    elif isinstance(window, (list, tuple)) and window:
+                        start = float(window[0])
+                        end = float(window[1]) if len(window) > 1 else start
+                    else:
+                        continue
+                    x0 = rect.left() + max(0.0, start) / duration * rect.width()
+                    x1 = rect.left() + min(duration, end) / duration * rect.width()
+                    band = QColor(colour)
+                    band.setAlpha(alpha)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(band)
+                    p.drawRect(QRectF(x0, rect.top(), max(1.0, x1 - x0), rect.height()))
+
+        for name, source, colour, pen_style in (
+            ("A", a, "#4f9cf9", Qt.PenStyle.SolidLine),
+            ("B", b, "#f97316", Qt.PenStyle.DashLine),
         ):
             t = source.get("t") or []
             v = source.get("v") or []
@@ -82,17 +132,16 @@ class SpeedPlot(QWidget):
                 for stamp, value in zip(t, v)
             ]
             if len(points) >= 2:
-                p.setPen(QPen(QColor(colour), 1.8))
+                p.setPen(QPen(QColor(colour), 2.0, pen_style))
                 p.drawPolyline(QPolygonF(points))
-                p.setPen(QColor(colour))
-                p.drawText(
-                    QPointF(rect.left() + 6, rect.top() + 12 + (10 if name == "A" else 24)),
-                    f"{name}: {source.get('name', '')[:40]}",
-                )
+            p.setPen(QColor(colour))
+            label = f"{name}: {Path(str(source.get('name', ''))).name or 'recording'}"
+            p.drawText(QPointF(rect.left() + 4, 12 + (10 if name == "A" else 24)), label)
+
         p.setPen(QColor(theme.MUTED))
-        p.drawText(QPointF(rect.left(), rect.bottom() + 14), "0 s")
-        p.drawText(QPointF(rect.right() - 42, rect.bottom() + 14), f"{duration:.1f} s")
-        p.drawText(QPointF(rect.right() - 40, rect.top() + 12), f"max {top:.0f} km/h")
+        p.drawText(QPointF(rect.left(), rect.bottom() + 15), "0 s")
+        p.drawText(QPointF(rect.right() - 44, rect.bottom() + 15), f"{duration:.1f} s")
+        p.drawText(QPointF(rect.right() - 54, 12), f"max {top:.0f} km/h")
 
 
 class _Worker(QThread):
@@ -143,11 +192,13 @@ class ComparePanel(QWidget):
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self._build_pack_tab(), "Packs")
         self.tabs.addTab(self._build_mf4_tab(), "MF4")
+        self.tabs.addTab(self._build_scene_tab(), "3D / BEV")
         self.tabs.addTab(self._build_code_tab(), "Code")
         self.tabs.addTab(self._build_data_tab(), "Data")
         self.tabs.setToolTip(
-            "Compare packs, MF4 recordings and code versions; the Data tab shows "
-            "which datasets are missing instead of guessing."
+            "Compare packs, MF4 recordings, a side-by-side BEV/3D scene and code "
+            "versions; the Data tab shows which datasets are missing instead of "
+            "guessing."
         )
 
         lay = QVBoxLayout(self)
@@ -170,6 +221,7 @@ class ComparePanel(QWidget):
             table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
+        install_full_text_tooltips(table)
         return table
 
     def _build_pack_tab(self) -> QWidget:
@@ -235,6 +287,28 @@ class ComparePanel(QWidget):
         bar.addWidget(self.btn_mf4_open)
         bar.addWidget(self.btn_mf4_clear)
 
+        self.mf4_plot_signal = QComboBox()
+        self.mf4_plot_signal.setMinimumWidth(260)
+        self.mf4_plot_signal.setToolTip(
+            "Choose a channel that both recordings contain, then overlay A and B"
+        )
+        self.btn_mf4_plot = QPushButton("Plot A / B")
+        self.btn_mf4_plot.setObjectName("primary")
+        self.btn_mf4_plot.setToolTip(
+            "Plot the selected shared MF4 channel on one time axis"
+        )
+        self.btn_mf4_plot.clicked.connect(self._plot_mf4_signal)
+        self.btn_mf4_plot.setEnabled(False)
+        plot_bar = QHBoxLayout()
+        plot_bar.setContentsMargins(0, 0, 0, 0)
+        plot_bar.addWidget(QLabel("Shared channel:"))
+        plot_bar.addWidget(self.mf4_plot_signal, 1)
+        plot_bar.addWidget(self.btn_mf4_plot)
+
+        self.mf4_plot = PlotCanvas()
+        self.mf4_plot.setMinimumHeight(210)
+        self.mf4_plot.setToolTip("MF4 A/B overlay; the same wheel/zoom/seek controls apply")
+
         self.mf4_table = self._new_table(["metric", "A", "B", "A − B"])
         self.mf4_note = QLabel("")
         self.mf4_note.setObjectName("muted")
@@ -244,9 +318,98 @@ class ComparePanel(QWidget):
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(6)
         lay.addLayout(bar)
+        lay.addLayout(plot_bar)
+        lay.addWidget(self.mf4_plot, 1)
         lay.addWidget(self.mf4_table, 1)
         lay.addWidget(self.mf4_note)
         return self.mf4_tab
+
+    def _build_scene_tab(self) -> QWidget:
+        self.scene_tab = QWidget()
+        self.scene_lbl_a = QLabel("A: no pack")
+        self.scene_lbl_b = QLabel("B: no pack")
+        for label in (self.scene_lbl_a, self.scene_lbl_b):
+            label.setObjectName("muted")
+        self.btn_scene_open = QPushButton("Open pack B…")
+        self.btn_scene_open.setObjectName("toolbar")
+        self.btn_scene_open.setToolTip("Open the second pack for the A/B scene")
+        self.btn_scene_open.clicked.connect(self.openRequested)
+        self.btn_scene_clear = QPushButton("Clear B")
+        self.btn_scene_clear.setObjectName("toolbar")
+        self.btn_scene_clear.setToolTip("Remove pack B from the scene")
+        self.btn_scene_clear.clicked.connect(lambda: self.set_compare_pack(None))
+
+        self.scene_time = QLabel("shared relative time")
+        self.scene_time.setObjectName("muted")
+        self.scene_slider = QSlider(Qt.Orientation.Horizontal)
+        self.scene_slider.setRange(0, 0)
+        self.scene_slider.setToolTip(
+            "Move both scenes to the same relative point in their recordings"
+        )
+        self.scene_slider.valueChanged.connect(self._update_scene)
+        self.scene_note = QLabel(
+            "A uses blue/cyan, B uses orange/rose. The slider keeps both scenes at "
+            "the same relative time; missing data is shown as an empty scene, not "
+            "as a zero result."
+        )
+        self.scene_note.setObjectName("muted")
+        self.scene_note.setWordWrap(True)
+
+        self.scene_bev_a = BevWidget(
+            palette=CLASS_COLORS, accent="#4f9cf9", view_label="A"
+        )
+        self.scene_bev_b = BevWidget(
+            palette=CLASS_COLORS_B, accent="#f97316", view_label="B"
+        )
+        self.scene_3d_a = Scene3D(
+            palette=CLASS_COLORS, accent="#4f9cf9", view_label="A"
+        )
+        self.scene_3d_b = Scene3D(
+            palette=CLASS_COLORS_B, accent="#f97316", view_label="B"
+        )
+
+        bev_page = QWidget()
+        bev_row = QHBoxLayout(bev_page)
+        bev_row.setContentsMargins(0, 0, 0, 0)
+        bev_row.setSpacing(6)
+        bev_row.addWidget(self.scene_bev_a, 1)
+        bev_row.addWidget(self.scene_bev_b, 1)
+
+        three_page = QWidget()
+        three_row = QHBoxLayout(three_page)
+        three_row.setContentsMargins(0, 0, 0, 0)
+        three_row.setSpacing(6)
+        three_row.addWidget(self.scene_3d_a, 1)
+        three_row.addWidget(self.scene_3d_b, 1)
+
+        self.scene_tabs = QTabWidget()
+        self.scene_tabs.setDocumentMode(True)
+        self.scene_tabs.addTab(bev_page, "BEV A / B")
+        self.scene_tabs.addTab(three_page, "3D A / B")
+        self.scene_tabs.setToolTip(
+            "Side-by-side bird's-eye and 3D scenes at the same relative time"
+        )
+
+        bar = QHBoxLayout()
+        bar.addWidget(self.scene_lbl_a, 1)
+        bar.addWidget(self.scene_lbl_b, 1)
+        bar.addWidget(self.btn_scene_open)
+        bar.addWidget(self.btn_scene_clear)
+
+        slider_row = QHBoxLayout()
+        slider_row.setContentsMargins(0, 0, 0, 0)
+        slider_row.addWidget(QLabel("Time"))
+        slider_row.addWidget(self.scene_slider, 1)
+        slider_row.addWidget(self.scene_time)
+
+        lay = QVBoxLayout(self.scene_tab)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(6)
+        lay.addLayout(bar)
+        lay.addLayout(slider_row)
+        lay.addWidget(self.scene_tabs, 1)
+        lay.addWidget(self.scene_note)
+        return self.scene_tab
 
     def _build_code_tab(self) -> QWidget:
         self.code_tab = QWidget()
@@ -337,7 +500,11 @@ class ComparePanel(QWidget):
         self.lbl_a.setText(
             f"A: {Path(pack.path).name}" if pack is not None else "A: no pack"
         )
+        self.scene_lbl_a.setText(
+            f"A: {Path(pack.path).name}" if pack is not None else "A: no pack"
+        )
         self._refresh_pack()
+        self._refresh_scene()
         self._refresh_inventory()
 
     def set_compare_pack(self, pack) -> None:
@@ -345,8 +512,80 @@ class ComparePanel(QWidget):
         self.lbl_b.setText(
             f"B: {Path(pack.path).name}" if pack is not None else "B: no pack"
         )
+        self.scene_lbl_b.setText(
+            f"B: {Path(pack.path).name}" if pack is not None else "B: no pack"
+        )
         self._refresh_pack()
+        self._refresh_scene()
         self._refresh_inventory()
+
+    def _refresh_scene(self) -> None:
+        self.scene_lbl_a.setText(
+            f"A: {Path(self.pack_a.path).name}"
+            if self.pack_a is not None else "A: no pack"
+        )
+        self.scene_lbl_b.setText(
+            f"B: {Path(self.pack_b.path).name}"
+            if self.pack_b is not None else "B: no pack"
+        )
+        counts = [
+            len(getattr(pack, "frames", []) or [])
+            for pack in (self.pack_a, self.pack_b)
+            if pack is not None
+        ]
+        maximum = max(counts) if counts else 0
+        self.scene_slider.blockSignals(True)
+        self.scene_slider.setRange(0, max(0, maximum - 1))
+        self.scene_slider.setValue(min(self.scene_slider.value(), max(0, maximum - 1)))
+        self.scene_slider.blockSignals(False)
+        self._update_scene(self.scene_slider.value())
+
+    def _update_scene(self, index: int) -> None:
+        counts = [
+            len(getattr(pack, "frames", []) or [])
+            for pack in (self.pack_a, self.pack_b)
+            if pack is not None
+        ]
+        maximum = max(counts) if counts else 0
+        if maximum <= 0:
+            for widget in (
+                self.scene_bev_a, self.scene_bev_b, self.scene_3d_a, self.scene_3d_b,
+            ):
+                widget.clear()
+            self.scene_time.setText("no pack")
+            return
+        ratio = max(0.0, min(1.0, float(index) / max(1, maximum - 1)))
+        parts: list[str] = []
+        for tag, pack, views in (
+            ("A", self.pack_a, (self.scene_bev_a, self.scene_3d_a)),
+            ("B", self.pack_b, (self.scene_bev_b, self.scene_3d_b)),
+        ):
+            if pack is None or not getattr(pack, "frames", None):
+                for widget in views:
+                    widget.clear()
+                parts.append(f"{tag} —")
+                continue
+            frame_count = len(pack.frames)
+            frame = min(frame_count - 1, round(ratio * max(0, frame_count - 1)))
+            try:
+                boxes = pack.objects_at(frame)
+                lanes = pack.lanes_at(frame)
+                ego = pack.ego_at(frame) or {}
+                active = pack.events_at(frame) or {}
+            except Exception:  # noqa: BLE001 - a bad channel must not blank both scenes
+                boxes, lanes, ego, active = [], [], {}, {}
+            times = pack.frame_times()
+            stamp = times[frame] if 0 <= frame < len(times) else None
+            note = f"{tag} · {Path(pack.path).name} · frame {frame}"
+            for widget in views:
+                widget.set_scene(
+                    boxes, stamp, note=note, lanes=lanes, ego=ego, active=active
+                )
+            if stamp is None:
+                parts.append(f"{tag} frame {frame}")
+            else:
+                parts.append(f"{tag} frame {frame} · {float(stamp):.2f} s")
+        self.scene_time.setText("   |   ".join(parts))
 
     def set_mf4(self, mf4) -> None:
         self.mf4_a = mf4
@@ -514,6 +753,7 @@ class ComparePanel(QWidget):
     def _refresh(self) -> None:
         self._refresh_pack()
         self._refresh_mf4()
+        self._refresh_scene()
         self._refresh_inventory()
 
     def _refresh_pack(self) -> None:
@@ -547,6 +787,9 @@ class ComparePanel(QWidget):
     def _refresh_mf4(self) -> None:
         self.mf4_table.setRowCount(0)
         self.mf4_result = None
+        self.mf4_plot.set_series([])
+        self.mf4_plot_signal.clear()
+        self.btn_mf4_plot.setEnabled(False)
         if self.mf4_a is None:
             self.mf4_note.setText("Load an MF4 to compare recordings.")
             return
@@ -566,13 +809,83 @@ class ComparePanel(QWidget):
         self._fill_table(self.mf4_table, self.mf4_result["rows"])
         stats_a = self.mf4_result["a"]
         stats_b = self.mf4_result["b"]
+        common = self.mf4_result.get("common") or []
+        self.mf4_plot_signal.blockSignals(True)
+        self.mf4_plot_signal.clear()
+        for name in common:
+            self.mf4_plot_signal.addItem(name, name)
+            self.mf4_plot_signal.setItemData(
+                self.mf4_plot_signal.count() - 1, name, Qt.ItemDataRole.ToolTipRole
+            )
+        preferred = self._preferred_signal(common)
+        if preferred:
+            index = self.mf4_plot_signal.findData(preferred)
+            if index >= 0:
+                self.mf4_plot_signal.setCurrentIndex(index)
+        self.mf4_plot_signal.blockSignals(False)
+        self.btn_mf4_plot.setEnabled(bool(common))
+        self.mf4_plot.set_series([])
         self.mf4_note.setText(
-            f"common channel names: {len(self.mf4_result['common'])}   ·   "
+            f"common channel names: {len(common)}   ·   "
             f"only A: {len(self.mf4_result['only_a'])}   ·   "
             f"only B: {len(self.mf4_result['only_b'])}   ·   "
             f"A events: {stats_a.get('event_count', 0)}   ·   "
             f"B events: {stats_b.get('event_count', 0)}"
         )
+
+    @staticmethod
+    def _preferred_signal(names: list[str]) -> str:
+        preferred = (
+            "sm_req_ego_motion.velocity.x.value",
+            "sm_req_ego_motion.velocity.x",
+            "sm_req_can_in_chassis.veh_spd",
+            "sm_req_ego_motion.angular_velocity.z.value",
+            "sm_req_ego_motion.acceleration.x.value",
+        )
+        for name in preferred:
+            if name in names:
+                return name
+        for needle in ("velocity.x", "veh_spd", "speed", "yaw_rate", "acceleration.x"):
+            for name in names:
+                if needle in name:
+                    return name
+        return names[0] if names else ""
+
+    def _plot_mf4_signal(self) -> None:
+        name = self.mf4_plot_signal.currentData() or self.mf4_plot_signal.currentText()
+        if self.mf4_a is None or self.mf4_b is None or not name:
+            self.mf4_note.setText("Load both MF4 recordings and choose a shared channel.")
+            return
+        series: list[dict] = []
+        for label, mf4, colour in (
+            ("A", self.mf4_a, SERIES_COLORS[0]),
+            ("B", self.mf4_b, "#f97316"),
+        ):
+            try:
+                ts, samples = mf4.signal(str(name))
+                times, values = finite_series(ts, samples)
+                unit = mf4.unit(str(name)) or ""
+            except Exception as exc:  # noqa: BLE001
+                self.mf4_note.setText(f"Could not read {name} from {label}: {exc}")
+                continue
+            if not times:
+                continue
+            series.append({
+                "label": f"{label} · {name}",
+                "unit": unit,
+                "times": times,
+                "values": values,
+                "color": colour,
+                "source": "mf4",
+            })
+        self.mf4_plot.set_series(series)
+        if not series:
+            self.mf4_note.setText(f"No finite samples for {name} in either recording.")
+        else:
+            self.mf4_note.setText(
+                f"Plotted {name} for {', '.join(item['label'][0] for item in series)}. "
+                "Wheel zooms, double-click resets, click seeks."
+            )
 
     def _refresh_inventory(self) -> None:
         rows = [

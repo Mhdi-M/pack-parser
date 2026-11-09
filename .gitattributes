@@ -1,1 +1,6 @@
+# Linux shell scripts and desktop/CI files must keep LF line endings even when
+# the repository is checked out on Windows.
+*.sh text eol=lf
+*.desktop.in text eol=lf
+.gitlab-ci.yml text eol=lf
 Pack[[:space:]]Parser.exe filter=lfs diff=lfs merge=lfs -text

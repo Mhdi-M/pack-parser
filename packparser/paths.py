@@ -30,5 +30,11 @@ def resource_path(name: str) -> Path:
 def app_icon():
     from PySide6.QtGui import QIcon
 
-    path = resource_path("pack-parser.ico")
-    return QIcon(str(path)) if path.exists() else QIcon()
+    # Windows uses the multi-resolution .ico; Linux icon themes and the
+    # installed desktop entry use the PNG that ships next to it.
+    name = "pack-parser.ico" if os.name == "nt" else "pack-parser.png"
+    path = resource_path(name)
+    if path.exists():
+        return QIcon(str(path))
+    fallback = resource_path("pack-parser.ico")
+    return QIcon(str(fallback)) if fallback.exists() else QIcon()

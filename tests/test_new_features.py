@@ -13,7 +13,13 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from packparser import container, pack_index
-from packparser.align import auto_align, pack_event_windows, pack_speed_series
+from packparser.align import (
+    auto_align,
+    match_events,
+    offset_bounds,
+    pack_event_windows,
+    pack_speed_series,
+)
 from packparser.batch import batch_detect, find_mf4_for_pack
 from packparser.compare import (
     code_evidence_rows,
@@ -119,8 +125,10 @@ class FakeMF4:
         self._signals = signals or {}
         self._units = units or {}
         self._events = list(events or [])
+        self.start_time = None
         self._duration = max(
-            (max(ts) for ts in self._signals.values() if ts), default=0.0
+            (max(ts) for ts, _samples in self._signals.values() if ts),
+            default=0.0,
         )
 
     def signal_names(self):
@@ -321,10 +329,47 @@ class AlignTests(unittest.TestCase):
         self.assertAlmostEqual(result["offset"], 12.3, delta=0.2)
         self.assertGreater(result["confidence"], 0.5)
 
-    def test_pack_event_windows_require_two_samples(self):
+    def test_negative_offset_uses_multiple_shared_signals(self):
+        import math
+
+        pack = self._speed_pack()
+        mf4_times = [round(i * 0.1, 3) for i in range(201)]
+        shift = -8.0            # mf4_time = offset + pack_time
+        speeds = []
+        yaw_rates = []
+        for t in mf4_times:
+            pack_t = t - shift
+            speeds.append(
+                (40.0 + 20.0 * (1 + math.sin(pack_t / 3.0)) / 2) / 3.6
+            )
+            yaw_rates.append(0.01 * (pack_t / 0.1))
+        mf4 = FakeMF4(
+            {
+                "sm_req_ego_motion.velocity.x.value": (mf4_times, speeds),
+                "sm_req_ego_motion.angular_velocity.z.value": (mf4_times, yaw_rates),
+            },
+            units={"sm_req_ego_motion.velocity.x.value": "m/s"},
+        )
+        result = auto_align(pack, mf4)
+        self.assertTrue(result["ok"])
+        self.assertLess(result["offset"], -7.0)
+        self.assertAlmostEqual(result["offset"], -8.0, delta=0.25)
+        self.assertIn("speed", result["mf4_signals"])
+        self.assertGreater(result["confidence"], 0.35)
+        self.assertIn("multi-signal", result["method"])
+
+    def test_match_events_marks_mf4_only_ldw(self):
         pack = FakePack()
-        runs = pack_event_windows(pack, "AEB")
-        self.assertEqual(runs, [(0.4, 0.6, 2)])
+        mf4 = FakeMF4(events=[
+            make_event("AEB", start=7.4, end=7.6),
+            make_event("LDW", start=8.0, end=8.2),
+        ])
+        matches = match_events(pack, mf4, offset=7.0)
+        by_kind = {item["kind"]: item for item in matches}
+        self.assertTrue(by_kind["AEB"]["in_pack"])
+        self.assertEqual(by_kind["AEB"]["frame"], 2)
+        self.assertFalse(by_kind["LDW"]["in_pack"])
+        self.assertFalse(by_kind["LDW"]["pack_flag_available"])
 
     def test_event_fallback(self):
         pack = FakePack(times=[0.0, 0.2], aeb=[True, True])
@@ -333,6 +378,11 @@ class AlignTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertAlmostEqual(result["offset"], 7.0)
         self.assertIn("event match", result["method"])
+
+    def test_offset_bounds_follow_mf4_start(self):
+        low, high = offset_bounds(10.0, 20.0, mf4_start=100.0, min_overlap=1.0)
+        self.assertAlmostEqual(low, 91.0)
+        self.assertAlmostEqual(high, 119.0)
 
 
 class TrackTests(unittest.TestCase):
@@ -437,11 +487,12 @@ class ComparePanelTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_panel_has_packs_mf4_code_and_data_tabs(self):
+    def test_panel_has_packs_mf4_scene_code_and_data_tabs(self):
         from packparser.ui.compare_panel import ComparePanel
 
         panel = ComparePanel()
-        self.assertEqual(4, panel.tabs.count())
+        self.assertEqual(5, panel.tabs.count())
+        self.assertEqual("3D / BEV", panel.tabs.tabText(2))
         a = FakePack()
         b = FakePack(speeds=[0.0, 5.0, 10.0, 5.0, 0.0])
         panel.set_pack(a)
@@ -457,6 +508,100 @@ class ComparePanelTests(unittest.TestCase):
         self.assertIn("common channel names", panel.mf4_note.text())
         self.assertEqual(3, panel.data_table.rowCount())
         self.assertEqual("fake.pack", panel.data_table.item(0, 1).text())
+        panel.close()
+
+    def test_scene_and_mf4_plot_are_wired(self):
+        from packparser.ui.compare_panel import ComparePanel
+
+        panel = ComparePanel()
+        a = FakePack()
+        b = FakePack(speeds=[0.0, 1.0, 2.0, 3.0, 4.0])
+        panel.set_pack(a)
+        panel.set_compare_pack(b)
+        self.assertIn("A:", panel.scene_lbl_a.text())
+        self.assertIn("B:", panel.scene_lbl_b.text())
+        self.assertEqual(4, panel.scene_slider.maximum())
+        panel.scene_slider.setValue(2)
+        self.assertIn("A frame 2", panel.scene_time.text())
+        self.assertIn("B frame 2", panel.scene_time.text())
+
+        mf4_a = FakeMF4({"sig.a": ([0.0, 1.0, 2.0], [1.0, 2.0, 3.0])})
+        mf4_b = FakeMF4({"sig.a": ([0.0, 1.0, 2.0], [3.0, 2.0, 1.0])})
+        panel.set_mf4(mf4_a)
+        panel.set_mf4_b(mf4_b)
+        self.assertGreaterEqual(panel.mf4_plot_signal.count(), 1)
+        panel._plot_mf4_signal()
+        self.assertEqual(2, len(panel.mf4_plot.series))
+        self.assertIn("sig.a", panel.mf4_plot.series[0]["label"])
+        panel.close()
+
+
+class EventsAndPlotsPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_events_panel_shows_pack_evidence_and_negative_range(self):
+        from packparser.ui.events_panel import EventsPanel
+
+        panel = EventsPanel()
+        panel.set_pack(FakePack())
+        panel.set_recording(FakeMF4({"sig.a": ([0.0, 1.0], [1.0, 2.0])}))
+        panel.set_offset_range(-4.0, 9.0)
+        self.assertEqual(-4.0, panel.spin_offset.minimum())
+        self.assertEqual(9.0, panel.spin_offset.maximum())
+        panel.set_offset(0.0)
+        panel.set_sync({
+            "ok": True,
+            "offset": 0.0,
+            "confidence": 0.8,
+            "method": "multi-signal cross-correlation",
+            "offset_range": {"min": -4.0, "max": 9.0},
+            "event_checks": {},
+            "warnings": [],
+        })
+        self.assertIn("strong", panel.sync_status.text())
+        events = [
+            make_event("AEB", start=0.4, end=0.6),
+            make_event("LDW", start=1.0, end=1.2),
+        ]
+        panel.set_events(events, 5.0)
+        self.assertEqual("pack flag ×2", panel.table.item(0, 2).text())
+        self.assertEqual("MF4 only · no pack flag", panel.table.item(1, 2).text())
+        self.assertEqual("2", panel.table.item(0, 7).text())
+        panel.close()
+
+    def test_plots_panel_source_filter_and_maximize(self):
+        from PySide6.QtCore import Qt
+
+        from packparser.ui.plots_panel import PlotsPanel
+
+        panel = PlotsPanel()
+        panel.set_pack(FakePack())
+        panel.set_context(FakeMF4({"sig.a": ([0.0, 1.0], [1.0, 2.0])}), 0.0)
+        panel.source.setCurrentIndex(panel.source.findData("pack"))
+        panel._apply_filter()
+        for item in panel._items():
+            spec = item.data(Qt.ItemDataRole.UserRole)
+            if spec[0] == "mf4":
+                self.assertTrue(item.isHidden())
+            else:
+                self.assertFalse(item.isHidden())
+        panel.set_maximized(True)
+        self.assertTrue(panel.is_maximized())
+        self.assertEqual("Restore plot", panel.btn_max.text())
+        panel.set_maximized(False)
+        self.assertFalse(panel.is_maximized())
+        self.assertEqual("Maximize plot", panel.btn_max.text())
+        panel.select_signals(["sig.a"])
+        checked = [
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in panel._items()
+            if item.checkState() == Qt.CheckState.Checked
+        ]
+        self.assertIn(("mf4", "sig.a"), checked)
         panel.close()
 
 

@@ -2,18 +2,67 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from . import theme
+
+
+class FullTextToolTip(QObject):
+    """Show the complete cell text when a narrow/elided table is hovered.
+
+    Tables are often minimized or have narrow columns, so the visible text is
+    shortened with an ellipsis.  Hovering a cell must still reveal the full
+    signal name (and its value); this filter reads the underlying model instead
+    of relying on the painted, clipped text.
+    """
+
+    def __init__(self, view, parent=None):
+        super().__init__(parent or view)
+        self.view = view
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == QEvent.Type.ToolTip:
+            try:
+                index = self.view.indexAt(event.pos())
+            except (AttributeError, TypeError):
+                index = None
+            if index is not None and index.isValid():
+                text = index.data(Qt.ItemDataRole.DisplayRole)
+                if text not in (None, ""):
+                    tooltip = index.data(Qt.ItemDataRole.ToolTipRole)
+                    QToolTip.showText(
+                        event.globalPos(), str(tooltip or text), self.view
+                    )
+                    return True
+        return super().eventFilter(obj, event)
+
+
+def install_full_text_tooltips(view):
+    """Enable full-text hover tooltips on a QTableWidget/QTableView/QTreeView."""
+    if view is None:
+        return None
+    try:
+        view.setMouseTracking(True)
+        if view.viewport() is not None:
+            view.viewport().setMouseTracking(True)
+    except AttributeError:
+        pass
+    helper = FullTextToolTip(view)
+    target = view.viewport() if view.viewport() is not None else view
+    target.installEventFilter(helper)
+    # Keep the filter alive for as long as the view lives.
+    view._full_text_tooltip = helper
+    return helper
 
 
 class SwitchButton(QPushButton):
@@ -95,6 +144,9 @@ class CollapsibleBox(QFrame):
         self.toggle.toggled.connect(self._sync)
         head.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignTop)
 
+        self.header.setToolTip(title)
+        self.title_label.setToolTip(title)
+
         self.rule = QFrame()
         self.rule.setObjectName("boxRule")
         self.rule.setFrameShape(QFrame.Shape.HLine)
@@ -116,9 +168,11 @@ class CollapsibleBox(QFrame):
         self._expanded = bool(expanded)
         self.body.setVisible(bool(expanded))
         self.rule.setVisible(bool(expanded))
-        self.toggle.setText("▲ Hide" if expanded else "▼ Show")
+        self.toggle.setText("▲ Collapse" if expanded else "▼ Expand")
         self.toggle.setToolTip(
-            "Close this section" if expanded else "Open this section"
+            "Minimize this section and leave only its title"
+            if expanded
+            else "Show this section again"
         )
 
     def set_expanded(self, expanded: bool) -> None:

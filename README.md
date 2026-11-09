@@ -13,19 +13,26 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.9.1 makes the viewer's bars and data comparable. Every bar and tab can be
-hidden, reopened, minimized or maximized from the new **Bars** menu, the corner
-**Bars** button or a right-click on any tab. **Compare** now compares all
-available data in four tabs — **Packs**, **MF4**, **Code** and **Data** — including
-a second MF4 recording and two versions of the connected code without asking for
-the GitLab token again. A free-form **Note** tab writes anywhere on disk. Every
-read, comparison and GitLab download shows the rotating blue/white **SWM** card
-until it finishes. Timeline event lanes are thicker, carry translucent vertical
-bands, and keep an edge marker when an event falls outside the current clock
-window. The Code tab adds **Open GitLab login** / **Create token** portals for
-`https://gitlab.sw-motion.cn`, an explicit conclusion card for each inspection,
-and the sentence **not enough data to conclude** when a required signal or value
-is missing.
+v0.10.0 adds a Linux build and makes the AEB/FCW/LDW positions trustworthy.
+Every bar and tab can be hidden, reopened, minimized or maximized from the
+**Bars** menu, the corner **Bars** button or a right-click on any tab. **Compare**
+now compares all available data in five tabs — **Packs**, **MF4**, **3D / BEV**,
+**Code** and **Data** — including a second MF4 recording, a side-by-side A/B
+scene and two versions of the connected code without asking for the GitLab token
+again. **Plots** now plots MF4 channels on the same shared axis as pack metrics,
+filters the signal list by source, shades AEB/FCW/LDW windows, and can collapse
+the picker or take the whole viewer with **Maximize plot**. Narrow tables show
+the full signal name on hover. Clock alignment uses several shared motion
+signals and, when available, event timing; it allows negative offsets and states
+its confidence, evidence and warnings. If an AEB/FCW/LDW window exists only in
+the MF4 (for example LDW, which has no pack flag), the Events table marks it
+**MF4 only** instead of treating the timestamp as pack-confirmed. A one-file
+Linux executable, a desktop entry and `build-linux.sh` are included.
+
+v0.9.1 introduced the hide/minimize/maximize controls on every bar and tab, the
+four original Compare tabs, the free-form **Note** tab, the rotating **SWM** busy
+card, thicker timeline event lanes with edge markers, and the Code tab's GitLab
+login portals and explicit conclusion card.
 
 v0.9.0 rewrites the **Code** tab. It now has separate **Local folder** and
 **GitLab** connection tabs inside a scrollable column, with the evidence on a
@@ -158,6 +165,44 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 `tools\make_icon.py` draws the icon with QPainter (multi-resolution `.ico`,
 16–256 px) and Pillow writes the Windows icon container.
 
+### Build and install on Linux
+
+The Linux build is a PyInstaller one-file executable and is built on Linux;
+Windows cannot cross-build it. Use a Linux machine, WSL or a container:
+
+```bash
+sudo apt install python3 python3-venv python3-pip build-essential \
+    libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0
+git clone ssh://git@gitlab.sw-motion.cn:24/mehdi.moosaviun/pack-parser.git
+cd pack-parser
+./build-linux.sh            # -> dist/Pack Parser
+./install-linux.sh          # menu entry + ~/.local/bin/pack-parser
+```
+
+`./build-linux.sh --test` runs pytest and the portable smoke checks before the
+build. `install-linux.sh` installs for the current user under `~/.local`; set
+`PREFIX=/usr/local` (with `sudo -E`) for a system-wide install. The desktop entry
+is `pack-parser.desktop.in`, filled in by the install script. The GitLab CI file
+builds the same binary and keeps `dist/Pack Parser` as an artifact.
+
+Run the Linux binary directly:
+
+```bash
+"dist/Pack Parser"
+```
+
+The optional frozen selftest works on Linux too:
+
+```bash
+"dist/Pack Parser" --selftest recording.MF4
+cat "${TMPDIR:-/tmp}/pack-parser-selftest.txt"   # RESULT: PASS
+```
+
+The Linux build bundles PySide6, the recovered protobuf schema and asammdf. It
+needs the usual Qt X11/Wayland runtime libraries; a missing `libGL`/`libxcb`
+produces a loader error before the window opens, so install the packages listed
+above on the target machine (or use the same distribution version used to build).
+
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
@@ -195,25 +240,34 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
     the ego origin to the nearest edge of the nearest forward target at the
     relevant ego stop after motion, the target centre distance, stop frame/time
     and a likely-contact flag. It uses only pack odometry and object channels;
-  * **Compare** — four inner tabs. **Packs** opens a second pack and shows a
+  * **Compare** — five inner tabs. **Packs** opens a second pack and shows a
     metric table (frames, duration, fps, speed, yaw, object counts, pack events),
-    A−B deltas, an overlaid speed plot and CSV. **MF4** compares a second
-    recording: duration, channel coverage, common/only channels and AEB/FCW/LDW
-    event counts. **Code** compares the connected project against another branch,
-    tag or commit using the same token and shows the trigger/inhibit evidence
-    side by side. **Data** lists exactly which pack, MF4 and code versions are
-    present and marks missing data with — instead of treating it as zero;
+    A−B deltas, an overlaid speed plot with event bands and CSV. **MF4** compares
+    a second recording: duration, channel coverage, common/only channels and
+    AEB/FCW/LDW event counts, plus an A/B plot of any shared channel. **3D / BEV**
+    shows the two packs side by side at the same relative time, with distinct A/B
+    colour palettes, class legends and a shared slider. **Code** compares the
+    connected project against another branch, tag or commit using the same token
+    and shows the trigger/inhibit evidence side by side. **Data** lists exactly
+    which pack, MF4 and code versions are present and marks missing data with —
+    instead of treating it as zero;
   * **Join** — one row per frame: pack speed/yaw, an optional decoded pack channel
     and any ticked MF4 signals, sampled at `offset + pack time`; CSV export and
     current-frame highlight. The MF4 list is filterable and remembers nothing
     except the chosen state;
   * **Plots** — tick up to six sources: pack speed, yaw, yaw rate, object count,
-    or any MF4 channel from the loaded measurement. Each signal gets its own
-    autoscaled stacked panel on a shared time axis; the playhead follows the
-    **Frame** scrubber, **wheel** zooms around the cursor, **double-click** resets,
-    **click/drag** seeks, and **Save PNG…** exports the current view. Pack metrics
-    work without an MF4; the MF4 list is filterable and loads channels lazily.
-    The **Plot** button in the Signals tab sends its selected rows here.
+    or any MF4 channel from the loaded measurement. The **source filter** limits
+    the list to **All sources**, **Pack metrics** or **MF4 channels**. Each signal
+    gets its own autoscaled stacked panel on a shared time axis, with grid lines,
+    a colour chip and the full signal name; **AEB / FCW / LDW** windows are shaded
+    on that same axis so a trigger can be checked against the shared signals. The
+    playhead follows the **Frame** scrubber, **wheel** zooms around the cursor,
+    **double-click** resets, **click/drag** seeks, and **Save PNG…** exports the
+    current view. **Hide signal list** collapses the picker; **Maximize plot**
+    hides the timeline and frame panels and gives the plots the whole viewer;
+    leaving the tab restores them. Pack metrics work without an MF4; the MF4 list
+    is filterable and loads channels lazily. The **Plot** button in the Signals
+    tab sends its selected rows here.
 
 Above the tabs: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
 follow its safety-decision signals (`aeb_aeb_act`, `warning_decision`,
@@ -236,16 +290,23 @@ separate **Frame** panel below the tabs.
   key (only when **Remember key on this PC** is ticked) connects automatically at
   startup.
 * **Bottom** — five tabs. Sections are open/close boxes with a clear
-  **▲ Hide / ▼ Show** switch, a title, and a separate subtitle:
+  **▲ Collapse / ▼ Expand** switch, a title whose tooltip repeats the full name,
+  and a separate subtitle:
   * **Save data** — **1 · What to save** and **2 · Which frames** are two
     independent open/close boxes, then **Save data…**, **Open folder** and
     **Cancel** in one centered row, with a live summary under the title;
-  * **Events** — the title carries the window count, **Load MF4...** shows the
+  * **Events** — the title carries the window count, **Load MF4…** shows the
     attached file on one line, **Show: AEB / FCW / LDW** with **Detect events**
-    lists the windows (centered columns, double-click to jump, **◀ event / event ▶**
-    step through them), a **Reviewed** tick and **Note** column, the **Sync:** row
-    holds the clock offset, **Auto-align**, **Center events** and align controls.
-    The **Export options** open/close box holds before/after padding, the signal
+    lists the windows (centered columns, double-click to jump, **◀ Previous
+    event / Next event ▶** step through them), a **Pack evidence** column, a
+    **Reviewed** tick and **Note** column. The **Sync:** row holds the clock
+    offset (negative values allowed), **Auto-align clocks**, **Center on events**
+    and align controls, plus a colour-coded confidence and **Sync details…**
+    dialog listing the method, shared-signal correlations, offset range and
+    warnings. **Pack evidence** says **pack flag ×N** when the pack itself has the
+    same-kind flag inside the window, and **MF4 only** when it does not — LDW has
+    no pack flag, so its position always depends on the synchronised clock. The
+    **Export options** open/close box holds before/after padding, the signal
     choice and progress. Reviews are stored in `<pack>.review.json` next to the
     recording;
   * **Explain** — **Why flagged?**: choose a window to see the decision signal,
@@ -453,16 +514,28 @@ at frame 0”**:
 mf4_time = offset + pack_time        (pack_time from frame field 4.4, milliseconds)
 ```
 
-* On load the offset is chosen so that the first detected event sits in the middle
-  of the pack (a starting guess only).
-* **Auto-align** (Ctrl+Shift+A) cross-correlates the pack's ego-speed profile with
-  the MF4 speed signal and refines the result at 50 ms resolution; when the speed
-  profile is too flat it falls back to matching pack-native events to MF4 events.
-  The status line reports the chosen offset, method and speed confidence.
-* Nudge the spin box, press **Center events**, or use **Align to frame**: show the
-  frame whose scene you recognise, type its MF4 time, press Align.
-* The event table shows which pack frame each event maps to and whether a reviewer
-  ticked it. Double-click jumps there.
+* On load the app runs the same multi-signal alignment automatically; if it
+  cannot confirm a result it falls back to a starting guess that puts the first
+  detected event in the middle of the pack.
+* **Auto-align clocks** (Ctrl+Shift+A) cross-correlates several shared profiles
+  — ego speed, yaw rate, longitudinal and lateral acceleration — and refines the
+  result at 50 ms resolution. When pack-native and MF4 events of the same kind
+  exist they reinforce (or contradict) the motion result. If the motion profiles
+  are too flat the offset comes from event timing, with a warning.
+* The offset may be negative: `mf4_time = offset + pack_time`. The spin box, the
+  timeline and the aligned frame column all accept the full overlapping range,
+  so an MF4 file that starts before the pack is still usable.
+* A weak result is labelled **weak** or **unconfirmed**. **Sync details…** lists
+  the method, shared-signal correlations, allowed range, event checks and every
+  warning. A pack event that turns on later than the MF4 event is reported as a
+  timing difference; the shared-signal offset is not silently replaced by the
+  event timestamp.
+* Nudge the spin box, press **Center on events**, or use **Align to frame**: show
+  the frame whose scene you recognise, type its MF4 time, press Align.
+* The event table shows which pack frame each event maps to, whether the pack has
+  the same-kind flag (**pack evidence**), and whether a reviewer ticked it. An
+  event that exists only in the MF4 is marked **MF4 only** — the position comes
+  from the synchronised clock, not from pack evidence. Double-click jumps there.
 * **Events → Export HTML report…** (`Ctrl+Shift+E`) writes one self-contained file:
   the "why flagged" explanation, decision-signal evidence, object table, review
   note and up to two embedded camera frames per event.

@@ -58,11 +58,11 @@ class WidgetTests(unittest.TestCase):
         box.resize(400, 300)
         self.assertTrue(box.is_expanded())
         self.assertTrue(box.body.isVisibleTo(box))
-        self.assertEqual("▲ Hide", box.toggle.text())
+        self.assertEqual("▲ Collapse", box.toggle.text())
         box.toggle.setChecked(False)
         self.assertFalse(box.is_expanded())
         self.assertFalse(box.body.isVisibleTo(box))
-        self.assertEqual("▼ Show", box.toggle.text())
+        self.assertEqual("▼ Expand", box.toggle.text())
         box.set_expanded(True)
         self.assertTrue(box.is_expanded())
 

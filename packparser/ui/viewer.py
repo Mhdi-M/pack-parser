@@ -412,18 +412,22 @@ class Viewer(QWidget):
         self.tabs.currentChanged.connect(self._tab_changed)
         self.signals.plotRequested.connect(self._plot_signals)
 
-        self.btn_fit = QPushButton("Fit")
+        self.btn_fit = QPushButton("Fit image")
+        self.btn_fit.setObjectName("toolbar")
         self.btn_fit.setToolTip("Fit the whole camera image in the view")
         self.btn_fit.clicked.connect(self.canvas.fit)
-        self.btn_zoom_out = QPushButton("-")
-        self.btn_zoom_out.setToolTip("Zoom out")
-        self.btn_zoom_in = QPushButton("+")
-        self.btn_zoom_in.setToolTip("Zoom in")
-        self.btn_zoom_out.setFixedWidth(32)
-        self.btn_zoom_in.setFixedWidth(32)
+        self.btn_zoom_out = QPushButton("Zoom −")
+        self.btn_zoom_out.setObjectName("toolbar")
+        self.btn_zoom_out.setToolTip("Zoom out of the camera image")
+        self.btn_zoom_in = QPushButton("Zoom +")
+        self.btn_zoom_in.setObjectName("toolbar")
+        self.btn_zoom_in.setToolTip("Zoom into the camera image")
+        self.btn_zoom_out.setMinimumWidth(72)
+        self.btn_zoom_in.setMinimumWidth(72)
         self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
         self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
-        self.btn_mf4 = QPushButton("Load MF4")
+        self.btn_mf4 = QPushButton("Load MF4…")
+        self.btn_mf4.setObjectName("primary")
         self.btn_mf4.setToolTip(
             "Optional: load an MDF recording for the decoded signal browser. "
             "Boxes, lanes and ego motion come from the pack itself."
@@ -449,15 +453,18 @@ class Viewer(QWidget):
         bar.addWidget(self.lbl_image_info)
 
         # -- frame controls -------------------------------------------------
-        self.btn_prev = QPushButton("▲")
+        self.btn_prev = QPushButton("◀ Previous")
+        self.btn_prev.setObjectName("toolbar")
         self.btn_prev.setToolTip("Previous frame (Up arrow)")
-        self.btn_next = QPushButton("▼")
+        self.btn_next = QPushButton("Next ▶")
+        self.btn_next.setObjectName("toolbar")
         self.btn_next.setToolTip("Next frame (Down arrow)")
-        self.btn_prev.setFixedWidth(34)
-        self.btn_next.setFixedWidth(34)
+        self.btn_prev.setMinimumWidth(88)
+        self.btn_next.setMinimumWidth(88)
         self.btn_prev.clicked.connect(lambda: self.step(-1))
         self.btn_next.clicked.connect(lambda: self.step(1))
         self.btn_play = QPushButton("Play")
+        self.btn_play.setObjectName("primary")
         self.btn_play.setCheckable(True)
         self.btn_play.setToolTip("Start / stop video replay (Space)")
         self.btn_play.toggled.connect(self._toggle_play)
@@ -572,6 +579,7 @@ class Viewer(QWidget):
         self.event_bar.jumpRequested.connect(self._jump_event)
         self.timeline.seekRequested.connect(self._seek_time)
         self.compare_panel.openRequested.connect(self.compareRequested)
+        self.plots.maximizeToggled.connect(self._plots_maximized)
 
         from PySide6.QtCore import QTimer
 
@@ -643,6 +651,7 @@ class Viewer(QWidget):
 
     def set_events(self, events, offset: float | None = None) -> None:
         self.timeline.set_events(events, offset)
+        self.plots.set_events(events)
 
     def set_reviews(self, reviews: dict | None) -> None:
         self.timeline.set_reviews(reviews)
@@ -835,22 +844,38 @@ class Viewer(QWidget):
             active = self.pack.events_at(index) or {}
         except Exception:  # noqa: BLE001 - a single bad channel must not blank the view
             boxes = []
-        counts = self.pack.event_counts()
+        pack_counts = dict(self.pack.event_counts())
+        counts = dict(pack_counts)
+        sources = {kind: "pack" for kind in ("AEB", "FCW", "LDW")}
         margins: dict = {}
         source = "pack"
 
         # Optional MF4 overlay.  When an MF4 is loaded the AEB/FCW/LDW
-        # indicators always follow its safety-decision signals (the pack's
-        # `aeb_flag` is a vision flag and turns on later).  Boxes, lanes and ego
-        # motion still come from the pack; the MF4 is only their fallback.
+        # indicators follow its safety-decision signals (the pack's `aeb_flag`
+        # is a vision flag and turns on later), but the pack counts stay
+        # available so an MF4-only event is visibly marked as unconfirmed.
         if self.mf4 is not None and t is not None:
             mf4_time = self.offset + t
             if 0.0 <= mf4_time <= self.mf4.duration():
                 try:
                     active = self.mf4.active_events(mf4_time)
-                    counts = {
+                    mf4_counts = {
                         kind: len(windows)
                         for kind, windows in self.mf4.event_windows().items()
+                    }
+                    counts = {
+                        kind: max(pack_counts.get(kind, 0), mf4_counts.get(kind, 0))
+                        for kind in ("AEB", "FCW", "LDW")
+                    }
+                    sources = {
+                        kind: (
+                            "MF4 only"
+                            if pack_counts.get(kind, 0) == 0 and mf4_counts.get(kind, 0) > 0
+                            else "both"
+                            if mf4_counts.get(kind, 0) > 0
+                            else "pack"
+                        )
+                        for kind in ("AEB", "FCW", "LDW")
                     }
                     source = "pack+mf4"
                     if not boxes:
@@ -899,9 +924,15 @@ class Viewer(QWidget):
         self.scene3d.set_trails(trails)
         self.scene3d.set_hidden(hidden)
         self.scene3d.set_selected(self.selected_id)
-        self.event_bar.set_state(active, counts)
+        self.event_bar.set_state(active, counts, sources)
         if self.mf4 is not None and t is not None:
-            self.event_bar.lbl.setText(f"{source} · t={self.offset + t:.2f} s")
+            mf4_only = [
+                kind for kind, origin in sources.items() if origin == "MF4 only"
+            ]
+            text = f"{source} · t={self.offset + t:.2f} s"
+            if mf4_only:
+                text += " · MF4-only: " + ", ".join(mf4_only)
+            self.event_bar.lbl.setText(text)
         else:
             self.event_bar.lbl.setText(source)
         self.objects.select_object(self.selected_id)
@@ -926,7 +957,17 @@ class Viewer(QWidget):
         self.tabs.setCurrentIndex(10)
         self.plots.select_signals(names)
 
+    def _plots_maximized(self, maximized: bool) -> None:
+        """Give the plot canvas the whole viewer when the user asks for it."""
+        self.timeline_box.setVisible(not maximized)
+        self.frame_box.setVisible(not maximized)
+        if maximized:
+            self.tabs.setCurrentIndex(10)
+
     def _tab_changed(self, index: int) -> None:
+        if index != 10 and self.plots.is_maximized():
+            self.plots.set_maximized(False)
+            self._plots_maximized(False)
         if index == 1:
             self.can_panel.set_frame(self.frame_index)
         if index == 6:

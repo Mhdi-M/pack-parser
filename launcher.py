@@ -1,7 +1,7 @@
-"""Entry point for the packaged Windows app (double-click target).
+"""Entry point for the packaged desktop app (double-click target).
 
-`Pack Parser.exe --selftest [file.mf4]` writes a report next to the temp folder,
-which is how the frozen build is verified without a console.
+`Pack Parser --selftest [file.mf4]` writes a report next to the temp folder,
+which is how a frozen build is verified without a console.
 """
 
 from __future__ import annotations

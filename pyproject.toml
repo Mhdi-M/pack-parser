@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pack-parser"
-version = "0.9.1"
+version = "0.10.0"
 description = "Read, inspect, visualize and export Matrix Client .pack recordings and ASAM MDF4 data"
 readme = "README.md"
 requires-python = ">=3.10"

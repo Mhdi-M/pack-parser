@@ -7,6 +7,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..plot_data import PACK_METRICS, decimate, finite_series, pack_metric_series
 from . import theme
+from .widgets import install_full_text_tooltips
 
 #: Keep the canvas readable; more curves turn into unreadable slivers.
 MAX_PLOTS = 6
@@ -35,6 +37,8 @@ SERIES_COLORS = (
     "#f97316",
     "#f472b6",
 )
+
+EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 
 
 def _fmt_axis(value: float) -> str:
@@ -105,6 +109,7 @@ class PlotCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.series: list[dict] = []
+        self.events: list = []
         self.playhead: float | None = None
         self.view: tuple[float, float] | None = None
         self._hover: QPointF | None = None
@@ -125,6 +130,15 @@ class PlotCanvas(QWidget):
         self.series = list(series)
         if not series or previous != current:
             self.view = None
+        names = "\n".join(str(entry.get("label") or "") for entry in self.series)
+        self.setToolTip(
+            ("Plotted signals:\n" + names + "\n\n" if names else "")
+            + "Wheel zooms · double-click resets · click/drag seeks"
+        )
+        self.update()
+
+    def set_events(self, events: list | None) -> None:
+        self.events = list(events or [])
         self.update()
 
     def set_playhead(self, value: float | None) -> None:
@@ -281,6 +295,25 @@ class PlotCanvas(QWidget):
         small = QFont(base_font)
         small.setPointSizeF(max(7.5, base_font.pointSizeF() - 1.0))
 
+        # Event bands behind every panel: AEB/FCW/LDW windows are drawn at the
+        # same MF4 time axis as the curves, so a trigger can be checked against
+        # the shared signals instead of trusting a bare timestamp.
+        for event in self.events:
+            try:
+                start = float(getattr(event, "start", 0.0) or 0.0)
+                end = float(getattr(event, "end", start) or start)
+            except (TypeError, ValueError):
+                continue
+            if end < lo or start > hi:
+                continue
+            x0 = area.left() + (max(start, lo) - lo) / max(1e-12, hi - lo) * area.width()
+            x1 = area.left() + (min(end, hi) - lo) / max(1e-12, hi - lo) * area.width()
+            colour = QColor(EVENT_COLORS.get(str(getattr(event, "kind", "")), "#9aa2ad"))
+            colour.setAlpha(40)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(colour)
+            p.drawRect(QRectF(x0, area.top(), max(1.0, x1 - x0), area.height()))
+
         for index, entry in enumerate(self.series):
             top = area.top() + index * (panel_height + gap)
             bottom = min(area.bottom(), top + panel_height)
@@ -378,6 +411,14 @@ class PlotCanvas(QWidget):
         p.setPen(QPen(QColor(theme.BORDER), 1))
         p.drawLine(plot.bottomLeft(), plot.bottomRight())
         p.drawLine(plot.bottomLeft(), plot.topLeft())
+        # Subtle grid makes values comparable across panels and across A/B.
+        p.setPen(QPen(QColor(theme.BORDER), 1, Qt.PenStyle.DotLine))
+        for ratio in (0.25, 0.5, 0.75):
+            y = plot.top() + ratio * plot.height()
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+        for ratio in (0.25, 0.5, 0.75):
+            x = plot.left() + ratio * plot.width()
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
         p.setPen(QColor(theme.MUTED))
         for ratio, value in ((0.0, vmax), (0.5, (vmin + vmax) / 2), (1.0, vmin)):
             y = plot.bottom() - ratio * plot.height()
@@ -386,6 +427,12 @@ class PlotCanvas(QWidget):
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                 _fmt_axis(value),
             )
+
+        # colour chip + full label in a rounded header, never a bare coloured word
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(plot.left(), plot.top() - 14, 7, 7), 2, 2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
 
         if vmin < 0 < vmax:
             y0 = plot.bottom() - (0.0 - vmin) / span * plot.height()
@@ -424,6 +471,7 @@ class PlotsPanel(QWidget):
     """Signal picker plus stacked plots over the recording time axis."""
 
     timeRequested = Signal(float)
+    maximizeToggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -437,74 +485,106 @@ class PlotsPanel(QWidget):
         self._current_pack_series: dict[str, dict] = {}
         self._pack_cache: dict[str, tuple[list[float], list[float]]] = {}
         self._packed = False
+        self._maximized = False
+        self._picker_visible = True
+        self._events: list = []
 
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("filter signals — e.g. aeb, velocity, yaw")
+        self.filter.setPlaceholderText("filter by name — e.g. aeb, velocity, yaw")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
+
+        self.source = QComboBox()
+        self.source.addItem("All sources", "all")
+        self.source.addItem("Pack metrics", "pack")
+        self.source.addItem("MF4 channels", "mf4")
+        self.source.setToolTip("Limit the signal list to pack metrics or MF4 channels")
+        self.source.currentIndexChanged.connect(self._apply_filter)
 
         self.list = QListWidget()
         self.list.setUniformItemSizes(True)
         self.list.setAlternatingRowColors(True)
-        self.list.setToolTip("Tick up to six signals to draw them")
+        self.list.setToolTip(
+            "Tick up to six signals to draw them. Hover a narrow row to read the "
+            "full signal name."
+        )
         self.list.itemChanged.connect(self._item_changed)
+        install_full_text_tooltips(self.list)
 
         self.status = QLabel("open a pack to plot its metrics")
         self.status.setObjectName("muted")
-        self.btn_clear = QPushButton("Clear")
+        self.btn_clear = QPushButton("Clear selection")
+        self.btn_clear.setObjectName("toolbar")
         self.btn_clear.setToolTip("Uncheck every signal")
         self.btn_clear.clicked.connect(self.clear_selection)
         self.btn_reset = QPushButton("Reset zoom")
+        self.btn_reset.setObjectName("toolbar")
         self.btn_reset.setToolTip("Show the whole recording (double-click the plot too)")
         self.btn_reset.clicked.connect(self.reset_zoom)
         self.btn_png = QPushButton("Save PNG…")
+        self.btn_png.setObjectName("toolbar")
         self.btn_png.setToolTip("Save the current plot as an image")
         self.btn_png.clicked.connect(self.save_png)
         self.btn_png.setEnabled(False)
+        self.btn_picker = QPushButton("Hide signal list")
+        self.btn_picker.setObjectName("toolbar")
+        self.btn_picker.setToolTip("Collapse the signal picker; the plots keep their data")
+        self.btn_picker.clicked.connect(self.toggle_picker)
+        self.btn_max = QPushButton("Maximize plot")
+        self.btn_max.setObjectName("toolbar")
+        self.btn_max.setCheckable(True)
+        self.btn_max.setToolTip(
+            "Fill the viewer with the plots and hide the timeline/frame controls"
+        )
+        self.btn_max.toggled.connect(self._maximize_changed)
 
         self.canvas = PlotCanvas()
         self.canvas.seekRequested.connect(self.timeRequested)
 
-        left = QWidget()
-        left_lay = QVBoxLayout(left)
+        self.left = QWidget()
+        left_lay = QVBoxLayout(self.left)
         left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.addWidget(self.source)
         left_lay.addWidget(self.filter)
         left_lay.addWidget(self.list, 1)
         hint = QLabel(
-            "Tick signals to plot (max 6).  Wheel zooms, double-click resets, "
-            "click or drag seeks."
+            "Tick up to 6 signals. Wheel zooms, double-click resets, click or drag "
+            "seeks. AEB/FCW/LDW windows are shaded on the shared time axis."
         )
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         left_lay.addWidget(hint)
-        left.setMinimumWidth(270)
-        left.setMaximumWidth(560)
+        self.left.setMinimumWidth(270)
+        self.left.setMaximumWidth(560)
 
         right = QWidget()
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.addWidget(self.canvas, 1)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(left)
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([320, 900])
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.addWidget(self.left)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([320, 900])
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(8)
         title = QLabel("Signal plots")
         title.setObjectName("sectionTitle")
         bar.addWidget(title)
         bar.addWidget(self.status, 1)
+        bar.addWidget(self.btn_picker)
         bar.addWidget(self.btn_clear)
         bar.addWidget(self.btn_reset)
         bar.addWidget(self.btn_png)
+        bar.addWidget(self.btn_max)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
-        lay.addWidget(split, 1)
+        lay.addWidget(self.split, 1)
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -534,6 +614,48 @@ class PlotsPanel(QWidget):
 
     def set_time(self, value: float | None) -> None:
         self.canvas.set_playhead(value)
+
+    def set_events(self, events: list | None) -> None:
+        """Draw AEB/FCW/LDW windows on the same axis as the curves."""
+        self._events = list(events or [])
+        self.canvas.set_events(self._events)
+
+    def toggle_picker(self) -> None:
+        self.set_picker_visible(not self._picker_visible)
+
+    def set_picker_visible(self, visible: bool) -> None:
+        self._picker_visible = bool(visible)
+        self.left.setVisible(self._picker_visible and not self._maximized)
+        if self._picker_visible:
+            self.btn_picker.setText("Hide signal list")
+            self.btn_picker.setToolTip(
+                "Collapse the signal picker; the plots keep their data"
+            )
+        else:
+            self.btn_picker.setText("Show signal list")
+            self.btn_picker.setToolTip("Bring the signal picker back")
+
+    def _maximize_changed(self, checked: bool) -> None:
+        self.set_maximized(bool(checked))
+        self.maximizeToggled.emit(bool(checked))
+
+    def set_maximized(self, maximized: bool) -> None:
+        self._maximized = bool(maximized)
+        self.btn_max.blockSignals(True)
+        if self._maximized:
+            self.left.setVisible(False)
+            self.btn_max.setText("Restore plot")
+            self.btn_max.setChecked(True)
+        else:
+            self.left.setVisible(self._picker_visible)
+            self.btn_max.setText("Maximize plot")
+            self.btn_max.setChecked(False)
+        self.btn_max.blockSignals(False)
+        self.split.setSizes([0, max(1, self.split.width())] if self._maximized
+                            else [320, max(1, self.split.width() - 320)])
+
+    def is_maximized(self) -> bool:
+        return self._maximized
 
     def select_signals(self, names: list[str]) -> None:
         """Check the given MF4 channels, replacing the current selection."""
@@ -638,12 +760,16 @@ class PlotsPanel(QWidget):
     def _items(self):
         return [self.list.item(row) for row in range(self.list.count())]
 
-    def _apply_filter(self, text: str | None = None) -> None:
-        needle = (self.filter.text() if text is None else text).strip().lower()
+    def _apply_filter(self, *_args) -> None:
+        needle = self.filter.text().strip().lower()
+        wanted = self.source.currentData() or "all"
         for item in self._items():
             if item is None:
                 continue
-            item.setHidden(bool(needle) and needle not in item.text().lower())
+            spec = item.data(Qt.ItemDataRole.UserRole)
+            source = spec[0] if spec else ""
+            source_ok = wanted == "all" or source == wanted
+            item.setHidden((not source_ok) or (bool(needle) and needle not in item.text().lower()))
 
     def _item_changed(self, _item) -> None:
         if self._packed:

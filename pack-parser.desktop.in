@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pack Parser
+GenericName=Matrix Client recording viewer
+Comment=Inspect Matrix Client .pack recordings and ASAM MDF4 measurements
+Exec=@EXEC@ %f
+TryExec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Development;Engineering;Science;Viewer;
+Keywords=pack;matrix;mf4;mdf;adas;aeb;fcw;ldw;recording;
+StartupNotify=true

@@ -16,19 +16,41 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .widgets import install_full_text_tooltips
 
-#: Inferred from the observed geometry (see mf4.CLASS_LABELS).
+#: Distinct, colour-blind-friendly class colours.  The legend inside each scene
+#: uses the same mapping, so a colour always has a readable name next to it.
 CLASS_COLORS = {
-    0: "#6b7280",
-    1: "#4f9cf9",
-    2: "#e3b341",
-    3: "#6b7280",
-    4: "#c084fc",
-    5: "#f97362",
+    0: "#94a3b8",   # unknown / other
+    1: "#38bdf8",   # car
+    2: "#fbbf24",   # truck
+    3: "#a3e635",   # bus / large
+    4: "#a78bfa",   # large vehicle
+    5: "#fb7185",   # pedestrian / bike
+}
+
+#: B-scene palette for side-by-side comparisons: A and B never share a hue, so
+#: "which box belongs to which recording" is obvious at a glance.
+CLASS_COLORS_B = {
+    0: "#c4b5fd",
+    1: "#f97316",
+    2: "#22d3ee",
+    3: "#facc15",
+    4: "#f472b6",
+    5: "#4ade80",
+}
+
+CLASS_NAMES = {
+    0: "other",
+    1: "car",
+    2: "truck",
+    3: "bus",
+    4: "large veh.",
+    5: "ped/bike",
 }
 
 #: Typical height per class, only used for the 3D picture.
-CLASS_HEIGHT = {0: 1.6, 1: 1.5, 2: 1.6, 3: 1.2, 4: 2.9, 5: 1.7}
+CLASS_HEIGHT = {0: 1.6, 1: 1.5, 2: 2.2, 3: 2.8, 4: 2.9, 5: 1.7}
 
 EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 
@@ -36,6 +58,39 @@ EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 def box_uid(box) -> int:
     """Stable UI identity: pack boxes expose ``uid``, MF4 boxes use the track id."""
     return int(getattr(box, "uid", box.object_id))
+
+
+def draw_class_legend(p: QPainter, right: float, top: float,
+                      class_colors: dict, font: QFont,
+                      classes=None, compact: bool = True) -> float:
+    """Draw a readable colour legend; returns the bottom y coordinate.
+
+    The legend is drawn from the real boxes in the scene when ``classes`` is
+    given, otherwise all known classes are listed.  It is intentionally compact
+    so it never steals space from the scene itself.
+    """
+    classes = sorted(set(classes or []))
+    if not classes:
+        classes = sorted(class_colors)
+    p.setFont(font)
+    row_h = 14.0
+    col_w = 92.0 if compact else 120.0
+    items = [(cls, class_colors.get(cls, "#94a3b8")) for cls in classes]
+    columns = 2 if len(items) > 4 else 1
+    rows = (len(items) + columns - 1) // columns
+    y = top
+    for index, (cls, colour) in enumerate(items):
+        col = index // rows
+        row = index % rows
+        x = right - (columns - col) * col_w
+        yy = y + row * row_h
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(colour))
+        p.drawRoundedRect(QRectF(x, yy - 8, 8, 8), 2, 2)
+        p.setPen(QColor(theme.TEXT))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawText(QPointF(x + 13, yy), CLASS_NAMES.get(cls, str(cls)))
+    return y + rows * row_h
 
 
 class EventBar(QWidget):
@@ -65,25 +120,38 @@ class EventBar(QWidget):
         self._last_state: dict | None = None
         self.set_state({}, {})
 
-    def set_state(self, active: dict, counts: dict) -> None:
-        state = {k: (bool(active.get(k)), counts.get(k, 0)) for k in self.buttons}
+    def set_state(self, active: dict, counts: dict,
+                  sources: dict | None = None) -> None:
+        sources = dict(sources or {})
+        state = {
+            k: (bool(active.get(k)), counts.get(k, 0), sources.get(k, "pack"))
+            for k in self.buttons
+        }
         if state == self._last_state:
             return
         self._last_state = state
         for kind, btn in self.buttons.items():
-            on, count = state[kind]
+            on, count, source = state[kind]
             colour = EVENT_COLORS[kind]
-            btn.setText(f"{kind} ({count})" if count else kind)
+            suffix = " · MF4" if source == "MF4 only" else ""
+            btn.setText((f"{kind} ({count})" if count else kind) + suffix)
             btn.setStyleSheet(
-                f"QPushButton {{ background: {colour}; color: #0b0f14; font-weight: 600; }}"
+                f"QPushButton {{ background: {colour}; color: #0b0f14; font-weight: 700; }}"
                 if on else
                 f"QPushButton {{ border: 1px solid {colour}; color: {colour}; }}"
             )
-            btn.setToolTip(
-                f"Jump to the first {kind} occurrence in the pack"
-                + (" — active at this moment" if on else "")
-            )
-            btn.setEnabled(count > 0)
+            tip = f"Jump to the first {kind} occurrence"
+            if source == "MF4 only":
+                tip += (
+                    " in the MF4. The pack has no same-kind flag, so this "
+                    "position comes from the synchronised clock, not pack evidence."
+                )
+            else:
+                tip += " in the pack and MF4."
+            if on:
+                tip += " Active at this moment."
+            btn.setToolTip(tip)
+            btn.setEnabled(count > 0 or source == "MF4 only")
 
 
 class BevWidget(QWidget):
@@ -91,7 +159,8 @@ class BevWidget(QWidget):
 
     objectClicked = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, palette: dict | None = None,
+                 accent: str | None = None, view_label: str = ""):
         super().__init__(parent)
         self.setMinimumSize(360, 260)
         self.boxes: list = []
@@ -105,6 +174,9 @@ class BevWidget(QWidget):
         self.hidden_ids: set[int] = set()
         self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
+        self.class_colors = dict(palette or CLASS_COLORS)
+        self.accent = accent or theme.ACCENT
+        self.view_label = view_label
 
     def clear(self) -> None:
         self.boxes = []
@@ -192,14 +264,29 @@ class BevWidget(QWidget):
         p.drawLine(to_screen(x_min, 0), to_screen(x_max, 0))
 
         # lane boundaries
+        primary = {
+            lane["side"]: lane
+            for lane in self.lanes
+            if lane["side"] in ("left", "right")
+        }
+        left_lane, right_lane = primary.get("left"), primary.get("right")
+        if left_lane is not None and right_lane is not None:
+            left_pts = [to_screen(px_, py_) for px_, py_ in left_lane["points"]]
+            right_pts = [to_screen(px_, py_) for px_, py_ in right_lane["points"]]
+            count = min(len(left_pts), len(right_pts))
+            if count >= 2:
+                ribbon = QPolygonF(left_pts[:count] + list(reversed(right_pts[:count])))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(56, 189, 248, 24))
+                p.drawPolygon(ribbon)
         for lane in self.lanes:
             if lane["side"] == "center":
                 continue
             pts = [to_screen(px_, py_) for px_, py_ in lane["points"]]
             if len(pts) < 2:
                 continue
-            colour = QColor("#dfe7f0") if lane["side"] in ("left", "right") else QColor("#7c8b9c")
-            p.setPen(QPen(colour, 2.2 if lane["side"] in ("left", "right") else 1.2))
+            colour = QColor("#e2e8f0") if lane["side"] in ("left", "right") else QColor("#64748b")
+            p.setPen(QPen(colour, 2.6 if lane["side"] in ("left", "right") else 1.3))
             p.drawPolyline(QPolygonF(pts))
 
         # motion trails: earlier positions already transformed into this ego frame
@@ -211,7 +298,7 @@ class BevWidget(QWidget):
                 if box_uid(box) == uid:
                     cls = box.cls
                     break
-            colour = QColor(CLASS_COLORS.get(cls, "#6b7280"))
+            colour = QColor(self.class_colors.get(cls, "#94a3b8"))
             selected = uid == self.selected_id
             colour.setAlpha(230 if selected else 150)
             p.setPen(QPen(QColor("#ffffff") if selected else colour,
@@ -224,9 +311,19 @@ class BevWidget(QWidget):
             to_screen(2.2, 0.95), to_screen(2.2, -0.95),
             to_screen(-2.2, -0.95), to_screen(-2.2, 0.95),
         ])
-        p.setPen(QPen(QColor(theme.ACCENT), 1.5))
-        p.setBrush(QBrush(QColor(79, 156, 249, 60)))
+        p.setPen(QPen(QColor(self.accent), 2.0))
+        p.setBrush(QBrush(QColor(self.accent)))
+        p.setOpacity(0.22)
         p.drawPolygon(ego)
+        p.setOpacity(1.0)
+        p.setPen(QPen(QColor(self.accent), 2.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolygon(ego)
+        # heading arrow makes forward direction unmistakable
+        p.setPen(QPen(QColor(self.accent), 2.2))
+        p.drawLine(to_screen(2.2, 0.0), to_screen(4.0, 0.0))
+        p.drawLine(to_screen(4.0, 0.0), to_screen(3.3, 0.45))
+        p.drawLine(to_screen(4.0, 0.0), to_screen(3.3, -0.45))
         p.setPen(QColor(theme.MUTED))
         p.drawText(to_screen(-2.2, -1.9), "ego")
 
@@ -239,16 +336,16 @@ class BevWidget(QWidget):
             pts = [to_screen(x_, y_) for x_, y_ in box.outline()]
             poly = QPolygonF(pts)
             self._hit.append((uid, poly))
-            colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
+            colour = QColor(self.class_colors.get(box.cls, "#94a3b8"))
             selected = uid == self.selected_id
             fill = QColor(colour)
-            fill.setAlpha(70 if selected else 45)
-            p.setPen(QPen(QColor("#ffffff") if selected else colour, 3.0 if selected else 1.6))
+            fill.setAlpha(80 if selected else 48)
+            p.setPen(QPen(QColor("#ffffff") if selected else colour, 3.0 if selected else 1.8))
             p.setBrush(QBrush(fill))
             p.drawPolygon(poly)
 
             anchor = max(pts, key=lambda q: -q.y())
-            p.setPen(QColor(theme.TEXT) if selected else QColor("#c9d3de"))
+            p.setPen(QColor(theme.TEXT) if selected else QColor("#d7e0ea"))
             label = (
                 f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
                 f"  {box.distance:.1f} m"
@@ -273,6 +370,21 @@ class BevWidget(QWidget):
             self.width() - margin - 120, 18,
             f"{len(self.boxes)} object(s)" if self.boxes else self.note,
         )
+        if self.view_label:
+            p.setPen(QColor(self.accent))
+            font2 = QFont(self.font())
+            font2.setBold(True)
+            font2.setPointSizeF(max(10.0, font2.pointSizeF() + 1))
+            p.setFont(font2)
+            p.drawText(self.width() - margin - 32, 38, self.view_label)
+            p.setFont(font)
+        legend_font = QFont(self.font())
+        legend_font.setPointSizeF(max(7.0, legend_font.pointSizeF() - 1))
+        draw_class_legend(
+            p, self.width() - margin, self.height() - 34,
+            self.class_colors, legend_font,
+            classes=[box.cls for box in self.boxes],
+        )
 
     # -- interaction -------------------------------------------------------
 
@@ -293,7 +405,8 @@ class Scene3D(QWidget):
     CAM_X = -9.0
     CAM_Z = 5.2
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, palette: dict | None = None,
+                 accent: str | None = None, view_label: str = ""):
         super().__init__(parent)
         self.setMinimumSize(360, 260)
         self.boxes: list = []
@@ -306,6 +419,9 @@ class Scene3D(QWidget):
         self.hidden_ids: set[int] = set()
         self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
+        self.class_colors = dict(palette or CLASS_COLORS)
+        self.accent = accent or theme.ACCENT
+        self.view_label = view_label
 
     def clear(self) -> None:
         self.boxes = []
@@ -372,6 +488,8 @@ class Scene3D(QWidget):
         # horizon
         p.setPen(QPen(QColor(theme.BORDER), 1))
         p.drawLine(0, int(h * 0.30), self.width(), int(h * 0.30))
+        p.setPen(QPen(QColor(self.accent), 1, Qt.PenStyle.DotLine))
+        p.drawLine(0, int(h * 0.30), self.width(), int(h * 0.30))
 
         # ground grid every 10 m
         font = QFont(self.font())
@@ -399,8 +517,10 @@ class Scene3D(QWidget):
             if count >= 2:
                 poly = QPolygonF(left_pts[:count] + list(reversed(right_pts[:count])))
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QBrush(QColor(52, 74, 96, 90)))
+                p.setBrush(QBrush(QColor(self.accent)))
+                p.setOpacity(0.12)
                 p.drawPolygon(poly)
+                p.setOpacity(1.0)
         for lane in self.lanes:
             if lane["side"] == "center":
                 continue
@@ -410,8 +530,8 @@ class Scene3D(QWidget):
             is_primary = lane["side"] in ("left", "right")
             p.setPen(
                 QPen(
-                    QColor("#dfe7f0") if is_primary else QColor("#7c8b9c"),
-                    2 if is_primary else 1,
+                    QColor("#e2e8f0") if is_primary else QColor("#64748b"),
+                    2.4 if is_primary else 1.2,
                 )
             )
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -426,7 +546,7 @@ class Scene3D(QWidget):
                 if box_uid(box) == uid:
                     cls = box.cls
                     break
-            colour = QColor(CLASS_COLORS.get(cls, "#6b7280"))
+            colour = QColor(self.class_colors.get(cls, "#94a3b8"))
             selected = uid == self.selected_id
             colour.setAlpha(230 if selected else 150)
             p.setPen(QPen(QColor("#ffffff") if selected else colour,
@@ -440,7 +560,7 @@ class Scene3D(QWidget):
         self._draw_box(
             p, proj,
             [(-2.2, -0.95), (2.2, -0.95), (2.2, 0.95), (-2.2, 0.95)],
-            0.0, 1.5, QColor(theme.ACCENT), selected=True, label=None,
+            0.0, 1.5, QColor(self.accent), selected=True, label=None,
         )
 
         # objects, far to near
@@ -458,7 +578,7 @@ class Scene3D(QWidget):
                     (hx - half_l, hy - half_w), (hx + half_l, hy - half_w),
                     (hx + half_l, hy + half_w), (hx - half_l, hy + half_w),
                 ]
-            colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
+            colour = QColor(self.class_colors.get(box.cls, "#94a3b8"))
             selected = uid == self.selected_id
             screen = self._draw_box(
                 p, proj, corners, 0.0, height, colour, selected,
@@ -486,6 +606,21 @@ class Scene3D(QWidget):
             p.drawText(self.width() - 260, 34,
                        f"LD margin L {left_m if left_m is not None else '-'} m / "
                        f"R {right_m if right_m is not None else '-'} m")
+        if self.view_label:
+            p.setPen(QColor(self.accent))
+            font2 = QFont(self.font())
+            font2.setBold(True)
+            font2.setPointSizeF(max(10.0, font2.pointSizeF() + 1))
+            p.setFont(font2)
+            p.drawText(16, 22, self.view_label)
+            p.setFont(font)
+        legend_font = QFont(self.font())
+        legend_font.setPointSizeF(max(7.0, legend_font.pointSizeF() - 1))
+        draw_class_legend(
+            p, self.width() - 14, self.height() - 34,
+            self.class_colors, legend_font,
+            classes=[box.cls for box in self.boxes],
+        )
 
     def _draw_box(self, p, proj, footprint, z0, z1, colour, selected,
                   label) -> QPolygonF:
@@ -548,8 +683,10 @@ class ObjectTable(QTableWidget):
         self._hidden: set[int] = set()
         self._rows: list[int] = []
         self._syncing = False
+        self.class_colors = dict(CLASS_COLORS)
         self.itemChanged.connect(self._item_changed)
         self.cellClicked.connect(self._cell_clicked)
+        install_full_text_tooltips(self)
 
     def hidden_ids(self) -> set[int]:
         return set(self._hidden)
@@ -619,10 +756,10 @@ class ObjectTable(QTableWidget):
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
                 if col == 4:
-                    item.setForeground(QColor(CLASS_COLORS.get(b.cls, "#6b7280")))
+                    item.setForeground(QColor(self.class_colors.get(b.cls, "#94a3b8")))
                 item.setToolTip(
-                    f"{b.label} · {getattr(b, 'channel', '') or 'pack'} · "
-                    f"confidence {conf_text}"
+                    f"{b.label} ({CLASS_NAMES.get(b.cls, b.cls)}) · "
+                    f"{getattr(b, 'channel', '') or 'pack'} · confidence {conf_text}"
                 )
                 if col == 3 and conf:
                     item.setToolTip(

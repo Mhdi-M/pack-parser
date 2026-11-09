@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .widgets import install_full_text_tooltips
 
 
 def _fmt(value) -> str:
@@ -81,6 +82,10 @@ class SignalsModel(QAbstractTableModel):
             if col == 2:
                 return _fmt(self.values.get(name))
             return self.units.get(name, "")
+        if role == Qt.ItemDataRole.ToolTipRole:
+            value = _fmt(self.values.get(name))
+            unit = self.units.get(name, "")
+            return f"{name}\nvalue: {value}{(' ' + unit) if unit else ''}"
         if role == Qt.ItemDataRole.ForegroundRole and index.column() == 2:
             value = self.values.get(name)
             if isinstance(value, (int, float)) and value != 0:
@@ -244,26 +249,31 @@ class SignalsPanel(QWidget):
         self.fav_only = QCheckBox("favourites")
         self.fav_only.setToolTip("Show only starred signals")
         self.fav_only.toggled.connect(self.model.set_favorites_only)
-        self.btn_fav = QPushButton("★")
+        self.btn_fav = QPushButton("★ Favourite")
+        self.btn_fav.setObjectName("toolbar")
         self.btn_fav.setToolTip("Star / unstar the selected signals (kept in settings)")
-        self.btn_fav.setFixedWidth(34)
+        self.btn_fav.setMinimumWidth(104)
         self.btn_fav.clicked.connect(self.toggle_favorite)
-        self.btn_stats = QPushButton("Stats")
+        self.btn_stats = QPushButton("Statistics…")
+        self.btn_stats.setObjectName("toolbar")
         self.btn_stats.setToolTip(
             "Min / max / mean / std of the selected signals over the whole MF4"
         )
         self.btn_stats.clicked.connect(self.show_stats)
-        self.btn_cross = QPushButton("Crossings…")
+        self.btn_cross = QPushButton("Find crossings…")
+        self.btn_cross.setObjectName("toolbar")
         self.btn_cross.setToolTip(
             "Find where the selected signal crosses a value; double-click to jump"
         )
         self.btn_cross.clicked.connect(self.show_crossings)
-        self.btn_plot = QPushButton("Plot")
+        self.btn_plot = QPushButton("Plot selected")
+        self.btn_plot.setObjectName("primary")
         self.btn_plot.setToolTip(
             "Open the Plots tab with the selected MF4 signals (up to six)"
         )
         self.btn_plot.clicked.connect(self.request_plot)
         self.btn_csv = QPushButton("Save CSV…")
+        self.btn_csv.setObjectName("toolbar")
         self.btn_csv.setToolTip(
             "Save the selected signal rows. With nothing selected, every signal "
             "currently shown (after the filter) is written."
@@ -304,6 +314,7 @@ class SignalsPanel(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(
             3, QHeaderView.ResizeMode.ResizeToContents
         )
+        install_full_text_tooltips(self.table)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)

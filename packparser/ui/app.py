@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..align import auto_align
+from ..align import auto_align, match_events, offset_bounds
 from ..event_export import export_events
 from ..mf4 import MdfRecording
 from ..pack import Pack, open_pack
@@ -892,17 +892,26 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.9.1\n\n"
+            "pack-parser 0.10.0\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
             "lanes, ego motion and AEB/FCW flags are decoded from the pack itself.\n\n"
+            "0.10.0: a Linux one-file build is included (build-linux.sh and a "
+            "desktop entry). Clock alignment uses several shared motion signals "
+            "and event timing, allows negative offsets, and shows confidence, "
+            "evidence and warnings. Events display a Pack evidence column so an "
+            "MF4-only AEB/FCW/LDW window is never treated as pack-confirmed. "
+            "Compare includes a side-by-side 3D/BEV tab and an A/B MF4 plot; Plots "
+            "can filter by source, shade event windows and maximize; narrow tables "
+            "show the full signal name on hover.\n\n"
             "0.9.1: every bar and tab can be hidden, reopened, minimized or "
-            "maximized from the Bars menu or a right-click; Compare now covers "
-            "packs, a second MF4 and two code versions; the Note tab saves "
-            "anywhere; reads and downloads show the rotating SWM card; the Code "
-            "tab opens the SWM GitLab login and states plainly when there is not "
-            "enough data to conclude why an event triggered or was inhibited.\n\n"
+            "maximized from the Bars menu or a right-click; Compare covers "
+            "packs, a second MF4, a side-by-side scene and two code versions; the "
+            "Note tab saves anywhere; reads and downloads show the rotating SWM "
+            "card; the Code tab opens the SWM GitLab login and states plainly when "
+            "there is not enough data to conclude why an event triggered or was "
+            "inhibited.\n\n"
             "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
             "signal browser, lane-departure events and event export. Those views stay "
             "disabled until an MF4 is loaded.\n\n"
@@ -1054,7 +1063,13 @@ class MainWindow(QMainWindow):
         )
         if self.mf4 is not None:
             self._apply_offset_bounds()
-            self.offset = self._default_offset(self.mf4)
+            self.statusBar().showMessage("aligning pack and MF4 clocks ...")
+            self._show_busy("Aligning pack and MF4 clocks from shared signals...")
+            QApplication.processEvents()
+            result = self._auto_align_result(quiet=True)
+            if not result or not result.get("ok"):
+                self.offset = self._default_offset(self.mf4)
+            self._hide_busy()
             self.events_panel.set_offset(self.offset)
             self.viewer.set_context(self.mf4, self.offset)
             self.agent.set_mf4(self.mf4, self.offset)
@@ -1116,7 +1131,13 @@ class MainWindow(QMainWindow):
         self.events_panel.set_recording(mdf)
         self.events_panel.set_busy(False)
         self._apply_offset_bounds()
-        self.offset = self._default_offset(mdf)
+        self.statusBar().showMessage("aligning pack and MF4 clocks ...")
+        self._show_busy("Aligning pack and MF4 clocks from shared signals...")
+        QApplication.processEvents()
+        result = self._auto_align_result(quiet=True)
+        if not result or not result.get("ok"):
+            self.offset = self._default_offset(mdf)
+        self._hide_busy()
         self.events_panel.set_offset(self.offset)
         self.viewer.set_context(mdf, self.offset)
         self.agent.set_mf4(mdf, self.offset)
@@ -1141,26 +1162,65 @@ class MainWindow(QMainWindow):
             self._pending_restore = None
             self._apply_restore(restore)
 
+    def _offset_bounds(self) -> tuple[float, float]:
+        if self.mf4 is None or self.pack is None:
+            return -10000.0, 10000.0
+        return offset_bounds(self.pack.duration(), self.mf4.duration())
+
     def _apply_offset_bounds(self) -> None:
         if self.mf4 is None or self.pack is None:
             return
-        self.events_panel.set_offset_range(
-            max(0.0, self.mf4.duration() - self.pack.duration())
-        )
+        low, high = self._offset_bounds()
+        self.events_panel.set_offset_range(low, high)
 
     def _default_offset(self, mdf: MdfRecording) -> float:
         if self.pack is None:
             return 0.0
-        maximum = max(0.0, mdf.duration() - self.pack.duration())
+        low, high = self._offset_bounds()
         try:
             events = mdf.detect_events()
         except Exception:  # noqa: BLE001
             events = []
         if events:
-            # Put the first event in the middle of the pack; the two clocks are
-            # unrelated, so this is a starting point the user can nudge.
-            return max(0.0, min(maximum, events[0].start - self.pack.duration() / 2))
-        return maximum
+            # Put the first event in the middle of the pack; this is only a
+            # starting point.  The shared-signal auto-align is preferred when it
+            # can produce a result.
+            return max(low, min(high, events[0].start - self.pack.duration() / 2))
+        return max(low, min(high, (high + low) / 2))
+
+    def _auto_align_result(self, quiet: bool = False) -> dict | None:
+        """Run the multi-signal alignment and publish its evidence."""
+        if self.pack is None or self.mf4 is None:
+            return None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = auto_align(self.pack, self.mf4)
+        except Exception as exc:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            if not quiet:
+                QMessageBox.critical(self, "Auto-align", f"Alignment failed:\n{exc}")
+            return None
+        finally:
+            if QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+        self.events_panel.set_sync(result)
+        if result.get("ok"):
+            offset = float(result.get("offset", 0.0))
+            bounds = result.get("offset_range") or {}
+            low = float(bounds.get("min", self._offset_bounds()[0]))
+            high = float(bounds.get("max", self._offset_bounds()[1]))
+            offset = max(low, min(high, offset))
+            self.events_panel.spin_offset.blockSignals(True)
+            self.events_panel.spin_offset.setValue(offset)
+            self.events_panel.spin_offset.blockSignals(False)
+            self.set_offset(offset)
+        elif not quiet:
+            QMessageBox.information(
+                self, "Auto-align",
+                "The clocks could not be matched automatically.\n\n"
+                + str(result.get("reason", "No usable shared signal.")),
+            )
+        return result
 
     def detect_events(self, kinds: list) -> None:
         if self.mf4 is None:
@@ -1171,8 +1231,19 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "pack-parser", f"Event detection failed:\n{exc}")
             return
+        matches = []
+        if self.pack is not None and self.mf4 is not None:
+            try:
+                matches = match_events(
+                    self.pack, self.mf4, self.offset, events=self.events
+                )
+            except Exception:  # noqa: BLE001 - evidence is optional
+                matches = []
         self.events_panel.set_events(
-            self.events, self.pack.fps() if self.pack else 25.0
+            self.events,
+            self.pack.fps() if self.pack else 25.0,
+            sync=None,
+            matches=matches,
         )
         self.events_panel.set_reviews(self.reviews)
         self.viewer.set_events(self.events, self.offset)
@@ -1192,14 +1263,15 @@ class MainWindow(QMainWindow):
         self.viewer.set_events(self.events, self.offset)
         self.agent.set_offset(self.offset)
         self.explain_panel.set_offset(self.offset)
-        self.events_panel.set_offset_frames(self.pack.fps() if self.pack else 25.0)
+        self.events_panel.set_offset(self.offset)
+        self.events_panel.set_fps(self.pack.fps() if self.pack else 25.0)
         self._sync_align_value()
 
     def center_events(self) -> None:
         if self.mf4 is None or self.pack is None or not self.events:
             return
-        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
-        target = max(0.0, min(maximum, self.events[0].start - self.pack.duration() / 2))
+        low, high = self._offset_bounds()
+        target = max(low, min(high, self.events[0].start - self.pack.duration() / 2))
         self.events_panel.spin_offset.setValue(target)
         self.set_offset(target)
 
@@ -1210,12 +1282,12 @@ class MainWindow(QMainWindow):
         idx = self.viewer.frame_index
         if not (0 <= idx < len(times)) or times[idx] is None:
             return
-        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
-        target = max(0.0, min(maximum, mf4_time - times[idx]))
+        low, high = self._offset_bounds()
+        target = max(low, min(high, mf4_time - times[idx]))
         self.events_panel.spin_offset.setValue(target)
         self.set_offset(target)
         self.statusBar().showMessage(
-            f"synced: frame {idx} ↔ MF4 {mf4_time:.2f} s (offset {target:.2f} s)"
+            f"synced: frame {idx} ↔ MF4 {mf4_time:.2f} s (offset {target:+.2f} s)"
         )
 
     def _on_frame_changed(self, index: int) -> None:
@@ -1255,36 +1327,24 @@ class MainWindow(QMainWindow):
                 self, "Auto-align", "Open a pack and load its MF4 recording first."
             )
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            result = auto_align(self.pack, self.mf4)
-        except Exception as exc:  # noqa: BLE001
-            QApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Auto-align", f"Alignment failed:\n{exc}")
+        self._show_busy("Comparing shared motion signals and event timing...")
+        QApplication.processEvents()
+        result = self._auto_align_result(quiet=False)
+        self._hide_busy()
+        if not result:
             return
-        finally:
-            if QApplication.overrideCursor() is not None:
-                QApplication.restoreOverrideCursor()
         if not result.get("ok"):
-            QMessageBox.information(
-                self, "Auto-align",
-                "The clocks could not be matched automatically.\n\n"
-                + str(result.get("reason", "No usable speed profile.")),
+            self.statusBar().showMessage(
+                "auto-align could not confirm the offset; set it by hand"
             )
             return
-        maximum = max(0.0, self.mf4.duration() - self.pack.duration())
-        offset = max(0.0, min(maximum, float(result.get("offset", 0.0))))
-        self.events_panel.spin_offset.blockSignals(True)
-        self.events_panel.spin_offset.setValue(offset)
-        self.events_panel.spin_offset.blockSignals(False)
-        self.set_offset(offset)
-        if self.mf4 is not None:
-            self.viewer.set_context(self.mf4, self.offset)
         confidence = result.get("confidence")
+        warnings = result.get("warnings") or []
         self.statusBar().showMessage(
-            f"auto-align: offset {offset:.2f} s · "
+            f"auto-align: offset {self.offset:+.2f} s · "
             f"{result.get('method', '')} · confidence "
             f"{confidence if confidence is not None else 'n/a'}"
+            + (f" · {len(warnings)} warning(s)" if warnings else "")
         )
 
     def export_html_report(self) -> None:
@@ -1846,6 +1906,9 @@ def main(pack_path: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("pack-parser")
     app.setApplicationDisplayName("Pack Parser")
+    if sys.platform.startswith("linux"):
+        # Match pack-parser.desktop so the window groups with its menu entry.
+        app.setDesktopFileName("pack-parser")
     from ..paths import app_icon
 
     app.setWindowIcon(app_icon())
