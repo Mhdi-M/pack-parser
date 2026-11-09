@@ -195,6 +195,61 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(170, window.bottom.minimumHeight())
         window.close()
 
+    def test_workbench_resizes_horizontally_when_docked_on_a_side(self):
+        window = MainWindow()
+        window.stack.setCurrentIndex(1)
+        window.resize(1600, 1000)
+        window.show()
+        self.app.processEvents()
+
+        for where, area_name in (
+            ("left", "LeftDockWidgetArea"),
+            ("right", "RightDockWidgetArea"),
+        ):
+            window._move_panel("bottom", where)
+            self.app.processEvents()
+            self.assertEqual(
+                area_name, window.dockWidgetArea(window.bottom_dock).name
+            )
+
+            # The side Workbench must be shrinkable below its content hint
+            # (the Code tab alone asks for about 1150 px).
+            window.resizeDocks(
+                [window.bottom_dock], [240], Qt.Orientation.Horizontal
+            )
+            self.app.processEvents()
+            self.assertLess(window.bottom_dock.width(), 400)
+            self.assertGreaterEqual(window.bottom_dock.width(), 100)
+
+            # Maximize must stay in the current side area and fill the width.
+            window._maximize_panel("bottom")
+            self.app.processEvents()
+            self.app.processEvents()
+            self.assertFalse(window.stack.isVisible())
+            self.assertEqual(
+                area_name, window.dockWidgetArea(window.bottom_dock).name
+            )
+            self.assertGreater(window.bottom_dock.width(), window.width() - 50)
+
+            window._restore_layout()
+            self.app.processEvents()
+            self.app.processEvents()
+            self.assertTrue(window.stack.isVisible())
+            self.assertEqual(
+                area_name, window.dockWidgetArea(window.bottom_dock).name
+            )
+            self.assertLess(window.bottom_dock.width(), window.width() // 2)
+
+            # Side minimize collapses the width, not the height.
+            window._minimize_bottom()
+            self.app.processEvents()
+            self.assertLessEqual(window.bottom.maximumWidth(), 100)
+            window._restore_layout()
+            self.app.processEvents()
+            self.assertGreater(window.bottom.maximumWidth(), 1000)
+
+        window.close()
+
     def test_playback_rate_and_speed_hud_position(self):
         window = MainWindow()
         self.assertEqual(1.0, window.viewer.playback_rate())

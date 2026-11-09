@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTabWidget,
     QTextBrowser,
@@ -412,6 +413,14 @@ class MainWindow(QMainWindow):
         # Minimize/Maximize for the extremes.
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
+        # The tab contents have a large minimum-width hint (the Code tab is
+        # about 1150 px).  Ignore that hint horizontally so the Workbench can
+        # still be docked on a side and dragged narrower; the panels already
+        # switch to their compact/overflow layout when space is tight.
+        self.bottom.setMinimumWidth(0)
+        self.bottom.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding
+        )
         self._bottom_minimized = False
         self.bottom.tabBar().tabBarClicked.connect(self._bottom_tab_clicked)
         self.bottom.currentChanged.connect(self._bottom_tab_changed)
@@ -462,7 +471,9 @@ class MainWindow(QMainWindow):
         self.bottom_dock.setWidget(self.bottom)
         self.bottom_dock.setToolTip(
             "Drag the title bar to float or move this workbench anywhere; drag "
-            "an edge to resize it. Use the Bars menu to minimize or maximize it."
+            "an edge to resize it. Dock it on the left or right to drag the "
+            "splitter and change its width. Use the Bars menu to minimize or "
+            "maximize it."
         )
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock)
         self.bottom_dock.hide()
@@ -471,6 +482,8 @@ class MainWindow(QMainWindow):
             dock.topLevelChanged.connect(self._dock_visibility_changed)
         self._dock_height = int(self.settings.value("dock_height", 360) or 360)
         self._dock_height = max(180, min(1000, self._dock_height))
+        self._dock_width = int(self.settings.value("dock_width", 700) or 700)
+        self._dock_width = max(240, min(1200, self._dock_width))
         self._dock_sizes = self._saved_sizes(
             self.settings.value("dock_sizes"), [250, 430]
         )
@@ -581,11 +594,22 @@ class MainWindow(QMainWindow):
             size = self._dock_sizes[0 if docks[0] is self.left_dock else 1]
             self.resizeDocks([docks[0]], [size], Qt.Orientation.Horizontal)
         if self.bottom_dock.isVisible() and not self._bottom_minimized:
-            self.resizeDocks(
-                [self.bottom_dock],
-                [self._dock_height],
-                Qt.Orientation.Vertical,
-            )
+            area = self.dockWidgetArea(self.bottom_dock)
+            if area in (
+                Qt.DockWidgetArea.LeftDockWidgetArea,
+                Qt.DockWidgetArea.RightDockWidgetArea,
+            ):
+                self.resizeDocks(
+                    [self.bottom_dock],
+                    [self._dock_width],
+                    Qt.Orientation.Horizontal,
+                )
+            else:
+                self.resizeDocks(
+                    [self.bottom_dock],
+                    [self._dock_height],
+                    Qt.Orientation.Vertical,
+                )
         self._sizes_applied = True
 
     # -- busy overlay -------------------------------------------------------
@@ -646,13 +670,19 @@ class MainWindow(QMainWindow):
         self.act_restore_layout.setToolTip("Show every bar at its previous size")
         self.act_restore_layout.triggered.connect(self._restore_layout)
         menu.addAction(self.act_restore_layout)
-        self.act_min_bottom = QAction("Minimize bottom bar", self)
+        self.act_min_bottom = QAction("Minimize workbench", self)
         self.act_min_bottom.setToolTip(
-            "Leave only the bottom tab bar visible; click a tab to reopen it"
+            "Leave only the Workbench tab bar visible; click a tab to reopen it. "
+            "A side-docked Workbench collapses horizontally."
         )
         self.act_min_bottom.triggered.connect(self._minimize_bottom)
         menu.addAction(self.act_min_bottom)
-        self.act_max_bottom = QAction("Maximize bottom bar", self)
+        self.act_max_bottom = QAction("Maximize workbench", self)
+        self.act_max_bottom.setToolTip(
+            "Fill the window with the Workbench in its current dock position. "
+            "A side-docked Workbench maximizes horizontally; a bottom or top "
+            "Workbench maximizes vertically."
+        )
         self.act_max_bottom.triggered.connect(lambda: self._maximize_panel("bottom"))
         menu.addAction(self.act_max_bottom)
 
@@ -731,6 +761,11 @@ class MainWindow(QMainWindow):
                     lambda _checked=False, where=key: self._move_bottom(where)
                 )
                 self._move_actions[key] = action
+            if key in ("left", "right"):
+                action.setToolTip(
+                    "Dock the Workbench on this side and drag the splitter to "
+                    "change its width"
+                )
             submenu.addAction(action)
 
     def _install_layout_controls(self) -> None:
@@ -865,6 +900,7 @@ class MainWindow(QMainWindow):
         return {
             "dock_state": self.saveState(),
             "bottom_height": max(120, self.bottom_dock.height()),
+            "bottom_width": max(120, self.bottom_dock.width()),
             "dock_area": self.dockWidgetArea(self.bottom_dock).value,
             "dock_floating": self.bottom_dock.isFloating(),
             "dock_geometry": self.bottom_dock.saveGeometry(),
@@ -900,6 +936,8 @@ class MainWindow(QMainWindow):
             self._layout_snapshot = self._snapshot_layout()
         self.bottom.setMinimumHeight(0)
         self.bottom.setMaximumHeight(16777215)
+        self.bottom.setMinimumWidth(0)
+        self.bottom.setMaximumWidth(16777215)
         self._bottom_minimized = False
         if kind == "viewer":
             self.stack.setVisible(True)
@@ -913,10 +951,23 @@ class MainWindow(QMainWindow):
             }[kind]
             if target.isFloating():
                 target.setFloating(False)
+                if kind == "bottom":
+                    # A floating panel has no dock area to preserve; bring it
+                    # back as a bottom dock like before.
+                    self.addDockWidget(
+                        Qt.DockWidgetArea.BottomDockWidgetArea, target
+                    )
             if kind == "bottom":
-                self.addDockWidget(
-                    Qt.DockWidgetArea.BottomDockWidgetArea, target
-                )
+                # Maximize in place.  A Workbench docked on the left or right
+                # must stay there so maximizing fills its full width instead
+                # of jumping back to the bottom area.
+                if (
+                    self.dockWidgetArea(target)
+                    == Qt.DockWidgetArea.NoDockWidgetArea
+                ):
+                    self.addDockWidget(
+                        Qt.DockWidgetArea.BottomDockWidgetArea, target
+                    )
             elif self.dockWidgetArea(target) == Qt.DockWidgetArea.NoDockWidgetArea:
                 self.addDockWidget(
                     Qt.DockWidgetArea.LeftDockWidgetArea
@@ -944,19 +995,32 @@ class MainWindow(QMainWindow):
             self._layout_snapshot = self._snapshot_layout()
         self.stack.setVisible(True)
         self.bottom_dock.setVisible(True)
-        if self.dockWidgetArea(self.bottom_dock) in (
+        area = self.dockWidgetArea(self.bottom_dock)
+        if area in (
             Qt.DockWidgetArea.LeftDockWidgetArea,
             Qt.DockWidgetArea.RightDockWidgetArea,
         ):
-            self.addDockWidget(
-                Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock
+            # A side Workbench is minimized horizontally: leave a thin strip
+            # that can be dragged or reopened, just like the vertical strip
+            # used when it is docked at the bottom or top.
+            self.bottom.setMinimumWidth(0)
+            self.bottom.setMaximumWidth(
+                max(70, self.bottom.tabBar().sizeHint().height())
             )
-        self.bottom.setMinimumHeight(0)
-        height = max(30, self.bottom.tabBar().sizeHint().height() + 28)
-        self.bottom.setMaximumHeight(height)
-        self.resizeDocks(
-            [self.bottom_dock], [height], Qt.Orientation.Vertical
-        )
+            self.bottom.setMaximumHeight(16777215)
+            self.resizeDocks(
+                [self.bottom_dock],
+                [max(70, self.bottom.tabBar().sizeHint().height())],
+                Qt.Orientation.Horizontal,
+            )
+        else:
+            self.bottom.setMinimumHeight(0)
+            height = max(30, self.bottom.tabBar().sizeHint().height() + 28)
+            self.bottom.setMaximumHeight(height)
+            self.bottom.setMaximumWidth(16777215)
+            self.resizeDocks(
+                [self.bottom_dock], [height], Qt.Orientation.Vertical
+            )
         self._bottom_minimized = True
         self._sync_layout_actions()
 
@@ -1042,6 +1106,8 @@ class MainWindow(QMainWindow):
             self._bottom_minimized = False
             self.bottom.setMinimumHeight(170)
             self.bottom.setMaximumHeight(16777215)
+            self.bottom.setMinimumWidth(0)
+            self.bottom.setMaximumWidth(16777215)
         self.stack.setVisible(True)
         if where.startswith("tabify:"):
             other = where.split(":", 1)[1]
@@ -1063,10 +1129,36 @@ class MainWindow(QMainWindow):
             dock.setFloating(False)
             self.addDockWidget(areas[where], dock)
             dock.show()
-            if areas[where] in (
+            side = areas[where] in (
                 Qt.DockWidgetArea.LeftDockWidgetArea,
                 Qt.DockWidgetArea.RightDockWidgetArea,
-            ):
+            )
+            if kind == "bottom" and side:
+                # A bottom/top dock always spans the full window width, so the
+                # only way to give the Workbench a real horizontal resize is
+                # to split it beside the existing side dock.  Qt then creates
+                # a splitter handle that can be dragged to any width.
+                if areas[where] == Qt.DockWidgetArea.LeftDockWidgetArea:
+                    if (
+                        self.left_dock.isVisible()
+                        and not self.left_dock.isFloating()
+                        and self.left_dock is not dock
+                    ):
+                        self.splitDockWidget(
+                            dock, self.left_dock, Qt.Orientation.Horizontal
+                        )
+                elif (
+                    self.agent_dock.isVisible()
+                    and not self.agent_dock.isFloating()
+                    and self.agent_dock is not dock
+                ):
+                    self.splitDockWidget(
+                        self.agent_dock, dock, Qt.Orientation.Horizontal
+                    )
+                self.resizeDocks(
+                    [dock], [self._dock_width], Qt.Orientation.Horizontal
+                )
+            elif side:
                 self.resizeDocks(
                     [dock], [max(300, self.width() // 3)],
                     Qt.Orientation.Horizontal,
@@ -1109,6 +1201,8 @@ class MainWindow(QMainWindow):
         self._bottom_minimized = False
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
+        self.bottom.setMinimumWidth(0)
+        self.bottom.setMaximumWidth(16777215)
         self.stack.setVisible(True)
         for dock, area in (
             (self.left_dock, Qt.DockWidgetArea.LeftDockWidgetArea),
@@ -1131,6 +1225,8 @@ class MainWindow(QMainWindow):
         self._bottom_minimized = False
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
+        self.bottom.setMinimumWidth(0)
+        self.bottom.setMaximumWidth(16777215)
         self.stack.setVisible(True)
         if snapshot is not None:
             state = snapshot.get("dock_state")
@@ -1146,12 +1242,24 @@ class MainWindow(QMainWindow):
                 if not snapshot.get(key, True)
             }
             if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
-                self.resizeDocks(
-                    [self.bottom_dock],
-                    [max(170, int(snapshot.get("bottom_height")
-                                     or self._dock_height))],
-                    Qt.Orientation.Vertical,
-                )
+                area = self.dockWidgetArea(self.bottom_dock)
+                if area in (
+                    Qt.DockWidgetArea.LeftDockWidgetArea,
+                    Qt.DockWidgetArea.RightDockWidgetArea,
+                ):
+                    self.resizeDocks(
+                        [self.bottom_dock],
+                        [max(240, int(snapshot.get("bottom_width")
+                                      or self._dock_width))],
+                        Qt.Orientation.Horizontal,
+                    )
+                else:
+                    self.resizeDocks(
+                        [self.bottom_dock],
+                        [max(170, int(snapshot.get("bottom_height")
+                                      or self._dock_height))],
+                        Qt.Orientation.Vertical,
+                    )
         else:
             self._reset_layout()
         if self.stack.currentIndex() != 1:
@@ -1488,6 +1596,8 @@ class MainWindow(QMainWindow):
         self._bottom_minimized = False
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
+        self.bottom.setMinimumWidth(0)
+        self.bottom.setMaximumWidth(16777215)
         self.stack.setCurrentIndex(1)
         QTimer.singleShot(0, self._apply_split_sizes)
         s = pack.summary()
@@ -2328,7 +2438,14 @@ class MainWindow(QMainWindow):
                 [max(180, self.left_dock.width()), max(220, self.agent_dock.width())],
             )
             if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
-                self.settings.setValue("dock_height", self.bottom_dock.height())
+                area = self.dockWidgetArea(self.bottom_dock)
+                if area in (
+                    Qt.DockWidgetArea.LeftDockWidgetArea,
+                    Qt.DockWidgetArea.RightDockWidgetArea,
+                ):
+                    self.settings.setValue("dock_width", self.bottom_dock.width())
+                else:
+                    self.settings.setValue("dock_height", self.bottom_dock.height())
         if self.pack is not None:
             self.settings.setValue("last_pack", str(self.pack.path))
             self.settings.setValue(

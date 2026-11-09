@@ -334,7 +334,9 @@ separate **Frame** panel below the tabs.
   startup.
 * **Workbench** — a dockable bottom panel with six tabs. Drag its title bar to
   float it or move it to the left, right, top or bottom; drag an edge to resize
-  it. **Bars → Minimize/Maximize bottom bar** and
+  it. Dock it on the left or right to drag its splitter handle and change its
+  width; **Bars → Maximize workbench** keeps that side position and fills the
+  window width, and **Bars → Minimize workbench** collapses it to a side strip.
   **Bars → Move workbench** give the same controls without dragging. Sections are
   open/close boxes with a clear **▲ Collapse / ▼ Expand** switch, a title whose
   tooltip repeats the full name, and a separate subtitle:

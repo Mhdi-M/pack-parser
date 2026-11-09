@@ -111,9 +111,12 @@ Center tabs:
 Panels and Workbench (dockable):
   - The left column, the agent and the Workbench are docks. Drag a title bar to
     float it, move it to any edge, tabify it with another dock or drop it beside
-    the viewer; drag any edge to resize it. Bars > Move left/agent/workbench
-    offers the same choices. Bars > Minimize/Maximize bottom bar collapses or
-    fills the window. Dock positions and sizes are remembered.
+    the viewer; drag any edge to resize it. Dock the Workbench on the left or
+    right to drag its splitter handle and change its width. Bars > Move
+    left/agent/workbench offers the same choices. Bars > Minimize/Maximize
+    workbench collapses it to a tab strip or fills the window in its current
+    dock position (horizontally when docked on a side). Dock positions and sizes
+    are remembered.
   - Tabs can be dragged into any order in the viewer, left and Workbench bars.
     When a section becomes narrow, its labels show … and controls that no longer
     fit move into a … menu, so text and buttons never overlap.

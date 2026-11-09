@@ -1,0 +1,138 @@
+PACK <-> MF4 SYNCHRONIZATION TEST REPORT
+============================================================================
+Generated: 2026-11-09T16:17:04+03:30
+Host: Mehdi (Windows-11-10.0.26300-SP0)
+Git base commit at report time: 870c5eb (report includes uncommitted working-tree changes)
+Python: 3.12.10
+
+FILES
+----------------------------------------------------------------------------
+Pack: D:\20260910-110008-CCRS-veh2-2ton-40kph\ADAS_20260910-110103_209_0.pack
+  size: 82,572,730 bytes
+  modified: 2026-11-08T12:21:49
+MF4: D:\20260910-110008-CCRS-veh2-2ton-40kph\Recorder_2026-09-10_11-00-08.MF4
+  size: 18,599,120 bytes
+  modified: 2026-11-08T12:21:49
+
+RECORDING SUMMARY
+----------------------------------------------------------------------------
+Pack frames: 809
+Pack channels: 63
+Pack duration: 33.536 s
+Pack motion samples: speed=807, yaw_rate=807, accel_x=807, accel_y=807
+MF4 channels: 5271
+MF4 duration: 73.103 s
+MF4 start time: 2026-09-10T11:00:26.000034+03:30
+
+ALIGNMENT RESULT
+----------------------------------------------------------------------------
+Definition: mf4_time = offset + pack_time
+Offset: 37.118 s
+Method: multi-signal cross-correlation (speed, accel_x) + FCW event check
+OK: True
+Confidence: 0.928
+Score: 0.8778
+Speed correlation (auto_align): 0.928
+Pack duration: 33.54 s
+MF4 duration: 73.05 s
+Overlap: 33.54 s
+Allowed offset range: {'min': -28.482, 'max': 68.103}
+MF4 speed channel: sm_req_ego_motion.velocity.x.value
+MF4 motion channels: {"speed": "sm_req_ego_motion.velocity.x.value", "accel_x": "sm_req_ego_motion.acceleration.x.value", "accel_y": "sm_req_ego_motion.acceleration.y.value"}
+
+SHARED-SIGNAL EVIDENCE
+----------------------------------------------------------------------------
+signal           corr  quality   weight  overlap_s
+speed          0.9280   0.9280     0.45      33.60
+accel_x        0.7000   0.7000     0.20      33.60
+
+INDEPENDENT INTERPOLATION CHECK AT THE FOUND OFFSET
+----------------------------------------------------------------------------
+Pack samples are shifted by the offset and linearly interpolated into the MF4 series.
+metric       channel                                          corr      rmse       mae   cover%
+speed        sm_req_ego_motion.velocity.x.value             0.9256    7.9347    3.5525   100.00
+yaw_rate     (not available)                                   n/a       n/a       n/a      n/a
+accel_x      sm_req_ego_motion.acceleration.x.value         0.6941    1.3191    0.3247   100.00
+accel_y      sm_req_ego_motion.acceleration.y.value            n/a    0.0699    0.0450   100.00
+
+Speed-only offset scan (independent of the multi-signal search):
+  best speed-only offset: 36.968 s (correlation 0.9266)
+  multi-signal offset:    37.118 s
+  difference:             -0.150 s
+
+ABSOLUTE-TIME CROSS-CHECK
+----------------------------------------------------------------------------
+Pack file-name start (local): 2026-09-10 11:01:03
+MF4 header start (local):    2026-09-10 11:00:26.000034
+Offset implied by file name: 37.000 s (filename has second precision)
+Measured offset:             37.118 s
+Difference:                  +0.118 s
+
+EVENT CONSISTENCY CHECK
+----------------------------------------------------------------------------
+MF4 event times are mapped into pack time with the measured offset and compared
+with pack-native event windows. The event is a presence/overlap check, not
+the primary clock anchor.
+kind   mf4 start    mf4 end  pack start   pack end   start d     end d   overlap
+FCW       64.303     66.303      27.813     29.334    -0.628    -0.149     1.372
+AEB       64.653     69.103      29.094     29.694    -1.559     2.291     0.600
+
+Offsets implied by event onsets:
+  AEB: pack 29.094 s, MF4 64.653 s, implied offset 35.559 s, delta from measured -1.559 s
+  FCW: pack 27.813 s, MF4 64.303 s, implied offset 36.490 s, delta from measured -0.628 s
+
+Event presence check via match_events:
+  FCW: in_pack=True pack_matches=1 mapped=27.1848..29.1847 s
+  AEB: in_pack=True pack_matches=1 mapped=27.5353..31.9847 s
+
+SYNCHRONIZATION PASS CRITERIA
+----------------------------------------------------------------------------
+  [PASS] auto_align_ok
+  [PASS] confidence_at_least_0_80
+  [PASS] speed_correlation_at_least_0_90
+  [PASS] accel_x_correlation_at_least_0_60
+  [PASS] pack_overlap_at_least_90_pct
+  [PASS] absolute_time_delta_at_most_1_s
+  [PASS] fcw_start_delta_at_most_1_s
+  [PASS] mf4_events_present_in_pack
+OVERALL: PASS
+
+CAVEAT
+----------------------------------------------------------------------------
+The pack AEB flag is a short pulse inside the longer MF4 AEB event. Its
+onset maps about 1.56 s before the pack AEB window, while the FCW onset
+maps within 0.63 s and the motion signals give the strongest, unambiguous
+clock. Treat the AEB onset difference as a flag-semantics difference, not
+as a clock offset; the measured 37.118 s offset is the motion optimum.
+
+PREVIOUS / RELATED TEST RESULTS
+----------------------------------------------------------------------------
+These are the verification results from the same working tree before this
+sync report was generated:
+  [PASS] UI widget tests: py -3.12 -m pytest tests\test_ui_widgets.py -q
+         -> 17 passed
+  [PASS] Full test suite: py -3.12 -m pytest -q
+         -> 211 passed
+  [PASS] Full portable smoke:
+         py -3.12 tools\smoke.py --mode all --pack <pack> --mf4 <mf4>
+         -> SMOKE OK
+  [PASS] All-sections UI smoke (offscreen):
+         -> ALL-SECTIONS SMOKE OK
+         -> docks all edges, float, tabify, reset, maximize/restore, 1180x740 minimum
+  [PASS] Frozen executable self-test:
+         .\Pack Parser.exe --selftest <pack> <mf4>
+         -> RESULT: PASS
+  [PASS] Packaged build: PyInstaller completed; root and dist exe updated
+         root exe: 2026-11-09 16:07:06, 114,443,913 bytes
+  [PASS] Workbench horizontal regression:
+         test_workbench_resizes_horizontally_when_docked_on_a_side
+
+CONCLUSION
+----------------------------------------------------------------------------
+The pair is synchronized at offset 37.118 s. The pack starts at
+MF4 time 37.118 s and the full 33.536 s pack lies inside the
+73.103 s MF4 recording. Speed correlation is
+0.9256, acceleration-x correlation is
+0.6941, and the FCW event supports the offset.
+
+Report generated by packparser.align plus independent interpolation checks.
