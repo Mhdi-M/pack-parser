@@ -76,6 +76,9 @@ class Pack:
     _meta_fields: list | None = None
     _frame_channels: dict[int, dict[str, ChannelSample]] = field(default_factory=dict)
     _objects: dict[int, list[PackBox]] = field(default_factory=dict)
+    _lanes: dict[int, list[dict]] = field(default_factory=dict)
+    _ego: dict[int, dict] = field(default_factory=dict)
+    _events: dict[int, dict[str, bool]] = field(default_factory=dict)
     _event_counts: dict[str, int] | None = None
     _source_size: tuple[float, float] | None = None
     _stop_distance: dict | None = None
@@ -296,9 +299,14 @@ class Pack:
         return size
 
     def lanes_at(self, index: int) -> list[dict]:
-        return channel_data.lanes_from_channels(
+        cached = self._lanes.get(index)
+        if cached is not None:
+            return cached
+        lanes = channel_data.lanes_from_channels(
             self.channels_at(index), self.source_image_size()
         )
+        self._lanes[index] = lanes
+        return lanes
 
     def camera_projection_at(self, index: int) -> dict:
         """Ground-plane -> camera-preview homography plus fit diagnostics.
@@ -326,6 +334,8 @@ class Pack:
                     self.channels_at(older), size
                 )
                 if older_info.get("homography") is not None:
+                    self._homography_info[older] = dict(older_info)
+                    self._homography[older] = older_info.get("homography")
                     info = dict(older_info)
                     info["fallback_frames"] = distance
                     break
@@ -338,10 +348,20 @@ class Pack:
         return self.camera_projection_at(index).get("homography")
 
     def ego_at(self, index: int) -> dict:
-        return channel_data.ego_from_channels(self.channels_at(index))
+        cached = self._ego.get(index)
+        if cached is not None:
+            return cached
+        ego = channel_data.ego_from_channels(self.channels_at(index))
+        self._ego[index] = ego
+        return ego
 
     def events_at(self, index: int) -> dict[str, bool]:
-        return channel_data.events_from_channels(self.channels_at(index))
+        cached = self._events.get(index)
+        if cached is not None:
+            return cached
+        active = channel_data.events_from_channels(self.channels_at(index))
+        self._events[index] = active
+        return active
 
     def event_counts(self) -> dict[str, int]:
         """How many frames each pack-native event flag is active on."""

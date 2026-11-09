@@ -47,6 +47,7 @@ class EventsPanel(QWidget):
         super().__init__(parent)
         self.pack: Pack | None = None
         self.recording: MdfRecording | None = None
+        self._last_sync_warning = ""
         self.events: list[Event] = []
         self._frames: dict[int, int] = {}
         self._offset = 0.0
@@ -347,8 +348,16 @@ class EventsPanel(QWidget):
 
     # -- api ---------------------------------------------------------------
 
+    def _notify(self, kind: str, title: str, message: str) -> None:
+        try:
+            notifier = self.window().notifications
+        except (AttributeError, RuntimeError):
+            return
+        notifier.show_message(kind, title, message)
+
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
+        self._last_sync_warning = ""
         self.spin_align.setValue(0.0)
         self.btn_auto_align.setEnabled(self.recording is not None and pack is not None)
         self._refresh_evidence()
@@ -394,6 +403,7 @@ class EventsPanel(QWidget):
         self.sync = dict(result) if result else None
         self.btn_sync_details.setEnabled(bool(self.sync))
         if not self.sync:
+            self._last_sync_warning = ""
             self.sync_status.setText("Sync: not checked")
             self.sync_status.setStyleSheet("")
             self.sync_status.setToolTip(
@@ -478,14 +488,20 @@ class EventsPanel(QWidget):
                 f"you moved the offset by {current - offset:+.2f} s after auto-align",
             )
         self.sync_status.setToolTip("\n".join(tooltip_lines))
-        if warnings:
-            self.sync_warning.setText("⚠ " + "  ·  ".join(warnings[:3]))
-            self.sync_warning.setToolTip("\n".join(warnings))
-            self.sync_warning.setStyleSheet("color: #e3b341;")
-            self.sync_warning.setVisible(True)
-        else:
-            self.sync_warning.setText("")
-            self.sync_warning.setVisible(False)
+        # Warnings belong in the News box, never painted between the event
+        # controls and the table.
+        self.sync_warning.setText("")
+        self.sync_warning.setVisible(False)
+        signature = "\n".join(warnings)
+        if signature and signature != self._last_sync_warning:
+            self._last_sync_warning = signature
+            self._notify(
+                "warning",
+                "Clock synchronisation",
+                "  ·  ".join(warnings[:4]),
+            )
+        elif not signature:
+            self._last_sync_warning = ""
 
     def _show_sync_details(self) -> None:
         if not self.sync:

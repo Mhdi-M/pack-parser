@@ -38,6 +38,8 @@ PAGES = (
 
 
 class SplitPane(QFrame):
+    pageChanged = Signal(str)
+
     def __init__(self, widgets: dict[str, QWidget], page: str, parent=None):
         super().__init__(parent)
         self.setObjectName("panel")
@@ -76,11 +78,13 @@ class SplitPane(QFrame):
 
     def _changed(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
+        self.pageChanged.emit(self.page())
 
 
 class SplitView(QWidget):
     objectSelected = Signal(int)
     egoSourceChanged = Signal(str)
+    speedHudMoved = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,6 +97,7 @@ class SplitView(QWidget):
         self.offset = 0.0
         self.ego_source = "pack"
         self._pages = []
+        self._last_scene: dict | None = None
         panes = []
         for _ in range(2):
             widgets = {
@@ -105,6 +110,7 @@ class SplitView(QWidget):
                 "odometry": OdometryPanel(),
             }
             widgets["camera"].objectClicked.connect(self.objectSelected)
+            widgets["camera"].speedHudMoved.connect(self.speedHudMoved)
             widgets["bev"].objectClicked.connect(self.objectSelected)
             widgets["3d"].objectClicked.connect(self.objectSelected)
             widgets["objects"].objectActivated.connect(self.objectSelected)
@@ -149,6 +155,8 @@ class SplitView(QWidget):
         lay.addLayout(head)
         lay.addWidget(self.splitter, 1)
         self.panes = panes
+        left.pageChanged.connect(lambda _page: self._refresh_pane(0))
+        right.pageChanged.connect(lambda _page: self._refresh_pane(1))
 
     # -- data ---------------------------------------------------------------
 
@@ -213,36 +221,91 @@ class SplitView(QWidget):
         selected: int | None = None,
         projection: dict | None = None,
     ) -> None:
-        hidden = set(hidden or ())
-        for widgets in self._pages:
+        self._last_scene = {
+            "image": image,
+            "boxes": boxes,
+            "lanes": lanes,
+            "ego": ego,
+            "homography": homography,
+            "source_size": source_size,
+            "t": t,
+            "active": active,
+            "margins": margins,
+            "index": index,
+            "trails": trails or {},
+            "ages": ages or {},
+            "plot_time": plot_time,
+            "hidden": set(hidden or ()),
+            "selected": selected,
+            "projection": projection,
+        }
+        for pane_index in range(len(self.panes)):
+            self._refresh_pane(pane_index)
+
+    def _refresh_pane(self, pane_index: int) -> None:
+        """Refresh only the page the user can actually see in this pane.
+
+        Updating all seven hidden widgets in both panes on every frame was the
+        reason split view dropped frames: two hidden CAN tables and two plot
+        canvases were rebuilt even though only camera + plots were visible.
+        """
+        scene = self._last_scene
+        if scene is None or not (0 <= pane_index < len(self.panes)):
+            return
+        page = self.panes[pane_index].page()
+        widgets = self._pages[pane_index]
+        if page == "camera":
             camera = widgets["camera"]
-            if image:
-                camera.set_jpeg(image)
+            if scene["image"]:
+                camera.set_jpeg(scene["image"])
             else:
                 camera.clear()
-            camera.set_boxes(boxes)
-            camera.set_lanes(lanes, homography, source_size, projection)
-            camera.set_ego(ego)
-            camera.set_hidden(hidden)
-            camera.set_selected(selected)
+            camera.set_boxes(scene["boxes"])
+            camera.set_lanes(
+                scene["lanes"], scene["homography"], scene["source_size"],
+                scene["projection"],
+            )
+            camera.set_ego(scene["ego"])
+            camera.set_hidden(scene["hidden"])
+            camera.set_selected(scene["selected"])
+        elif page == "objects":
+            table = widgets["objects"]
+            table.set_objects(scene["boxes"], scene["ages"])
+            table.set_hidden(scene["hidden"])
+            table.select_object(scene["selected"])
+        elif page in ("bev", "3d"):
+            view = widgets[page]
+            view.set_scene(
+                scene["boxes"], scene["t"], lanes=scene["lanes"],
+                ego=scene["ego"], margins=scene["margins"],
+                active=scene["active"],
+            )
+            view.set_trails(scene["trails"])
+            view.set_hidden(scene["hidden"])
+            view.set_selected(scene["selected"])
+        elif page == "can":
+            widgets["can"].set_frame(scene["index"])
+        elif page == "odometry":
+            widgets["odometry"].set_frame(scene["index"])
+        elif page == "plots":
+            widgets["plots"].set_time(scene["plot_time"])
 
-            widgets["objects"].set_objects(boxes, ages or {})
-            widgets["objects"].set_hidden(hidden)
-            widgets["objects"].select_object(selected)
+    def needs_image(self) -> bool:
+        return any(pane.page() == "camera" for pane in getattr(self, "panes", []))
 
-            for key in ("bev", "3d"):
-                view = widgets[key]
-                view.set_scene(boxes, t, lanes=lanes, ego=ego,
-                               margins=margins, active=active)
-                view.set_trails(trails or {})
-                view.set_hidden(hidden)
-                view.set_selected(selected)
+    def needs_object_data(self) -> bool:
+        return any(
+            pane.page() in ("objects", "bev", "3d")
+            for pane in getattr(self, "panes", [])
+        )
 
-            widgets["can"].set_frame(index)
-            widgets["odometry"].set_frame(index)
-            widgets["plots"].set_time(plot_time)
+    def set_speed_hud(self, nx: float, ny: float) -> None:
+        """Move the live speed badge in both split camera panes."""
+        for widgets in self._pages:
+            widgets["camera"].set_speed_hud(nx, ny)
 
     def clear(self) -> None:
+        self._last_scene = None
         for widgets in self._pages:
             widgets["camera"].clear()
             widgets["bev"].clear()

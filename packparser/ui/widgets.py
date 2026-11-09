@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QTextEdit,
     QToolTip,
     QVBoxLayout,
@@ -456,15 +457,196 @@ class NotificationCenter(QWidget):
         self.raise_()
 
 
+class NewsPanel(QWidget):
+    """Scrollable in-dock message log used for every warning and notice.
+
+    The old floating notification stack covered camera labels, tables and the
+    bottom sections.  Keeping messages in their own tab means a warning can
+    never paint over working content, while the unread count still makes a new
+    message obvious.
+    """
+
+    unreadChanged = Signal(int)
+
+    _KINDS = {
+        "info": ("Notice", "#4da3ff"),
+        "success": ("Done", "#3fb950"),
+        "warning": ("Warning", "#e3b341"),
+        "error": ("Error", "#ff5d52"),
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("newsPanel")
+        self._cards: list[QFrame] = []
+        self._unread = 0
+
+        head = QHBoxLayout()
+        head.setContentsMargins(10, 8, 10, 4)
+        head.setSpacing(9)
+        title = QLabel("News")
+        title.setObjectName("sectionTitle")
+        hint = QLabel("Warnings, errors and notices stay here until you clear them.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        self.btn_clear = QPushButton("Clear all")
+        self.btn_clear.setObjectName("toolbar")
+        self.btn_clear.setToolTip("Remove every message from the news box")
+        self.btn_clear.clicked.connect(self.clear_all)
+        head.addWidget(title)
+        head.addWidget(hint, 1)
+        head.addWidget(self.btn_clear)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._list = QWidget()
+        self._lay = QVBoxLayout(self._list)
+        self._lay.setContentsMargins(10, 4, 10, 12)
+        self._lay.setSpacing(8)
+        self._empty = QLabel(
+            "No messages yet. Warnings and activity notices appear here instead "
+            "of covering the camera, tables or sections."
+        )
+        self._empty.setObjectName("muted")
+        self._empty.setWordWrap(True)
+        self._lay.addWidget(self._empty)
+        self._lay.addStretch(1)
+        self.scroll.setWidget(self._list)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addLayout(head)
+        lay.addWidget(self.scroll, 1)
+
+    def show_message(
+        self,
+        kind: str,
+        title: str,
+        message: str = "",
+        timeout_ms: int | None = None,
+    ) -> None:
+        del timeout_ms  # messages stay until dismissed or cleared
+        kind = kind if kind in self._KINDS else "info"
+        default_title, colour = self._KINDS[kind]
+        title = str(title or default_title)
+        message = str(message or "").strip()
+
+        card = QFrame()
+        card.setObjectName("newsCard")
+        card.setProperty("kind", kind)
+        card.setStyleSheet(self._card_style(colour))
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(12, 8, 9, 10)
+        outer.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        badge = QLabel(default_title.upper())
+        badge.setObjectName("noticeBadge")
+        badge.setStyleSheet(
+            f"color: {colour}; font-size: 10.5px; font-weight: 800;"
+            " letter-spacing: 1px;"
+        )
+        top.addWidget(badge, 1)
+        close = QPushButton("×")
+        close.setObjectName("noticeClose")
+        close.setFixedSize(24, 24)
+        close.setToolTip("Dismiss this message")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.clicked.connect(lambda _=False, c=card: self.dismiss(c))
+        top.addWidget(close, 0)
+        outer.addLayout(top)
+
+        heading = QLabel(title)
+        heading.setObjectName("noticeTitle")
+        heading.setWordWrap(True)
+        outer.addWidget(heading)
+
+        if message:
+            body = QLabel(message)
+            body.setObjectName("noticeBody")
+            body.setWordWrap(True)
+            body.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.LinksAccessibleByMouse
+            )
+            outer.addWidget(body)
+
+        self._empty.hide()
+        self._lay.insertWidget(0, card)
+        self._cards.insert(0, card)
+        self._unread += 1
+        self.unreadChanged.emit(self._unread)
+        QTimer.singleShot(0, self._scroll_to_top)
+
+    def _scroll_to_top(self) -> None:
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.minimum())
+
+    def _card_style(self, colour: str) -> str:
+        return (
+            "QFrame#newsCard {"
+            f" background: {theme.PANEL};"
+            f" border: 1px solid {colour}; border-left: 4px solid {colour};"
+            " border-radius: 8px; }"
+            " QLabel { background: transparent; }"
+            " QLabel#noticeTitle { font-size: 14.5px; font-weight: 750;"
+            " color: #f2f6fb; }"
+            " QLabel#noticeBody { color: #c2ccd8; font-size: 13.5px; }"
+            " QPushButton#noticeClose { background: transparent; border: none;"
+            " color: #9aa7b7; font-size: 18px; font-weight: 700; padding: 0;"
+            " min-height: 0; }"
+            " QPushButton#noticeClose:hover { color: #ffffff;"
+            " background: rgba(255,255,255,0.10); border-radius: 12px; }"
+        )
+
+    def dismiss(self, card: QFrame) -> None:
+        if card not in self._cards:
+            return
+        self._cards.remove(card)
+        self._lay.removeWidget(card)
+        card.hide()
+        card.deleteLater()
+        if not self._cards:
+            self._empty.show()
+
+    def clear_all(self) -> None:
+        for card in list(self._cards):
+            self.dismiss(card)
+        self._unread = 0
+        self.unreadChanged.emit(0)
+
+    def count(self) -> int:
+        return len(self._cards)
+
+    def unread_count(self) -> int:
+        return self._unread
+
+    def mark_read(self) -> None:
+        if self._unread:
+            self._unread = 0
+            self.unreadChanged.emit(0)
+
+    def reposition(self) -> None:
+        """Compatibility with the old floating centre; nothing to reposition."""
+        return
+
+
 _ROUTING = {"installed": False}
 
 
 def install_message_routing(window) -> bool:
-    """Route information/warning/error dialogs to the window notification centre.
+    """Route information/warning/error dialogs to the window's News box.
 
     File pickers and confirmation questions stay modal; only the one-button
-    message boxes are converted.  This keeps every panel's feedback in the same
-    bottom-right place without editing each caller.
+    message boxes are converted. This keeps every panel's feedback inside the
+    scrollable News tab instead of painting it over the camera or tables.
     """
     if _ROUTING.get("installed"):
         return True

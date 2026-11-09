@@ -121,6 +121,67 @@ class WidgetTests(unittest.TestCase):
             self.assertEqual("AEB triggered at 64.3 s", target.read_text())
             self.assertIn("Saved", note.status.text())
 
+    def test_news_box_collects_messages_without_floating_overlay(self):
+        window = MainWindow()
+        window.stack.setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        window.news_panel.show_message(
+            "warning", "Test warning", "This must stay inside the News tab"
+        )
+        self.assertEqual(1, window.news_panel.count())
+        self.assertEqual("News (1)", window.bottom.tabText(5))
+        window.bottom.setCurrentWidget(window.news_panel)
+        self.app.processEvents()
+        self.assertEqual("News", window.bottom.tabText(5))
+        window.news_panel.clear_all()
+        self.assertEqual(0, window.news_panel.count())
+        window.close()
+
+    def test_workbench_dock_moves_floats_and_minimizes(self):
+        window = MainWindow()
+        window.stack.setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.bottom_dock.isVisible())
+        window._move_bottom("left")
+        self.app.processEvents()
+        self.assertEqual(
+            "LeftDockWidgetArea",
+            window.dockWidgetArea(window.bottom_dock).name,
+        )
+        window._move_bottom("float")
+        self.app.processEvents()
+        self.assertTrue(window.bottom_dock.isFloating())
+        window._move_bottom("bottom")
+        self.app.processEvents()
+        self.assertFalse(window.bottom_dock.isFloating())
+        self.assertEqual(
+            "BottomDockWidgetArea",
+            window.dockWidgetArea(window.bottom_dock).name,
+        )
+        window._minimize_bottom()
+        self.app.processEvents()
+        self.assertLessEqual(window.bottom.maximumHeight(), 60)
+        window._restore_layout()
+        self.app.processEvents()
+        self.assertEqual(170, window.bottom.minimumHeight())
+        window.close()
+
+    def test_playback_rate_and_speed_hud_position(self):
+        window = MainWindow()
+        self.assertEqual(1.0, window.viewer.playback_rate())
+        window.viewer.set_playback_rate(2.0)
+        self.assertEqual(2.0, window.viewer.playback_rate())
+        self.assertEqual(20, window.viewer._playback_interval_ms())
+        window.viewer.set_speed_hud(0.2, 0.8)
+        self.assertAlmostEqual(0.2, window.viewer.canvas.speed_hud.x(), places=3)
+        self.assertAlmostEqual(0.8, window.viewer.canvas.speed_hud.y(), places=3)
+        window.viewer.canvas.set_speed_hud(-4, 9)
+        self.assertAlmostEqual(0.03, window.viewer.canvas.speed_hud.x(), places=3)
+        self.assertAlmostEqual(0.97, window.viewer.canvas.speed_hud.y(), places=3)
+        window.close()
+
     def test_main_window_bars_hide_minimize_maximize_and_reopen(self):
         window = MainWindow()
         window.stack.setCurrentIndex(1)
@@ -136,7 +197,7 @@ class WidgetTests(unittest.TestCase):
 
         window._minimize_bottom()
         self.app.processEvents()
-        self.assertLessEqual(window.bottom.maximumHeight(), 40)
+        self.assertLessEqual(window.bottom.maximumHeight(), 60)
 
         window._maximize_panel("bottom")
         self.app.processEvents()

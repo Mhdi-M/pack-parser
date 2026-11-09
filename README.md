@@ -27,19 +27,27 @@ writing. Full MF4 signal export now reads all channels in one `asammdf.select`
 pass and completes in seconds instead of minutes. A cross-check harness
 (`tools/matrix_client_crosscheck.py`) compares Pack Parser output with a Matrix
 Client export when a scriptable decoder is available; the current GUI-only
-client is reported as blocked instead of assuming a comparison.
+client is reported as blocked instead of assuming a comparison. This revision
+also makes the bottom workbench a movable/floatable dock, routes every warning
+into a scrollable **News** tab, adds 0.25×–4× timestamp-based playback and a
+draggable speed badge, and cuts split-view frame work to the visible pane only
+(see [`notes/performance.md`](notes/performance.md)).
 
 v0.10.1 focuses on a marketing-quality viewer and verifiable data. Every bar and
 tab can be hidden, reopened, minimized or maximized from the **Bars** menu, the
-corner **Bars** button or a right-click on any tab; the bottom Save data / Events
-/ Explain / Code / Note area is freely resizable. There is a new **Odometry**
-page (path, signed speed with R/D/N gear, acceleration) and a **Split** page with
-any two panels side by side. Camera, BEV and 3D now show coloured lane overlays,
-collision-free object labels and explicit zoom controls. Information, warnings
-and errors appear in a closable bottom-right notification stack. The Save data
-page exports camera, messages, objects, lanes, odometry, decoded channels, pack
-events, plot timelines and optional MF4 signals/geometry/events, each with a
-readable option and a manifest. **Compare**
+corner **Bars** button or a right-click on any tab. The bottom Save data /
+Events / Explain / Code / Note workbench is a real dock: drag its title bar to
+float it or move it to the left, right, top or bottom, and drag any edge to
+resize it. There is a new **Odometry** page (path, signed speed with R/D/N gear,
+acceleration) and a **Split** page with any two panels side by side. Camera, BEV
+and 3D show coloured lane overlays, collision-free object labels and explicit
+zoom controls; the live speed badge can be dragged anywhere on the camera and
+double-clicked to reset. Playback has 0.25×–4× speed choices and follows the
+pack frame timestamps at 1×. Information, warnings and errors stay in the
+scrollable **News** tab, so they never paint over the camera, tables or other
+sections. The Save data page exports camera, messages, objects, lanes, odometry,
+decoded channels, pack events, plot timelines and optional MF4
+signals/geometry/events, each with a readable option and a manifest. **Compare**
 now compares all available data in five tabs — **Packs**, **MF4**, **3D / BEV**,
 **Code** and **Data** — including a second MF4 recording, a side-by-side A/B
 scene and two versions of the connected code without asking for the GitLab token
@@ -185,6 +193,17 @@ Verify a build without a console:
 Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 ```
 
+Measure the packaged viewer loop (camera, BEV and both split combinations) and
+write a log with JSON rows:
+
+```powershell
+& "dist\Pack Parser.exe" --bench "D:\data\drive.pack" --log "$env:TEMP\pack-parser-bench.txt"
+Get-Content "$env:TEMP\pack-parser-bench.txt"        # RESULT: PASS
+```
+
+The current comparison is in [`notes/performance.md`](notes/performance.md), with
+the raw baseline, source and packaged logs beside it.
+
 `tools\make_icon.py` draws the icon with QPainter (multi-resolution `.ico`,
 16–256 px) and Pillow writes the Windows icon container.
 
@@ -206,8 +225,9 @@ Linux packaging can resume without cluttering the main project.
     image-space contours when the frame carries them (`cam_freespace` homography
     is the fallback), with per-side colours and a quality chip showing lane
     confidence plus homography residual; an amber chip marks a weak frame. A
-    centre guide shows the live speed magnitude plus R/D/N. Labels avoid
-    overlapping each other. The **Labels** switch chooses all labels, the
+    live speed badge shows the magnitude plus R/D/N on a movable dashed guide;
+    drag the badge horizontally/vertically, or double-click it to reset. Labels
+    avoid overlapping each other. The **Labels** switch chooses all labels, the
     nearest eight, or only the selected object across Camera, BEV, 3D and Split;
     **Ego** chooses pack odometry or MF4 motion (pack gear/direction remains
     authoritative). The **Boxes ON/OFF** switch above the tabs shows or hides
@@ -218,8 +238,8 @@ Linux packaging can resume without cluttering the main project.
     switches. If the clock offset puts an event outside the pack window, a
     coloured edge marker and a warning keep it visible instead of silently
     hiding it. **Frame** is a separate box with a frame number spin box (up/down
-    arrows), previous/next, play and the scrubber, so frame seeking never
-    competes with the timeline;
+    arrows), previous/next, play, a 0.25×–4× playback-speed selector and the
+    scrubber, so frame seeking never competes with the timeline;
   * **CAN** — every decoded pack channel for this frame (speed, yaw, yaw rate,
     odometry, objects, lanes, flags) as `channel / field / value`; filter, select
     rows and **Save CSV…** (with nothing selected, every shown row is written);
@@ -298,9 +318,12 @@ separate **Frame** panel below the tabs.
   calculate statistics; write reports, CSV, JPEG and event folders. A remembered
   key (only when **Remember key on this PC** is ticked) connects automatically at
   startup.
-* **Bottom** — five tabs. Sections are open/close boxes with a clear
-  **▲ Collapse / ▼ Expand** switch, a title whose tooltip repeats the full name,
-  and a separate subtitle:
+* **Workbench** — a dockable bottom panel with six tabs. Drag its title bar to
+  float it or move it to the left, right, top or bottom; drag an edge to resize
+  it. **Bars → Minimize/Maximize bottom bar** and
+  **Bars → Move workbench** give the same controls without dragging. Sections are
+  open/close boxes with a clear **▲ Collapse / ▼ Expand** switch, a title whose
+  tooltip repeats the full name, and a separate subtitle:
   * **Save data** — **1 · What to save** and **2 · Which frames** are two
     independent open/close boxes, then **Save data…**, **Open folder** and
     **Cancel** in one centered row, with a live summary under the title.
@@ -349,13 +372,19 @@ separate **Frame** panel below the tabs.
     **Browse…**, then **Save**; **Load** reads an existing note back.
     **Insert data paths** appends the current pack, MF4 and code versions. The
     default path is `<pack>.notes.md` beside the recording;
+  * **News** — a scrollable log for every information, success, warning and
+    error message. Large-export and clock-sync warnings also land here instead
+    of painting over the camera, tables or section titles. The tab shows an
+    unread count; opening it marks the messages read, and **Clear all** removes
+    them.
 
 * **Panels** — the left column, the viewer and the agent are one draggable
-  splitter; the bottom dock is a second one. Sizes are remembered between
-  sessions, and minimum widths keep every section usable down to 1180x740. The
-  **Bars** menu (also available as a corner button on each tab bar) hides and
-  reopens any panel or tab, minimizes or maximizes the bottom bar, and restores
-  the previous layout; right-clicking any tab offers the same actions.
+  splitter; the workbench is a dock that can float or move to any edge. Sizes and
+  the workbench height are remembered between sessions, and minimum widths keep
+  every section usable down to 1180x740. The **Bars** menu (also available as a
+  corner button on each tab bar) hides and reopens any panel or tab, minimizes or
+  maximizes the bottom bar, moves the workbench, and restores the previous
+  layout; right-clicking any tab offers the same actions.
 
 The pack scan is cached in the per-user cache directory, keyed by absolute path,
 size and modification time. The first open of the 82 MB reference pack takes
@@ -793,7 +822,7 @@ packparser/
   ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots,
                    events, code link, explain, agent)
 guide.txt          user guide: install, use, plots, code link, API setup
-launcher.py        entry point of the packaged app (+ --selftest)
+launcher.py        entry point of the packaged app (+ --selftest, --bench)
 Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
 tools/make_icon.py draws packparser/resources/pack-parser.ico

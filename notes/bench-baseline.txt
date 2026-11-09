@@ -1,0 +1,27 @@
+Pack Parser GUI benchmark (baseline HEAD 4349588)
+pack: D:\20260910-110008-CCRS-veh2-2ton-40kph\ADAS_20260910-110103_209_0.pack
+frames: 809
+python: 3.12.10
+[
+  {
+    "scenario": "camera",
+    "frames": 40,
+    "ms_per_frame": 188.868
+  },
+  {
+    "scenario": "bev",
+    "frames": 40,
+    "ms_per_frame": 149.614
+  },
+  {
+    "scenario": "split camera + plots",
+    "frames": 40,
+    "ms_per_frame": 155.078
+  },
+  {
+    "scenario": "split camera + camera",
+    "frames": 40,
+    "ms_per_frame": 153.553
+  }
+]
+RESULT: PASS

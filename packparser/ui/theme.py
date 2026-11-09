@@ -22,12 +22,26 @@ QWidget {{
     background: {BG};
     color: {TEXT};
     font-family: "Segoe UI", "Inter", "Noto Sans", sans-serif;
-    font-size: 13.5px;
+    font-size: 14.5px;
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget#notificationCenter {{ background: transparent; }}
+QWidget#newsPanel {{ background: {PANEL}; }}
 QLabel, QCheckBox, QRadioButton, QGroupBox {{ background: transparent; }}
 QLabel {{ padding: 1px 0; }}
+QDockWidget#workbenchDock {{ color: {TEXT}; font-weight: 700; }}
+QDockWidget#workbenchDock::title {{
+    background: {PANEL_ALT};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 7px 11px;
+    text-align: left;
+}}
+QDockWidget#workbenchDock::close-button {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+}}
 QFrame#panel {{
     background: {PANEL};
     border: 1px solid {BORDER};
@@ -53,7 +67,7 @@ QFrame#boxHeader {{
 QFrame#boxBody {{ background: transparent; border: none; }}
 QFrame#boxHeader QLabel {{ background: transparent; }}
 QFrame#boxRule {{ color: {BORDER}; background: {BORDER}; max-height: 1px; }}
-QLabel#boxTitle {{ font-size: 14px; font-weight: 750; color: {TEXT}; }}
+QLabel#boxTitle {{ font-size: 15px; font-weight: 750; color: {TEXT}; }}
 QPushButton#boxSwitch {{
     min-height: 22px;
     padding: 3px 11px;
@@ -79,8 +93,8 @@ QPushButton#switchChip:checked {{
 QPushButton#switchChip:hover {{ border-color: {ACCENT}; }}
 QLabel#title {{ font-size: 27px; font-weight: 650; }}
 QLabel#subtitle, QLabel#muted {{ color: {MUTED}; }}
-QLabel#sectionTitle {{ font-size: 15px; font-weight: 700; color: {TEXT};
-    padding: 4px 0 6px 0; }}
+QLabel#sectionTitle {{ font-size: 16.5px; font-weight: 700; color: {TEXT};
+    padding: 4px 0 7px 0; }}
 QPushButton {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #2d3848, stop:1 #202832);
@@ -162,7 +176,7 @@ QTreeWidget, QTreeView, QListWidget, QTableWidget, QTextBrowser {{
     selection-background-color: #2f4f74;
 }}
 QTreeWidget::item, QListWidget::item, QTableWidget::item {{
-    padding: 3px 4px;
+    padding: 5px 6px;
 }}
 QTreeWidget::item:selected, QListWidget::item:selected, QTableWidget::item:selected {{
     background: #2f4f74;
@@ -191,7 +205,8 @@ QGroupBox::title {{
     color: {TEXT};
     font-weight: 650;
 }}
-QCheckBox {{ spacing: 7px; }}
+QCheckBox, QRadioButton {{ spacing: 9px; padding: 1px 0; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 17px; height: 17px; }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; border-radius: 7px; }}
 QTabBar::tab {{
     background: {PANEL};

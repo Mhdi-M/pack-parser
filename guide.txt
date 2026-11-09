@@ -60,13 +60,18 @@ Center tabs:
     labels are elided; the Labels switch chooses all labels, the nearest eight,
     or only the selected object for Camera, BEV, 3D and Split. The Ego switch
     chooses pack odometry or MF4 motion; pack gear/direction stays authoritative.
-    The Boxes ON/OFF switch above the tabs shows or hides every box.
+    The Boxes ON/OFF switch above the tabs shows or hides every box. The live
+    speed badge sits on a dashed guide: drag the badge to move the line
+    horizontally and vertically, or double-click it to reset. Its position is
+    shared by Split camera panes and remembered between sessions.
     Timeline and Frame are separate boxes below the tabs. Timeline shows speed,
     AEB/FCW/LDW lanes, translucent event bands and the playhead; click or drag
     it to seek. Its Speed ON/OFF and Events ON/OFF switches hide either layer
     without moving the playhead. Events outside the current clock window keep a
     coloured edge marker. Frame has its own frame-number up/down control,
-    previous/next, play and scrubber, so it never competes with the timeline.
+    previous/next, play, a 0.25x-4x playback-speed selector and scrubber, so it
+    never competes with the timeline. At 1x replay follows the pack frame
+    timestamps, so it matches the real recording speed.
   - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
     objects, lanes, flags), with filtering.
   - Objects: object table, selection and hide/show.
@@ -93,9 +98,16 @@ Center tabs:
     a highlighted recent trail. Ego source selects pack odometry or MF4 motion;
     pack position, gear and direction remain authoritative.
   - Split: any two viewer panels side by side (camera + plots, camera + CAN,
-    BEV + 3D, and the rest), with independent zoom and Swap panes.
+    BEV + 3D, and the rest), with independent zoom and Swap panes. Only the
+    visible pane and page refresh each frame, so split view stays smooth; the
+    same optimization keeps hidden tabs from decoding images or rebuilding
+    tables in the background.
 
-Bottom dock:
+Workbench (dockable bottom panel):
+  - Drag the Workbench title bar to float it or move it to the left, right, top
+    or bottom; drag any edge to resize it. Bars > Move workbench has the same
+    choices, and Bars > Minimize/Maximize bottom bar collapses or fills the
+    window. The dock height is remembered.
   - Sections are open/close boxes with a title, subtitle and ▲ Collapse / ▼
     Expand switch. Opening or closing one does not select, seek or change
     another. Hovering a narrow table cell shows the full signal name.
@@ -125,15 +137,17 @@ Bottom dock:
   - Note: a free-form editor. Write anything, choose a path with Browse or type
     one, then Save. Load opens an existing note; Insert data paths appends the
     current pack, MF4 and code versions. The default is <pack>.notes.md.
+  - News: every information, success, warning and error message, including
+    large-export and clock-sync warnings, stays in this scrollable box instead
+    of covering the camera, tables or section titles. The tab shows an unread
+    count; opening it marks messages read, and Clear all removes them.
 
 Every bar and tab can be hidden, reopened, minimized or maximized with the Bars
 menu, the corner Bars button on a tab bar, or a right-click on any tab. The
-bottom Save data / Events / Explain / Code / Note area is freely resizable.
-Information, warnings and errors appear in a closable stack at the bottom right;
-file pickers and confirmations stay modal. Restore layout returns every panel to
-its previous size. Pack/MF4 reads, GitLab
-downloads and code comparisons keep a rotating blue/white SWM card on screen
-until they finish.
+Workbench can float or dock on any edge and is freely resizable. File pickers
+and confirmations stay modal. Restore layout returns every panel to its previous
+size. Pack/MF4 reads, GitLab downloads and code comparisons keep a rotating
+blue/white SWM card on screen until they finish.
 
 Right side:
   - Agent: your own OpenAI-compatible assistant with tools over the open pack,

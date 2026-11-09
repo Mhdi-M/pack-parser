@@ -127,6 +127,7 @@ class ImageCanvas(QWidget):
     """Zoomable / pannable camera image with pack bounding boxes on top."""
 
     objectClicked = Signal(int)
+    speedHudMoved = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -153,6 +154,13 @@ class ImageCanvas(QWidget):
         self._s = 1.0
         self._ox = 0.0
         self._oy = 0.0
+        self.speed_hud = QPointF(0.5, 0.5)
+        self._hud_rect = QRectF()
+        self._hud_drag = False
+        self.setToolTip(
+            "Drag elsewhere to pan; drag the live speed badge to move the speed "
+            "line horizontally and vertically. Double-click the badge to reset."
+        )
 
     # -- api ---------------------------------------------------------------
 
@@ -167,6 +175,8 @@ class ImageCanvas(QWidget):
         self.projection = {}
         self.ego = {}
         self._hit = []
+        self._hud_rect = QRectF()
+        self._hud_drag = False
         self.update()
 
     def set_jpeg(self, data: bytes) -> bool:
@@ -209,6 +219,21 @@ class ImageCanvas(QWidget):
     def set_selected(self, object_id: int | None) -> None:
         self.selected_id = object_id
         self.update()
+
+    def set_speed_hud(self, nx: float, ny: float) -> None:
+        """Place the live speed badge at a normalised image position."""
+        try:
+            self.speed_hud = QPointF(
+                max(0.03, min(0.97, float(nx))),
+                max(0.03, min(0.97, float(ny))),
+            )
+        except (TypeError, ValueError):
+            self.speed_hud = QPointF(0.5, 0.5)
+        self.update()
+
+    def reset_speed_hud(self) -> None:
+        self.set_speed_hud(0.5, 0.5)
+        self.speedHudMoved.emit(0.5, 0.5)
 
     def fit(self) -> None:
         self._fit = True
@@ -301,7 +326,8 @@ class ImageCanvas(QWidget):
             return
         iw = self._pix.width() * s
         ih = self._pix.height() * s
-        cx = ox + iw / 2
+        cx = ox + iw * self.speed_hud.x()
+        cy = oy + ih * self.speed_hud.y()
         p.save()
         p.setClipRect(QRectF(ox, oy, iw, ih))
         guide = QColor(theme.ACCENT)
@@ -323,7 +349,16 @@ class ImageCanvas(QWidget):
         metrics = QFontMetrics(font)
         width = metrics.horizontalAdvance(text) + 22
         height = metrics.height() + 12
-        rect = QRectF(cx - width / 2, oy + ih / 2 - height / 2, width, height)
+        rect = QRectF(cx - width / 2, cy - height / 2, width, height)
+        if rect.left() < ox + 2:
+            rect.moveLeft(ox + 2)
+        if rect.right() > ox + iw - 2:
+            rect.moveLeft(ox + iw - width - 2)
+        if rect.top() < oy + 2:
+            rect.moveTop(oy + 2)
+        if rect.bottom() > oy + ih - 2:
+            rect.moveTop(oy + ih - height - 2)
+        self._hud_rect = QRectF(rect)
         p.setPen(QPen(QColor(theme.ACCENT), 1.2))
         p.setBrush(QColor(9, 15, 24, 225))
         p.drawRoundedRect(rect, 8.0, 8.0)
@@ -355,8 +390,12 @@ class ImageCanvas(QWidget):
             quality_text = f"lanes {len(self.lanes)}"
             if confidence is not None:
                 quality_text += f"  conf {confidence:.2f}"
-            quality_text += "  H n/a"
-            warning = True
+            if self.projection.get("reason") == "image contours":
+                quality_text += "  detector px"
+                warning = confidence is not None and confidence < 0.55
+            else:
+                quality_text += "  H n/a"
+                warning = True
         else:
             quality_text = f"lanes {len(self.lanes)}"
             if confidence is not None:
@@ -465,11 +504,29 @@ class ImageCanvas(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._hud_rect.contains(event.position()):
+                self._hud_drag = True
+                self._drag_from = None
+                self._press_at = None
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+                event.accept()
+                return
             self._drag_from = event.position()
             self._press_at = event.position()
             self._dragged = False
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._hud_drag:
+            if self._pix is not None and self._s > 0:
+                iw = self._pix.width() * self._s
+                ih = self._pix.height() * self._s
+                if iw > 0 and ih > 0:
+                    nx = (event.position().x() - self._ox) / iw
+                    ny = (event.position().y() - self._oy) / ih
+                    self.set_speed_hud(nx, ny)
+                    self.speedHudMoved.emit(self.speed_hud.x(), self.speed_hud.y())
+            event.accept()
+            return
         if self._drag_from is not None:
             if self._press_at is not None:
                 delta = event.position() - self._press_at
@@ -479,8 +536,18 @@ class ImageCanvas(QWidget):
             self._offset += delta
             self._drag_from = event.position()
             self.update()
+            return
+        if self._hud_rect.contains(event.position()):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.unsetCursor()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._hud_drag:
+            self._hud_drag = False
+            self.unsetCursor()
+            event.accept()
+            return
         if self._drag_from is not None and not self._dragged:
             pos = event.position()
             for uid, poly in reversed(self._hit):
@@ -493,7 +560,10 @@ class ImageCanvas(QWidget):
         self._press_at = None
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        self.fit()
+        if self._hud_rect.contains(event.position()):
+            self.reset_speed_hud()
+        else:
+            self.fit()
 
 
 class Overview(QWidget):
@@ -555,6 +625,7 @@ class Viewer(QWidget):
     mf4Requested = Signal()
     objectSelected = Signal(object)
     compareRequested = Signal()
+    speedHudChanged = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -563,6 +634,8 @@ class Viewer(QWidget):
         self.offset = 0.0
         self.frame_index = 0
         self._objects_cache: dict[int, list] = {}
+        self._frame_times: list[float | None] = []
+        self._play_rate = 1.0
         self.selected_id: int | None = None
         self.track_index: TrackIndex | None = None
 
@@ -583,6 +656,8 @@ class Viewer(QWidget):
         self.odometry.sourceChanged.connect(self._odometry_source_changed)
         self.split_view = SplitView()
         self.split_view.egoSourceChanged.connect(self._odometry_source_changed)
+        self.canvas.speedHudMoved.connect(self._speed_hud_moved)
+        self.split_view.speedHudMoved.connect(self._speed_hud_moved)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
@@ -729,6 +804,24 @@ class Viewer(QWidget):
         )
         self.frame_spin.valueChanged.connect(self._frame_spin_changed)
 
+        self.combo_rate = QComboBox()
+        self.combo_rate.setObjectName("toolbar")
+        self.combo_rate.setToolTip(
+            "Playback speed for the recorded pack. Timing follows the pack frame "
+            "timestamps, so 1x is real recording speed."
+        )
+        for label, rate in (
+            ("0.25×", 0.25),
+            ("0.5×", 0.5),
+            ("1×", 1.0),
+            ("1.5×", 1.5),
+            ("2×", 2.0),
+            ("4×", 4.0),
+        ):
+            self.combo_rate.addItem(label, rate)
+        self.combo_rate.setCurrentIndex(self.combo_rate.findData(1.0))
+        self.combo_rate.currentIndexChanged.connect(self._play_rate_changed)
+
         frame_head_text = QVBoxLayout()
         frame_head_text.setContentsMargins(0, 0, 0, 0)
         frame_head_text.setSpacing(2)
@@ -752,6 +845,9 @@ class Viewer(QWidget):
         frame_nav.addSpacing(10)
         frame_nav.addWidget(QLabel("Frame"))
         frame_nav.addWidget(self.frame_spin)
+        frame_nav.addSpacing(8)
+        frame_nav.addWidget(QLabel("Speed"))
+        frame_nav.addWidget(self.combo_rate)
         frame_nav.addSpacing(8)
         frame_nav.addWidget(self.slider, 1)
 
@@ -831,6 +927,7 @@ class Viewer(QWidget):
         from PySide6.QtCore import QTimer
 
         self.play_timer = QTimer(self)
+        self.play_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.play_timer.setInterval(40)
         self.play_timer.timeout.connect(self._tick)
 
@@ -861,6 +958,7 @@ class Viewer(QWidget):
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
         self._objects_cache.clear()
+        self._frame_times = list(pack.frame_times()) if pack is not None else []
         self.track_index = TrackIndex(pack) if pack is not None else None
         self.play_timer.stop()
         self.btn_play.setChecked(False)
@@ -958,20 +1056,29 @@ class Viewer(QWidget):
         if target != self.frame_index:
             self.set_frame(target)
 
-    def set_frame(self, index: int) -> None:
+    def _update_camera(self, index: int) -> None:
+        """Decode the current JPEG only when a camera pane is actually visible."""
         if self.pack is None:
             return
-        self.frame_index = index
         frame = self.pack.frame(index)
         if frame.image is not None:
             ok = self.canvas.set_jpeg(frame.image.payload)
             w, h = jpeg_size(frame.image.payload) or (0, 0)
             self.lbl_image_info.setText(
-                f"{w}x{h}  {frame.image.length / 1024:.1f} KB" if ok else "undecodable JPEG"
+                f"{w}x{h}  {frame.image.length / 1024:.1f} KB"
+                if ok else "undecodable JPEG"
             )
         else:
             self.canvas.clear()
             self.lbl_image_info.setText("no image on this frame")
+
+    def set_frame(self, index: int) -> None:
+        if self.pack is None:
+            return
+        self.frame_index = index
+        current = self.tabs.currentIndex()
+        if current == 0:
+            self._update_camera(index)
 
         times = self.pack.frame_times()
         t = times[index] if 0 <= index < len(times) else None
@@ -988,7 +1095,7 @@ class Viewer(QWidget):
         if self.tabs.currentIndex() == 9:
             self.join_panel.set_current_frame(index)
         current = self.tabs.currentIndex()
-        if current == 1 and not self.play_timer.isActive():
+        if current == 1:
             self.can_panel.set_frame(index)
         if current == 6:
             self._load_message(index)
@@ -1007,6 +1114,7 @@ class Viewer(QWidget):
             return
         if self.frame_index >= len(self.pack.frames) - 1:
             self.set_frame(0)
+        self.play_timer.setInterval(self._playback_interval_ms())
         self.play_timer.start()
 
     def _tick(self) -> None:
@@ -1017,9 +1125,55 @@ class Viewer(QWidget):
             self.btn_play.setChecked(False)
             return
         self.step(1)
+        if self.play_timer.isActive():
+            self.play_timer.setInterval(self._playback_interval_ms())
 
     def toggle_play(self) -> None:
         self.btn_play.setChecked(not self.btn_play.isChecked())
+
+    def _play_rate_changed(self, _index: int | None = None) -> None:
+        self.set_playback_rate(self.combo_rate.currentData())
+
+    def set_playback_rate(self, rate) -> None:
+        """Select replay speed; 1x follows the pack frame timestamps."""
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = 1.0
+        self._play_rate = max(0.1, min(8.0, rate))
+        index = self.combo_rate.findData(self._play_rate)
+        if index >= 0 and self.combo_rate.currentIndex() != index:
+            self.combo_rate.blockSignals(True)
+            self.combo_rate.setCurrentIndex(index)
+            self.combo_rate.blockSignals(False)
+        if self.play_timer.isActive():
+            self.play_timer.setInterval(self._playback_interval_ms())
+
+    def playback_rate(self) -> float:
+        return self._play_rate
+
+    def _playback_interval_ms(self) -> int:
+        """Milliseconds until the next frame at the selected playback rate."""
+        if self.pack is None:
+            return max(10, int(round(40 / self._play_rate)))
+        index = self.frame_index
+        if 0 <= index + 1 < len(self._frame_times):
+            a = self._frame_times[index]
+            b = self._frame_times[index + 1]
+            if a is not None and b is not None:
+                delta = float(b) - float(a)
+                if delta > 1e-6:
+                    return max(5, int(round(delta * 1000.0 / self._play_rate)))
+        return max(5, int(round(40.0 / self._play_rate)))
+
+    def set_speed_hud(self, nx: float, ny: float) -> None:
+        self.canvas.set_speed_hud(nx, ny)
+        self.split_view.set_speed_hud(nx, ny)
+
+    def _speed_hud_moved(self, nx: float, ny: float) -> None:
+        self.canvas.set_speed_hud(nx, ny)
+        self.split_view.set_speed_hud(nx, ny)
+        self.speedHudChanged.emit(float(nx), float(ny))
 
     # -- object selection ---------------------------------------------------
 
@@ -1212,16 +1366,26 @@ class Viewer(QWidget):
                 except Exception:  # noqa: BLE001
                     pass
 
+        current = self.tabs.currentIndex()
+        camera_visible = current == 0
+        split_visible = current == 12
+        split_camera = split_visible and self.split_view.needs_image()
+        need_tracking = current in (2, 3, 4) or (
+            split_visible and self.split_view.needs_object_data()
+        )
+
         signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
-        self.signals.set_time(signal_time)
+        if current == 5:
+            self.signals.set_time(signal_time)
         plot_time = None
         if t is not None:
             plot_time = (self.offset + t) if self.mf4 is not None else t
-        self.plots.set_time(plot_time)
+        if current == 10:
+            self.plots.set_time(plot_time)
 
         ages: dict[int, float] = {}
         trails: dict[int, list] = {}
-        if boxes and self.track_index is not None:
+        if need_tracking and boxes and self.track_index is not None:
             try:
                 for box in boxes:
                     uid = box_uid(box)
@@ -1234,36 +1398,51 @@ class Viewer(QWidget):
             except Exception:  # noqa: BLE001 - trails must never blank the view
                 ages, trails = {}, {}
 
-        self.objects.set_objects(boxes, ages)
         hidden = self.objects.hidden_ids()
         source_size = self.pack.source_image_size()
-        projection = self.pack.camera_projection_at(index)
+        projection: dict = {}
+        if camera_visible or split_camera:
+            if lanes and all(lane.get("image_points") for lane in lanes):
+                # Every drawable lane already has detector-space pixels; the
+                # homography is only needed for world-space fallback lanes.
+                projection = {"reason": "image contours"}
+            elif lanes:
+                projection = self.pack.camera_projection_at(index)
         homography = projection.get("homography")
-        self.canvas.set_lanes(lanes, homography, source_size, projection)
-        self.canvas.set_ego(ego)
-        self.canvas.set_boxes(boxes)
-        self.canvas.set_hidden(hidden)
-        self.canvas.set_selected(self.selected_id)
-        self.bev.set_scene(boxes, t, lanes=lanes, ego=ego,
-                           margins=margins, active=active)
-        self.bev.set_trails(trails)
-        self.bev.set_hidden(hidden)
-        self.bev.set_selected(self.selected_id)
-        self.scene3d.set_scene(boxes, t, lanes=lanes, ego=ego,
+
+        if camera_visible:
+            self.canvas.set_lanes(lanes, homography, source_size, projection)
+            self.canvas.set_ego(ego)
+            self.canvas.set_boxes(boxes)
+            self.canvas.set_hidden(hidden)
+            self.canvas.set_selected(self.selected_id)
+        if current == 2:
+            self.objects.set_objects(boxes, ages)
+            self.objects.select_object(self.selected_id)
+        if current == 3:
+            self.bev.set_scene(boxes, t, lanes=lanes, ego=ego,
                                margins=margins, active=active)
-        self.scene3d.set_trails(trails)
-        self.scene3d.set_hidden(hidden)
-        self.scene3d.set_selected(self.selected_id)
-        self.odometry.set_frame(index)
-        frame = self.pack.frame(index)
-        image = frame.image.payload if frame.image is not None else None
-        self.split_view.set_scene(
-            image=image, boxes=boxes, lanes=lanes, ego=ego,
-            homography=homography, source_size=source_size, t=t,
-            active=active, margins=margins, index=index, trails=trails,
-            ages=ages, plot_time=plot_time, hidden=hidden,
-            selected=self.selected_id, projection=projection,
-        )
+            self.bev.set_trails(trails)
+            self.bev.set_hidden(hidden)
+            self.bev.set_selected(self.selected_id)
+        if current == 4:
+            self.scene3d.set_scene(boxes, t, lanes=lanes, ego=ego,
+                                   margins=margins, active=active)
+            self.scene3d.set_trails(trails)
+            self.scene3d.set_hidden(hidden)
+            self.scene3d.set_selected(self.selected_id)
+        if current == 11:
+            self.odometry.set_frame(index)
+        if split_visible:
+            frame = self.pack.frame(index) if split_camera else None
+            image = frame.image.payload if frame is not None and frame.image else None
+            self.split_view.set_scene(
+                image=image, boxes=boxes, lanes=lanes, ego=ego,
+                homography=homography, source_size=source_size, t=t,
+                active=active, margins=margins, index=index, trails=trails,
+                ages=ages, plot_time=plot_time, hidden=hidden,
+                selected=self.selected_id, projection=projection,
+            )
         self.event_bar.set_state(active, counts, sources)
         if self.mf4 is not None and t is not None:
             mf4_only = [
@@ -1275,7 +1454,6 @@ class Viewer(QWidget):
             self.event_bar.lbl.setText(text)
         else:
             self.event_bar.lbl.setText(source)
-        self.objects.select_object(self.selected_id)
         self.tabs.setTabText(2, f"Objects ({len(boxes)})")
         self.tabs.setTabText(3, f"BEV ({len(boxes)})")
         self.tabs.setTabText(4, f"3D ({len(boxes)})")
@@ -1319,6 +1497,12 @@ class Viewer(QWidget):
                 self.signals.start_loading(self.mf4)
             else:
                 self.signals.refresh()
+        if index == 0:
+            self._update_camera(self.frame_index)
+        if index in (0, 2, 3, 4, 5, 10, 11, 12):
+            self._load_objects(self.frame_index)
+        if index == 9:
+            self.join_panel.set_current_frame(self.frame_index)
 
     def _slider_moved(self, value: int) -> None:
         if self.pack is not None and value != self.frame_index:

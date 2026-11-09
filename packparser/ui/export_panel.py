@@ -72,6 +72,7 @@ class ExportPanel(QFrame):
         self._last_dir: str | None = None
         self._applying_preset = False
         self._estimate_cache: dict[tuple, dict] = {}
+        self._last_size_warning = ""
         self._estimate_timer = QTimer(self)
         self._estimate_timer.setSingleShot(True)
         self._estimate_timer.timeout.connect(lambda: self._update_hint(False))
@@ -355,6 +356,13 @@ class ExportPanel(QFrame):
             self._applying_preset = False
         self._update_hint()
 
+    def _notify(self, kind: str, title: str, message: str) -> None:
+        try:
+            notifier = self.window().notifications
+        except (AttributeError, RuntimeError):
+            return
+        notifier.show_message(kind, title, message)
+
     def _update_hint(self, allow_schedule: bool = True) -> None:
         if self.pack is None:
             return
@@ -410,12 +418,21 @@ class ExportPanel(QFrame):
         warning = bool(estimate.get("warning"))
         text = f"Estimated output: about {size_text}"
         if warning:
-            text += ("  ·  large export — narrow the frame range or drop a group "
-                     "if disk space is limited.")
             self.size_hint.setStyleSheet("color: #e3b341;")
         else:
             self.size_hint.setStyleSheet("")
         self.size_hint.setText(text)
+        signature = text if warning else ""
+        if signature and signature != self._last_size_warning:
+            self._last_size_warning = signature
+            self._notify(
+                "warning",
+                "Large export",
+                f"{text}. Narrow the frame range or drop a group if disk "
+                "space is limited.",
+            )
+        elif not signature:
+            self._last_size_warning = ""
 
     # -- export ------------------------------------------------------------
 
