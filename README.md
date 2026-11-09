@@ -13,9 +13,17 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
-v0.10.0 adds a Linux build and makes the AEB/FCW/LDW positions trustworthy.
-Every bar and tab can be hidden, reopened, minimized or maximized from the
-**Bars** menu, the corner **Bars** button or a right-click on any tab. **Compare**
+v0.10.1 focuses on a marketing-quality viewer and verifiable data. Every bar and
+tab can be hidden, reopened, minimized or maximized from the **Bars** menu, the
+corner **Bars** button or a right-click on any tab; the bottom Save data / Events
+/ Explain / Code / Note area is freely resizable. There is a new **Odometry**
+page (path, signed speed with R/D/N gear, acceleration) and a **Split** page with
+any two panels side by side. Camera, BEV and 3D now show coloured lane overlays,
+collision-free object labels and explicit zoom controls. Information, warnings
+and errors appear in a closable bottom-right notification stack. The Save data
+page exports camera, messages, objects, lanes, odometry, decoded channels, pack
+events, plot timelines and optional MF4 signals/geometry/events, each with a
+readable option and a manifest. **Compare**
 now compares all available data in five tabs — **Packs**, **MF4**, **3D / BEV**,
 **Code** and **Data** — including a second MF4 recording, a side-by-side A/B
 scene and two versions of the connected code without asking for the GitLab token
@@ -26,9 +34,7 @@ the full signal name on hover. Clock alignment uses several shared motion
 signals and, when available, event timing; it allows negative offsets and states
 its confidence, evidence and warnings. If an AEB/FCW/LDW window exists only in
 the MF4 (for example LDW, which has no pack flag), the Events table marks it
-**MF4 only** instead of treating the timestamp as pack-confirmed. Linux build
-support is included: a PyInstaller spec, a desktop entry, `build-linux.sh`,
-`install-linux.sh` and a GitLab CI job that publishes the one-file executable.
+**MF4 only** instead of treating the timestamp as pack-confirmed.
 
 v0.9.1 introduced the hide/minimize/maximize controls on every bar and tab, the
 four original Compare tabs, the free-form **Note** tab, the rotating **SWM** busy
@@ -166,51 +172,23 @@ Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 `tools\make_icon.py` draws the icon with QPainter (multi-resolution `.ico`,
 16–256 px) and Pillow writes the Windows icon container.
 
-### Build and install on Linux
+### Linux packaging (deferred)
 
-The Linux build is a PyInstaller one-file executable and is built on Linux;
-Windows cannot cross-build it. Use a Linux machine, WSL or a container:
-
-```bash
-sudo apt install python3 python3-venv python3-pip build-essential \
-    libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0
-git clone ssh://git@gitlab.sw-motion.cn:24/mehdi.moosaviun/pack-parser.git
-cd pack-parser
-./build-linux.sh            # -> dist/Pack Parser
-./install-linux.sh          # menu entry + ~/.local/bin/pack-parser
-```
-
-`./build-linux.sh --test` runs pytest and the portable smoke checks before the
-build. `install-linux.sh` installs for the current user under `~/.local`; set
-`PREFIX=/usr/local` (with `sudo -E`) for a system-wide install. The desktop entry
-is `pack-parser.desktop.in`, filled in by the install script. The GitLab CI file
-builds the same binary and keeps `dist/Pack Parser` as an artifact.
-
-Run the Linux binary directly:
-
-```bash
-"dist/Pack Parser"
-```
-
-The optional frozen selftest works on Linux too:
-
-```bash
-"dist/Pack Parser" --selftest recording.MF4
-cat "${TMPDIR:-/tmp}/pack-parser-selftest.txt"   # RESULT: PASS
-```
-
-The Linux build bundles PySide6, the recovered protobuf schema and asammdf. It
-needs the usual Qt X11/Wayland runtime libraries; a missing `libGL`/`libxcb`
-produces a loader error before the window opens, so install the packages listed
-above on the target machine (or use the same distribution version used to build).
+Linux work is parked in [`linux/`](linux/README.md) and is not part of the
+shipped Windows app, its guide or its About text. The folder keeps the
+PyInstaller spec, build/install scripts, desktop entry and optional CI file so
+Linux packaging can resume without cluttering the main project.
 
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
-* **Center** — eleven tabs:
+* **Center** — thirteen tabs:
   * **Camera** — zoom/pan and fit; the pack's boxes are drawn over the preview
     with their pixel size (`74x63 px`) and 3D wireframes; click a box to select
-    it. The **Boxes ON/OFF** switch above the tabs shows or hides every box. Below
+    it. Lane boundaries are projected from `cam_freespace` with per-side colours,
+    and a centre guide shows the live speed magnitude plus R/D/N. Labels avoid
+    overlapping each other. The **Boxes ON/OFF** switch above the tabs shows or
+    hides every box. Below
     the tabs, **Timeline** shows the ego-speed curve, AEB/FCW/LDW lanes (white
     outline = reviewed), translucent vertical event bands and playhead; click or
     drag it to seek, or use its independent **Speed ON/OFF** and **Events ON/OFF**
@@ -269,6 +247,11 @@ above on the target machine (or use the same distribution version used to build)
     leaving the tab restores them. Pack metrics work without an MF4; the MF4 list
     is filterable and loads channels lazily. The **Plot** button in the Signals
     tab sends its selected rows here.
+  * **Odometry** — ego path in vehicle coordinates, current position, signed
+    speed shown as magnitude plus **R/D/N**, yaw, longitudinal/lateral
+    acceleration, 5 m grid and a highlighted recent trail.
+  * **Split** — any two panels side by side (camera + plots, camera + CAN,
+    BEV + 3D, and the rest) with independent zoom and a **Swap panes** button.
 
 Above the tabs: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
 follow its safety-decision signals (`aeb_aeb_act`, `warning_decision`,

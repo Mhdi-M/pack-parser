@@ -268,3 +268,59 @@ def boxes_from_obstacles(
             )
         )
     return boxes
+
+
+def box_is_valid(box: PackBox) -> bool:
+    """Reject placeholders that would draw a zero-size object at the ego.
+
+    Matrix occasionally publishes a ``VehicleFull``/``VehicleRear`` with no
+    world dimensions and zero distance.  Those produced the small, misleading
+    labels around the ego in the camera and BEV views.  Pixel-only objects are
+    still kept when they have a real image box and a non-zero range (traffic
+    signs, for example).
+    """
+    values = (
+        box.dist_x, box.dist_y, box.length, box.width, box.height,
+        box.heading, box.conf,
+    )
+    if not all(math.isfinite(float(value)) for value in values):
+        return False
+    if box.object_id is None or int(box.object_id) < 0:
+        return False
+    has_world = box.length > 0.05 and box.width > 0.05
+    has_pixels = box.has_pixels or len(box.corners) >= 3 or len(box.poly) >= 3
+    if not has_world:
+        return has_pixels and box.distance > 0.3
+    return True
+
+
+def dedupe_boxes(boxes: list[PackBox]) -> list[PackBox]:
+    """Merge the ``VehicleFull``/``VehicleRear`` pair for one track.
+
+    The pack publishes both representations for the same object id.  The full
+    box carries the 3D size and is the better one, but a real rear-only detection
+    is kept when the full record is missing or invalid.  The result keeps the
+    first-seen order so table rows do not jump between frames.
+    """
+    chosen: dict[tuple[str, int, int], PackBox] = {}
+    order: list[tuple[str, int, int]] = []
+
+    def score(box: PackBox):
+        pixel = box.pixel_size or (0.0, 0.0)
+        return (
+            1 if box.type_id == 1 else 0,
+            float(box.conf),
+            pixel[0] * pixel[1],
+            box.length * box.width,
+        )
+
+    for box in boxes:
+        if not box_is_valid(box):
+            continue
+        key = (box.channel, int(box.object_id), int(box.cls))
+        if key not in chosen:
+            chosen[key] = box
+            order.append(key)
+        elif score(box) > score(chosen[key]):
+            chosen[key] = box
+    return [chosen[key] for key in order]

@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass
 
 from . import proto, schema
-from .objects import PackBox, boxes_from_obstacles
+from .objects import PackBox, boxes_from_obstacles, dedupe_boxes
 
 #: Channel name -> fully qualified protobuf message.
 CHANNEL_TYPES = {
@@ -231,7 +231,7 @@ def boxes_from_channels(
         boxes.extend(
             boxes_from_obstacles(message, channel, start=len(boxes), source_size=source_size)
         )
-    return boxes
+    return dedupe_boxes(boxes)
 
 
 # -- lanes ------------------------------------------------------------------
@@ -270,9 +270,19 @@ def _lanes_from_lane_lines(lines: list[dict]) -> list[dict]:
         offset = coeffs[0]
         if not math.isfinite(offset) or abs(offset) > 12.0:
             continue
+        # Do not extrapolate a polynomial past the span the detector actually
+        # reported; far beyond the end point it can cross the ego and paint a
+        # lane through the middle of the car.
+        end_x = 0.0
+        for point in line.get("end_points") or []:
+            try:
+                end_x = max(end_x, float(point.get("x", 0.0)))
+            except (TypeError, ValueError):
+                continue
+        limit = min(LANE_RANGE_M, end_x if end_x > 1.0 else LANE_RANGE_M)
         points = []
         for step in range(0, 33):
-            x = 1.0 + step * (LANE_RANGE_M - 1.0) / 32.0
+            x = 1.0 + step * (limit - 1.0) / 32.0
             y = _poly(coeffs, x)
             if not math.isfinite(y) or abs(y) > 40.0:
                 break
@@ -281,31 +291,270 @@ def _lanes_from_lane_lines(lines: list[dict]) -> list[dict]:
             continue
         width = float(line.get("width") or 0.0)
         candidates.append(
-            (offset, {"side": "left" if offset >= 0 else "right", "width": width, "points": points})
+            (
+                offset,
+                {
+                    "id": line.get("id"),
+                    "side": "left" if offset >= 0 else "right",
+                    "width": width,
+                    "confidence": float(line.get("conf") or 0.0),
+                    "position": line.get("position"),
+                    "points": points,
+                },
+            )
         )
-    # Keep the two boundaries nearest to the ego on each side.
+    # Keep the two boundaries nearest to the ego on each side.  The same track
+    # id can appear twice with slightly different coefficients; keeping only the
+    # nearest copy avoids a double-drawn line in the camera and BEV views.
     candidates.sort(key=lambda item: abs(item[0]))
     kept: list[dict] = []
     sides = {"left": 0, "right": 0}
+    seen_ids: set = set()
     for _offset, lane in candidates:
+        track_id = lane.get("id")
+        if track_id is not None and track_id in seen_ids:
+            continue
         if sides[lane["side"]] >= 2:
             continue
+        if track_id is not None:
+            seen_ids.add(track_id)
         sides[lane["side"]] += 1
         kept.append(lane)
     return kept
 
 
 def _lanes_from_contours(contours: list[dict]) -> list[dict]:
-    out: list[dict] = []
+    """Classify contour lanes by their lateral position and drop duplicates.
+
+    The old version labelled every ``laneline_v2`` contour "left", which put
+    every boundary on the same colour and made the camera/BEV picture wrong.
+    Near-identical contours (the same physical boundary reported twice) are
+    merged, and at most two boundaries per side are kept.
+    """
+    candidates: list[tuple[float, dict]] = []
     for contour in contours:
         points = []
         for point in contour.get("pts") or []:
-            x, y = float(point.get("x", 0.0)), float(point.get("y", 0.0))
+            try:
+                x = float(point.get("x", 0.0))
+                y = float(point.get("y", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
             if 0.0 <= x <= LANE_RANGE_M and abs(y) <= 12.0:
                 points.append((x, y))
-        if len(points) >= 4:
-            out.append({"side": "left", "width": 0.0, "points": points})
-    return out
+        if len(points) < 4:
+            continue
+        # Use the closest few samples for the side, not the far horizon.
+        near = sorted(points, key=lambda p: p[0])[: max(4, len(points) // 3)]
+        mean_y = sum(p[1] for p in near) / len(near)
+        if mean_y > 0.45:
+            side = "left"
+        elif mean_y < -0.45:
+            side = "right"
+        else:
+            side = "center"
+        candidates.append(
+            (
+                abs(mean_y),
+                {
+                    "id": contour.get("id") or contour.get("type"),
+                    "side": side,
+                    "width": 0.0,
+                    "confidence": 1.0,
+                    "points": points,
+                },
+            )
+        )
+
+    candidates.sort(key=lambda item: item[0])
+    kept: list[dict] = []
+    sides = {"left": 0, "right": 0, "center": 0}
+    last_y: dict[str, float] = {}
+    for distance, lane in candidates:
+        side = lane["side"]
+        if sides[side] >= 2:
+            continue
+        # The same boundary can appear twice (two source contours); a 35 cm
+        # separation is within the sampler noise for a 3.5 m lane.
+        if side in last_y and abs(distance - last_y[side]) < 0.35:
+            continue
+        last_y[side] = distance
+        sides[side] += 1
+        kept.append(lane)
+    return kept
+
+
+# -- camera ground homography ------------------------------------------------
+
+
+def _solve_linear(matrix: list[list[float]], vector: list[float]):
+    """Solve a small dense linear system with partial pivoting."""
+    n = len(vector)
+    a = [list(matrix[i]) + [float(vector[i])] for i in range(n)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda row: abs(a[row][col]))
+        if abs(a[pivot][col]) < 1e-12:
+            return None
+        if pivot != col:
+            a[col], a[pivot] = a[pivot], a[col]
+        divisor = a[col][col]
+        for j in range(col, n + 1):
+            a[col][j] /= divisor
+        for row in range(n):
+            if row == col:
+                continue
+            factor = a[row][col]
+            if factor == 0.0:
+                continue
+            for j in range(col, n + 1):
+                a[row][j] -= factor * a[col][j]
+    return [a[i][n] for i in range(n)]
+
+
+def _normalise_points(points: list[tuple[float, float]]):
+    n = max(1, len(points))
+    cx = sum(p[0] for p in points) / n
+    cy = sum(p[1] for p in points) / n
+    mean = sum(math.hypot(p[0] - cx, p[1] - cy) for p in points) / n
+    scale = math.sqrt(2.0) / mean if mean > 1e-9 else 1.0
+    return [((x - cx) * scale, (y - cy) * scale) for x, y in points], (cx, cy, scale)
+
+
+def _matmul(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def fit_homography(
+    world_points: list[tuple[float, float]],
+    image_points: list[tuple[float, float]],
+) -> tuple[float, ...] | None:
+    """Least-squares ground-plane -> image homography.
+
+    Coordinates are normalised before solving, which keeps the normal equations
+    well conditioned even though image pixels are in the hundreds and vehicle
+    coordinates are only a few dozen metres.  Returns row-major 3x3 values.
+    """
+    if len(world_points) != len(image_points) or len(world_points) < 6:
+        return None
+    world, (wcx, wcy, ws) = _normalise_points(world_points)
+    image, (icx, icy, ins) = _normalise_points(image_points)
+    ata = [[0.0] * 8 for _ in range(8)]
+    atb = [0.0] * 8
+    for (x, y), (u, v) in zip(world, image):
+        rows = (
+            ([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y], u),
+            ([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y], v),
+        )
+        for row, target in rows:
+            for i in range(8):
+                atb[i] += row[i] * target
+                for j in range(8):
+                    ata[i][j] += row[i] * row[j]
+    h = _solve_linear(ata, atb)
+    if h is None:
+        return None
+    hn = [
+        [h[0], h[1], h[2]],
+        [h[3], h[4], h[5]],
+        [h[6], h[7], 1.0],
+    ]
+    tw = [[ws, 0.0, -ws * wcx], [0.0, ws, -ws * wcy], [0.0, 0.0, 1.0]]
+    ti_inv = [
+        [1.0 / ins, 0.0, icx],
+        [0.0, 1.0 / ins, icy],
+        [0.0, 0.0, 1.0],
+    ]
+    full = _matmul(ti_inv, _matmul(hn, tw))
+    if abs(full[2][2]) < 1e-12:
+        return None
+    scale = 1.0 / full[2][2]
+    return tuple(float(full[i][j] * scale) for i in range(3) for j in range(3))
+
+
+def project_ground(h, x: float, y: float) -> tuple[float, float] | None:
+    """Project a ground-plane (x forward, y left) point through ``h``."""
+    if not h or len(h) < 9:
+        return None
+    try:
+        den = h[6] * x + h[7] * y + h[8]
+        if abs(den) < 1e-10:
+            return None
+        u = (h[0] * x + h[1] * y + h[2]) / den
+        v = (h[3] * x + h[4] * y + h[5]) / den
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (math.isfinite(u) and math.isfinite(v)):
+        return None
+    return float(u), float(v)
+
+
+def camera_homography_from_channels(
+    channels: dict[str, ChannelSample],
+    image_size: tuple[float, float] | None = None,
+) -> tuple[float, ...] | None:
+    """Fit the image homography from paired ``cam_freespace`` points.
+
+    ``camera_runtime`` matrices are not consistent with the preview image, while
+    ``cam_freespace`` contains the same road points in vehicle and image space.
+    Those pairs give an exact overlay with a residual far below one pixel.
+    """
+    sample = channels.get("cam_freespace")
+    if sample is None or not sample.payload:
+        return None
+    message = decode_payload("cam_freespace", sample.payload)
+    if not message:
+        return None
+    width, height = image_size or (4096.0, 4096.0)
+    pairs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for contour in message.get("cam_contour_points") or []:
+        base = contour.get("base_info") or {}
+        vcs = base.get("pt_vcs") or {}
+        image = contour.get("pt_im") or {}
+        try:
+            x = float(vcs.get("x"))
+            y = float(vcs.get("y"))
+            u = float(image.get("x"))
+            v = float(image.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(value) for value in (x, y, u, v)):
+            continue
+        if not (0.3 <= x <= 120.0) or abs(y) > 30.0:
+            continue
+        if not (-8.0 <= u <= width + 8.0 and -8.0 <= v <= height + 8.0):
+            continue
+        pairs.append(((x, y), (u, v)))
+    if len(pairs) < 6:
+        return None
+    world = [pair[0] for pair in pairs]
+    image = [pair[1] for pair in pairs]
+    fitted = fit_homography(world, image)
+    if fitted is None:
+        return None
+    # A handful of bad correspondences can still solve, but the overlay would
+    # drift metres away from the road.  Reject obviously inconsistent fits.
+    residual = homography_residual(fitted, world, image)
+    if residual is None or residual > 2.0:
+        return None
+    return fitted
+
+
+def homography_residual(
+    h,
+    world_points: list[tuple[float, float]],
+    image_points: list[tuple[float, float]],
+) -> float | None:
+    if not h or len(world_points) != len(image_points) or not world_points:
+        return None
+    errors = []
+    for (x, y), (u, v) in zip(world_points, image_points):
+        projected = project_ground(h, x, y)
+        if projected is None:
+            continue
+        errors.append(math.hypot(projected[0] - u, projected[1] - v))
+    return sum(errors) / len(errors) if errors else None
 
 
 # -- ego --------------------------------------------------------------------
@@ -319,9 +568,16 @@ def ego_from_channels(channels: dict[str, ChannelSample]) -> dict:
     if not message:
         return {}
     speed = float(message.get("speed") or 0.0)
+    gear = "R" if speed < -0.05 else ("D" if speed > 0.05 else "N")
     return {
         "speed_mps": speed,
         "speed_kph": speed * 3.6,
+        #: The odometry speed is signed; the UI shows magnitude plus gear so a
+        #: reversing vehicle never looks like it is driving forward.
+        "speed_abs_mps": abs(speed),
+        "speed_abs_kph": abs(speed) * 3.6,
+        "gear": gear,
+        "direction": "reverse" if gear == "R" else ("forward" if gear == "D" else "standstill"),
         "yaw": float(message.get("yaw") or 0.0),
         "yaw_rate": float(message.get("yaw_rate") or 0.0),
         "x": float(message.get("x") or 0.0),

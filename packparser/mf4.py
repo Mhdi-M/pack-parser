@@ -311,7 +311,23 @@ class MdfRecording:
             dist_y = self._obj_value(fields, "kinematic.dist_y.value", t)
             obj_id = self._obj_value(fields, "general.id", t)
             heading = self._obj_value(fields, "kinematic.heading.value", t)
-            if not cls or not length:
+            if cls is None or length is None:
+                continue
+            try:
+                cls_f = float(cls)
+                length_f = float(length)
+                width_f = float(width or 0.0)
+                dist_x_f = float(dist_x or 0.0)
+                dist_y_f = float(dist_y or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in (
+                cls_f, length_f, width_f, dist_x_f, dist_y_f
+            )):
+                continue
+            if cls_f <= 0 or length_f <= 0.05 or width_f <= 0.05:
+                continue
+            if abs(dist_x_f) > 300.0 or abs(dist_y_f) > 100.0:
                 continue
             points = []
             for k in range(8):
@@ -326,17 +342,26 @@ class MdfRecording:
                 ObjectBox(
                     index=int(num),
                     object_id=int(obj_id or 0),
-                    cls=int(cls),
-                    length=float(length or 0),
-                    width=float(width or 0),
-                    dist_x=float(dist_x or 0),
-                    dist_y=float(dist_y or 0),
+                    cls=int(cls_f),
+                    length=length_f,
+                    width=width_f,
+                    dist_x=dist_x_f,
+                    dist_y=dist_y_f,
                     points=points,
                     heading=float(heading or 0.0),
                 )
             )
         boxes.sort(key=lambda b: b.distance)
-        return boxes
+        # A fusion slot can retain a stale copy of a track after the object moves
+        # to another slot.  Keep the nearest copy of each track id.
+        unique: list[ObjectBox] = []
+        seen_ids: set[int] = set()
+        for box in boxes:
+            if box.object_id in seen_ids:
+                continue
+            seen_ids.add(box.object_id)
+            unique.append(box)
+        return unique
 
     def _obj_value(self, fields: dict[str, str], tail: str, t: float):
         name = fields.get(tail)
@@ -418,9 +443,18 @@ class MdfRecording:
             ("sm_req_ego_motion.angular_velocity.z.value",
              "sm_req_ego_motion.angle.yaw_rate"), t
         )
+        speed_mps = None if speed is None else float(speed)
+        gear = (
+            "N" if speed_mps is None or abs(speed_mps) <= 0.05
+            else ("R" if speed_mps < 0 else "D")
+        )
         out = {
-            "speed_mps": None if speed is None else round(float(speed), 3),
-            "speed_kph": None if speed is None else round(float(speed) * 3.6, 1),
+            "speed_mps": None if speed_mps is None else round(speed_mps, 3),
+            "speed_kph": None if speed_mps is None else round(speed_mps * 3.6, 1),
+            "speed_abs_mps": None if speed_mps is None else round(abs(speed_mps), 3),
+            "speed_abs_kph": None if speed_mps is None else round(abs(speed_mps) * 3.6, 1),
+            "gear": gear,
+            "direction": "reverse" if gear == "R" else ("forward" if gear == "D" else "standstill"),
             "accel_mps2": None if accel is None else round(float(accel), 3),
             "yaw_rad": None if yaw is None else round(float(yaw), 4),
             "yaw_rate": None if yaw_rate is None else round(float(yaw_rate), 4),

@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QPainter,
+    QPen,
+    QTextCursor,
+    QTextFormat,
+)
 from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QTextEdit,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -289,3 +302,335 @@ class BusyOverlay(QWidget):
             hint,
         )
         p.end()
+
+
+class NotificationCenter(QWidget):
+    """Stacked, closable activity cards anchored to the bottom-right corner.
+
+    Errors stay until the reader closes them; information and warnings fade after
+    a few seconds.  Every card owns its close button at the top, so the newest
+    message can never cover the way to dismiss an older one.
+    """
+
+    _KINDS = {
+        "info": ("Notice", "#4da3ff", 7000),
+        "success": ("Done", "#3fb950", 6000),
+        "warning": ("Warning", "#e3b341", 12000),
+        "error": ("Error", "#ff5d52", 0),
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("notificationCenter")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(9)
+        self._cards: list[QFrame] = []
+        self._timers: dict[QFrame, QTimer] = {}
+        self.hide()
+
+    def show_message(
+        self,
+        kind: str,
+        title: str,
+        message: str = "",
+        timeout_ms: int | None = None,
+    ) -> None:
+        kind = kind if kind in self._KINDS else "info"
+        default_title, colour, default_timeout = self._KINDS[kind]
+        title = str(title or default_title)
+        message = str(message or "").strip()
+
+        card = QFrame()
+        card.setObjectName("noticeCard")
+        card.setProperty("kind", kind)
+        card.setStyleSheet(self._card_style(colour))
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(13, 9, 9, 12)
+        outer.setSpacing(5)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        badge = QLabel(default_title.upper())
+        badge.setObjectName("noticeBadge")
+        badge.setStyleSheet(f"color: {colour}; font-size: 10px; font-weight: 800;"
+                            " letter-spacing: 1px;")
+        top.addWidget(badge, 1)
+        close = QPushButton("×")
+        close.setObjectName("noticeClose")
+        close.setFixedSize(24, 24)
+        close.setToolTip("Close this message")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.clicked.connect(lambda _=False, c=card: self.dismiss(c))
+        top.addWidget(close, 0)
+        outer.addLayout(top)
+
+        heading = QLabel(title)
+        heading.setObjectName("noticeTitle")
+        heading.setWordWrap(True)
+        outer.addWidget(heading)
+
+        if message:
+            body = QLabel(message)
+            body.setObjectName("noticeBody")
+            body.setWordWrap(True)
+            body.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.LinksAccessibleByMouse
+            )
+            outer.addWidget(body)
+
+        self._lay.addWidget(card)
+        self._cards.append(card)
+        while len(self._cards) > 4:
+            self.dismiss(self._cards[0], immediate=True)
+
+        timeout = default_timeout if timeout_ms is None else int(timeout_ms)
+        if timeout > 0:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda c=card: self.dismiss(c))
+            timer.start(timeout)
+            self._timers[card] = timer
+
+        self.show()
+        self.raise_()
+        self.reposition()
+        card.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def _card_style(self, colour: str) -> str:
+        return (
+            "QFrame#noticeCard {"
+            " background: rgba(22, 27, 35, 246);"
+            f" border: 1px solid {colour}; border-left: 4px solid {colour};"
+            " border-radius: 10px; }"
+            " QLabel { background: transparent; }"
+            " QLabel#noticeTitle { font-size: 13.5px; font-weight: 750;"
+            " color: #f2f6fb; }"
+            " QLabel#noticeBody { color: #b8c2cf; font-size: 12.5px; }"
+            " QPushButton#noticeClose { background: transparent; border: none;"
+            " color: #9aa7b7; font-size: 18px; font-weight: 700; padding: 0;"
+            " min-height: 0; }"
+            " QPushButton#noticeClose:hover { color: #ffffff;"
+            " background: rgba(255,255,255,0.10); border-radius: 12px; }"
+        )
+
+    def dismiss(self, card: QFrame, immediate: bool = False) -> None:
+        if card not in self._cards:
+            return
+        timer = self._timers.pop(card, None)
+        if timer is not None:
+            timer.stop()
+        self._cards.remove(card)
+        self._lay.removeWidget(card)
+        card.hide()
+        card.deleteLater()
+        if not self._cards:
+            self.hide()
+        else:
+            self.reposition()
+
+    def clear_all(self) -> None:
+        for card in list(self._cards):
+            self.dismiss(card, immediate=True)
+
+    def count(self) -> int:
+        return len(self._cards)
+
+    def reposition(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        width = max(300, min(460, parent.width() - 36))
+        self.setFixedWidth(width)
+        self._lay.activate()
+        wanted = max(self.sizeHint().height(), 64)
+        max_height = max(100, parent.height() - 94)
+        height = min(wanted, max_height)
+        self.setFixedHeight(height)
+        x = max(12, parent.width() - width - 18)
+        y = max(12, parent.height() - height - 48)
+        self.move(x, y)
+        self.raise_()
+
+
+_ROUTING = {"installed": False}
+
+
+def install_message_routing(window) -> bool:
+    """Route information/warning/error dialogs to the window notification centre.
+
+    File pickers and confirmation questions stay modal; only the one-button
+    message boxes are converted.  This keeps every panel's feedback in the same
+    bottom-right place without editing each caller.
+    """
+    if _ROUTING.get("installed"):
+        return True
+    centre = getattr(window, "notifications", None)
+    if centre is None:
+        return False
+
+    original = {
+        "information": QMessageBox.information,
+        "warning": QMessageBox.warning,
+        "critical": QMessageBox.critical,
+    }
+    kind_for = {
+        "information": "info",
+        "warning": "warning",
+        "critical": "error",
+    }
+
+    def make_router(name):
+        def routed(parent, title, text, *args, **kwargs):
+            target = None
+            try:
+                target = parent.window() if parent is not None else None
+            except (AttributeError, RuntimeError):
+                target = None
+            notifier = getattr(target, "notifications", None)
+            if notifier is None:
+                active = QApplication.activeWindow()
+                notifier = getattr(active, "notifications", None)
+            if notifier is not None:
+                notifier.show_message(kind_for[name], str(title), str(text))
+                return QMessageBox.StandardButton.Ok
+            return original[name](parent, title, text, *args, **kwargs)
+
+        return staticmethod(routed)
+
+    try:
+        QMessageBox.information = make_router("information")
+        QMessageBox.warning = make_router("warning")
+        QMessageBox.critical = make_router("critical")
+    except (AttributeError, TypeError):
+        return False
+    _ROUTING["installed"] = True
+    return True
+
+
+class CodeSnippetDialog(QDialog):
+    """A focused code subpage: path header, highlighted range and copy action."""
+
+    def __init__(
+        self,
+        path: str,
+        text: str,
+        start: int | None = None,
+        end: int | None = None,
+        note: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.path = str(path or "code")
+        self.text = str(text or "")
+        self.setWindowTitle(f"Code — {self.path}")
+        self.resize(1080, 760)
+        self.setMinimumSize(620, 420)
+        self.setObjectName("codeSnippetDialog")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(9)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        path_label = QLabel(self.path)
+        path_label.setObjectName("codePath")
+        path_label.setWordWrap(True)
+        path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        top.addWidget(path_label, 1)
+        self.btn_copy = QPushButton("Copy code")
+        self.btn_copy.setObjectName("ghost")
+        self.btn_copy.clicked.connect(self._copy)
+        top.addWidget(self.btn_copy, 0)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        top.addWidget(close, 0)
+        outer.addLayout(top)
+
+        if note:
+            note_label = QLabel(note)
+            note_label.setObjectName("muted")
+            note_label.setWordWrap(True)
+            outer.addWidget(note_label)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setObjectName("codeEditor")
+        self.editor.setReadOnly(True)
+        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        try:
+            font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        except (AttributeError, TypeError):
+            font = QFont("Consolas")
+        font.setPointSize(max(10, font.pointSize()))
+        self.editor.setFont(font)
+        self.editor.setPlainText(self.text)
+        outer.addWidget(self.editor, 1)
+
+        self._highlight(start, end)
+
+    def _highlight(self, start, end) -> None:
+        total = max(1, self.editor.document().blockCount())
+        try:
+            first = max(1, min(int(start), total)) if start else None
+            last = max(1, min(int(end), total)) if end else first
+        except (TypeError, ValueError):
+            first = last = None
+        if first is None:
+            return
+        block = self.editor.document().findBlockByNumber(first - 1)
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        count = max(0, (last or first) - first)
+        if count:
+            cursor.movePosition(
+                QTextCursor.MoveOperation.Down,
+                QTextCursor.MoveMode.KeepAnchor,
+                count,
+            )
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = cursor
+        selection.format.setBackground(QColor("#3a3218"))
+        selection.format.setForeground(QColor("#fff4c7"))
+        selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+        self.editor.setExtraSelections([selection])
+        self.editor.setTextCursor(cursor)
+        self.editor.centerCursor()
+
+    def _copy(self) -> None:
+        QApplication.clipboard().setText(self.text)
+        self.btn_copy.setText("Copied")
+        QTimer.singleShot(1300, lambda: self.btn_copy.setText("Copy code"))
+
+
+def show_code_snippet(
+    parent,
+    path: str,
+    text: str,
+    start: int | None = None,
+    end: int | None = None,
+    note: str = "",
+) -> CodeSnippetDialog:
+    """Open (or reuse) the code subpage and keep a reference on the window."""
+    window = parent.window() if parent is not None else None
+    old = getattr(window, "_code_dialog", None)
+    if old is not None:
+        try:
+            old.close()
+        except RuntimeError:
+            pass
+    dialog = CodeSnippetDialog(
+        path, text, start=start, end=end, note=note, parent=window
+    )
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    if window is not None:
+        window._code_dialog = dialog
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
+    return dialog

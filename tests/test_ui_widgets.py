@@ -146,7 +146,9 @@ class WidgetTests(unittest.TestCase):
         window._restore_layout()
         self.app.processEvents()
         self.assertTrue(window.split.isVisible())
-        self.assertEqual(520, window.bottom.maximumHeight())
+        # The bottom bar is freely resizable now; only the minimum is fixed.
+        self.assertGreater(window.bottom.maximumHeight(), 1000)
+        self.assertEqual(170, window.bottom.minimumHeight())
 
         window._set_tab_visible("bottom", 4, False)
         self.assertFalse(window.bottom.tabBar().isTabVisible(4))

@@ -16,13 +16,6 @@ Windows executable:
   - Double-click "Pack Parser.exe".
   - The executable is self-contained; no Python installation is needed.
 
-Linux executable:
-  - Build on Linux with ./build-linux.sh (or download the CI artifact), then
-    run "dist/Pack Parser" or install the menu entry with ./install-linux.sh.
-  - The build is one file and bundles PySide6, the schema and asammdf. The
-    target needs the usual Qt X11/Wayland runtime libraries (libGL, libEGL,
-    xkbcommon, libxcb-cursor).
-
 From source (Python 3.10 or newer):
   py -3.12 -m pip install -e ".[ui,mf4,dev]"
   py -3.12 -m packparser.ui.app
@@ -59,7 +52,10 @@ Left side:
 
 Center tabs:
   - Camera: zoom/pan and fit, pack boxes over the image, click to select an
-    object. The Boxes ON/OFF switch above the tabs shows or hides every box.
+    object. Lane boundaries are projected from cam_freespace with per-side
+    colours, and the centre guide shows the live speed magnitude plus R/D/N.
+    Labels avoid each other and long labels are elided. The Boxes ON/OFF switch
+    above the tabs shows or hides every box.
     Timeline and Frame are separate boxes below the tabs. Timeline shows speed,
     AEB/FCW/LDW lanes, translucent event bands and the playhead; click or drag
     it to seek. Its Speed ON/OFF and Events ON/OFF switches hide either layer
@@ -87,13 +83,21 @@ Center tabs:
     list by All sources / Pack metrics / MF4 channels; event windows are shaded.
     Hide signal list collapses the picker; Maximize plot fills the viewer and
     restores the timeline/frame boxes when you leave the tab.
+  - Odometry: vehicle path in vehicle coordinates with 5 m grid, current
+    position, signed speed shown as magnitude plus R/D/N, yaw, acceleration and
+    a highlighted recent trail.
+  - Split: any two viewer panels side by side (camera + plots, camera + CAN,
+    BEV + 3D, and the rest), with independent zoom and Swap panes.
 
 Bottom dock:
   - Sections are open/close boxes with a title, subtitle and ▲ Collapse / ▼
     Expand switch. Opening or closing one does not select, seek or change
     another. Hovering a narrow table cell shows the full signal name.
-  - Save data: objects, lanes, ego, channels, message tree or a frame image as
-    CSV/JSON/PNG. What to save and Which frames are separate boxes.
+  - Save data: camera images, messages, objects, lanes, ego/odometry, decoded
+    channels, pack events and plot timelines, plus optional MF4 signals,
+    geometry and event windows. What to save and Which frames are separate
+    boxes; long option lists scroll instead of clipping. The manifest records
+    every file and whether the export was cancelled.
   - Events: MF4-detected AEB/FCW/LDW windows with jump-to-frame, review and a
     Pack evidence column. Auto-align clocks compares several shared motion
     signals and event timing, accepts negative offsets, and shows confidence,
@@ -114,8 +118,11 @@ Bottom dock:
     current pack, MF4 and code versions. The default is <pack>.notes.md.
 
 Every bar and tab can be hidden, reopened, minimized or maximized with the Bars
-menu, the corner Bars button on a tab bar, or a right-click on any tab. Restore
-layout returns every panel to its previous size. Pack/MF4 reads, GitLab
+menu, the corner Bars button on a tab bar, or a right-click on any tab. The
+bottom Save data / Events / Explain / Code / Note area is freely resizable.
+Information, warnings and errors appear in a closable stack at the bottom right;
+file pickers and confirmations stay modal. Restore layout returns every panel to
+its previous size. Pack/MF4 reads, GitLab
 downloads and code comparisons keep a rotating blue/white SWM card on screen
 until they finish.
 
@@ -226,8 +233,10 @@ Ask the agent things such as:
   - "Why did FCW not trigger? Which inhibition in the code is active?"
   - "Compare the LDW trigger condition with the MF4 at the selected event."
 
-The agent tools are code_info, code_versions, code_search, code_read and
-code_explain. The MCP server exposes code_open, code_versions, code_search,
+The agent tools are code_info, code_versions, code_search, code_read,
+show_code and code_explain. Ask the agent to "show me the ... part" and it opens
+a code subpage with the repository path at the top and the requested lines
+highlighted. The MCP server exposes code_open, code_versions, code_search,
 code_read and code_explain.
 
 

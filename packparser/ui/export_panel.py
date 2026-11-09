@@ -1,4 +1,4 @@
-"""Bottom dock: two-step export (choose data, choose frames, save)."""
+"""Bottom dock: choose readable data groups, frames and destination."""
 
 from __future__ import annotations
 
@@ -15,7 +15,11 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .. import export as exporter
@@ -28,40 +32,28 @@ class ExportWorker(QThread):
     done = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, pack: Pack, out_dir: str, channels: list[str], frames: list[int], parent=None):
+    def __init__(self, pack: Pack, out_dir: str, channels: list[str],
+                 frames: list[int], mf4=None, offset: float = 0.0, parent=None):
         super().__init__(parent)
         self.pack = pack
         self.out_dir = out_dir
         self.channels = channels
         self.frames = frames
+        self.mf4 = mf4
+        self.offset = float(offset or 0.0)
 
     def run(self) -> None:
         try:
-            out = Path(self.out_dir)
-            out.mkdir(parents=True, exist_ok=True)
-            total = len(self.frames)
-            # Reuse the library export one frame at a time so the UI can show
-            # progress; the manifest is written by the library afterwards.
-            for i, idx in enumerate(self.frames):
-                frame = self.pack.frame(idx)
-                if "camera" in self.channels and frame.image is not None:
-                    d = out / "camera"
-                    d.mkdir(exist_ok=True)
-                    (d / f"frame_{idx:05d}.jpg").write_bytes(frame.image.payload)
-                if "messages" in self.channels and frame.message is not None:
-                    d = out / "messages"
-                    d.mkdir(exist_ok=True)
-                    (d / f"frame_{idx:05d}.json").write_text(
-                        self.pack.message_json(idx), encoding="utf-8"
-                    )
-                if "raw" in self.channels:
-                    blob = self.pack.opaque_bytes(idx)
-                    if blob:
-                        d = out / "raw"
-                        d.mkdir(exist_ok=True)
-                        (d / f"frame_{idx:05d}.bin").write_bytes(blob)
-                self.progress.emit(i + 1, total)
-            manifest = exporter.export(self.pack, out, self.channels, self.frames)
+            manifest = exporter.export(
+                self.pack,
+                Path(self.out_dir),
+                self.channels,
+                self.frames,
+                mf4=self.mf4,
+                offset=self.offset,
+                progress=lambda done, total: self.progress.emit(done, total),
+                cancelled=self.isInterruptionRequested,
+            )
             self.done.emit(manifest)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__}: {exc}")
@@ -72,81 +64,156 @@ class ExportPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("panel")
         self.pack: Pack | None = None
+        self.mf4 = None
+        self.offset = 0.0
         self.current_frame = 0
         self.worker: ExportWorker | None = None
+        self._last_dir: str | None = None
 
         title = QLabel("Save data")
         title.setObjectName("sectionTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hint = QLabel("Pick what to save, then the frames, then press Save data")
+        self.hint = QLabel(
+            "Choose data groups, then the frames. Everything shown in the viewer "
+            "is available: camera, objects, lanes, odometry, CAN, MF4 signals and events."
+        )
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
-        self.hint.setMinimumWidth(0)
-        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint.setMinimumHeight(34)
 
-        # step 1 - data
-        self.chk_camera = QCheckBox("Camera images (JPEG)")
-        self.chk_camera.setChecked(True)
-        self.chk_camera.setToolTip("Write each frame's camera image as a .jpg")
-        self.chk_messages = QCheckBox("Decoded messages (JSON)")
-        self.chk_messages.setChecked(True)
-        self.chk_messages.setToolTip("Write each frame's decoded message tree as JSON")
-        self.chk_raw = QCheckBox("Raw blocks (BIN)")
-        self.chk_raw.setToolTip("Write the raw protobuf bytes of every frame")
+        # -- what to save --------------------------------------------------
+        self.checks: dict[str, QCheckBox] = {}
+        pack_specs = [
+            ("camera", "Camera images (JPEG)", True,
+             "One .jpg per selected frame"),
+            ("messages", "Decoded messages (JSON)", True,
+             "Complete protobuf field tree per frame"),
+            ("objects", "Objects (CSV)", True,
+             "Every valid box with id, class, size, pose and pixel rect"),
+            ("lanes", "Lanes (CSV)", True,
+             "Lane boundaries with side, confidence and sampled points"),
+            ("ego", "Ego / odometry (CSV)", True,
+             "Signed speed, magnitude, gear, yaw, acceleration and position"),
+            ("channels", "Decoded channels (JSON)", True,
+             "All named pack channels decoded per frame"),
+            ("events", "Pack events (CSV)", True,
+             "AEB / FCW / LDW state for every selected frame"),
+            ("plots", "Plot timeline (CSV)", True,
+             "Speed, object/lane counts and event flags for plotting"),
+            ("raw", "Raw blocks (BIN)", False,
+             "Opaque per-frame block, useful for low-level inspection"),
+        ]
+        mf4_specs = [
+            ("mf4_signals", "MF4 signals (CSV)", False,
+             "Long format: frame, time, signal, value for every MF4 channel"),
+            ("mf4_geometry", "MF4 objects + lanes (CSV)", False,
+             "Fusion object geometry and lane boundaries at frame times"),
+            ("mf4_events", "MF4 event windows (CSV)", False,
+             "Detected AEB / FCW / LDW windows with source and duration"),
+        ]
+
+        pack_grid = QGridLayout()
+        pack_grid.setHorizontalSpacing(18)
+        pack_grid.setVerticalSpacing(8)
+        for i, (key, label, checked, tip) in enumerate(pack_specs):
+            check = QCheckBox(label)
+            check.setChecked(checked)
+            check.setToolTip(tip)
+            check.toggled.connect(self._update_hint)
+            self.checks[key] = check
+            pack_grid.addWidget(check, i // 2, i % 2)
+        pack_grid.setColumnStretch(0, 1)
+        pack_grid.setColumnStretch(1, 1)
+
+        mf4_grid = QGridLayout()
+        mf4_grid.setHorizontalSpacing(18)
+        mf4_grid.setVerticalSpacing(8)
+        for i, (key, label, checked, tip) in enumerate(mf4_specs):
+            check = QCheckBox(label)
+            check.setChecked(checked)
+            check.setEnabled(False)
+            check.setToolTip(tip)
+            check.toggled.connect(self._update_hint)
+            self.checks[key] = check
+            mf4_grid.addWidget(check, i // 2, i % 2)
+
         step1_box = CollapsibleBox(
             "1 · What to save",
-            "Tick the data types to include",
+            "Pack data is always available; MF4 groups require a loaded measurement.",
             expanded=True,
         )
+        step1_box.setMinimumWidth(470)
+        self.step1_box = step1_box
         step1 = step1_box.body_layout
-        step1.addWidget(self.chk_camera)
-        step1.addWidget(self.chk_messages)
-        step1.addWidget(self.chk_raw)
+        step1.addWidget(self._group_label("Pack data"))
+        step1.addLayout(pack_grid)
+        step1.addWidget(self._group_label("MF4 measurement"))
+        step1.addLayout(mf4_grid)
+        self.mf4_hint = QLabel("No MF4 loaded — MF4 groups are disabled.")
+        self.mf4_hint.setObjectName("muted")
+        self.mf4_hint.setWordWrap(True)
+        step1.addWidget(self.mf4_hint)
 
-        # step 2 - frames
+        # -- which frames --------------------------------------------------
         self.rb_all = QRadioButton("All frames")
         self.rb_all.setChecked(True)
         self.rb_all.setToolTip("Export every frame in the recording")
-        self.rb_current = QRadioButton("Current frame")
+        self.rb_current = QRadioButton("Current frame only")
         self.rb_current.setToolTip("Export only the frame shown in the viewer")
         self.rb_range = QRadioButton("Frame range")
-        self.rb_range.setToolTip("Export the inclusive frame range below")
+        self.rb_range.setToolTip("Export the inclusive range below")
         self.spin_from = QSpinBox()
         self.spin_to = QSpinBox()
-        for s in (self.spin_from, self.spin_to):
-            s.setRange(0, 0)
-            s.setFixedWidth(80)
-            s.setToolTip("First and last frame of the range to export")
+        for spin in (self.spin_from, self.spin_to):
+            spin.setRange(0, 0)
+            spin.setMinimumWidth(92)
+            spin.setToolTip("First and last frame of the range to export")
         range_row = QHBoxLayout()
-        range_row.setSpacing(4)
-        range_row.addStretch(1)
+        range_row.setSpacing(8)
+        range_row.addWidget(QLabel("From"))
         range_row.addWidget(self.spin_from)
-        range_row.addWidget(QLabel("to"))
+        range_row.addSpacing(6)
+        range_row.addWidget(QLabel("To"))
         range_row.addWidget(self.spin_to)
         range_row.addStretch(1)
+
         step2_box = CollapsibleBox(
             "2 · Which frames",
-            "All frames, the current frame, or a range",
+            "All frames, the current frame, or a range you can read at a glance.",
             expanded=True,
         )
+        step2_box.setMinimumWidth(280)
         step2 = step2_box.body_layout
         step2.addWidget(self.rb_all)
         step2.addWidget(self.rb_current)
         step2.addWidget(self.rb_range)
         step2.addLayout(range_row)
+        step2.addStretch(1)
 
-        for w in (self.chk_camera, self.chk_messages, self.chk_raw,
-                  self.rb_all, self.rb_current, self.rb_range):
-            w.toggled.connect(self._update_hint)
+        for widget in (self.rb_all, self.rb_current, self.rb_range):
+            widget.toggled.connect(self._update_hint)
         self.spin_from.valueChanged.connect(self._update_hint)
         self.spin_to.valueChanged.connect(self._update_hint)
 
-        # step 3 - save
-        self.btn_export = QPushButton("Save data…")
+        cards = QSplitter(Qt.Orientation.Horizontal)
+        cards.addWidget(step1_box)
+        cards.addWidget(step2_box)
+        cards.setChildrenCollapsible(False)
+        cards.setSizes([660, 330])
+
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(8)
+        body_lay.addWidget(cards, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        # -- actions -------------------------------------------------------
+        self.btn_export = QPushButton("Save selected data…")
         self.btn_export.setObjectName("primary")
-        self.btn_export.setToolTip(
-            "Choose a destination folder and write the selected data"
-        )
+        self.btn_export.setToolTip("Choose a destination and write the selected data")
         self.btn_export.clicked.connect(self.choose_and_export)
         self.btn_open = QPushButton("Open folder")
         self.btn_open.setEnabled(False)
@@ -154,11 +221,13 @@ class ExportPanel(QFrame):
         self.btn_open.clicked.connect(self._open_folder)
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
-        self.btn_cancel.setToolTip("Stop the running export")
+        self.btn_cancel.setToolTip("Stop the running export after the current file")
         self.btn_cancel.clicked.connect(self._cancel)
 
         self.progress = QProgressBar()
         self.progress.setVisible(False)
+        self.progress.setMinimumWidth(260)
+        self.progress.setMaximumWidth(620)
         self.status = QLabel("")
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
@@ -171,27 +240,23 @@ class ExportPanel(QFrame):
         actions.addWidget(self.btn_open)
         actions.addWidget(self.btn_cancel)
         actions.addStretch(1)
-        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.progress.setMaximumWidth(520)
 
-        grid = QGridLayout()
-        grid.setContentsMargins(14, 10, 14, 10)
-        grid.setHorizontalSpacing(32)
-        grid.setVerticalSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(8)
+        outer.addWidget(title)
+        outer.addWidget(self.hint)
+        outer.addWidget(scroll, 1)
+        outer.addLayout(actions)
+        outer.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addWidget(self.status)
 
-        grid.addWidget(title, 0, 0, 1, 2)
-        grid.addWidget(self.hint, 1, 0, 1, 2)
-        grid.addWidget(step1_box, 2, 0)
-        grid.addWidget(step2_box, 2, 1)
-        grid.addLayout(actions, 3, 0, 1, 2)
-        grid.addWidget(
-            self.progress, 4, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter
-        )
-        grid.addWidget(self.status, 5, 0, 1, 2)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        self.setLayout(grid)
-        self._last_dir: str | None = None
+    @staticmethod
+    def _group_label(text: str) -> QLabel:
+        label = QLabel(text.upper())
+        label.setStyleSheet("color: #7f8da0; font-size: 10px; font-weight: 800;"
+                            " letter-spacing: 1px; padding-top: 2px;")
+        return label
 
     # -- api ---------------------------------------------------------------
 
@@ -206,20 +271,29 @@ class ExportPanel(QFrame):
         self.status.setText("")
         self._update_hint()
 
+    def set_context(self, mf4, offset: float) -> None:
+        self.mf4 = mf4
+        self.offset = float(offset or 0.0)
+        enabled = mf4 is not None
+        for key in ("mf4_signals", "mf4_geometry", "mf4_events"):
+            check = self.checks.get(key)
+            if check is not None:
+                check.setEnabled(enabled)
+                if not enabled:
+                    check.setChecked(False)
+        self.mf4_hint.setText(
+            f"MF4 attached: {Path(mf4.path).name} — {len(mf4.signal_names()):,} channels."
+            if enabled else "No MF4 loaded — MF4 groups are disabled."
+        )
+        self._update_hint()
+
     def set_current_frame(self, index: int) -> None:
         self.current_frame = index
 
     # -- selection ---------------------------------------------------------
 
     def selected_channels(self) -> list[str]:
-        out = []
-        if self.chk_camera.isChecked():
-            out.append("camera")
-        if self.chk_messages.isChecked():
-            out.append("messages")
-        if self.chk_raw.isChecked():
-            out.append("raw")
-        return out
+        return [key for key, check in self.checks.items() if check.isChecked()]
 
     def selected_frames(self) -> list[int]:
         if self.pack is None:
@@ -228,7 +302,7 @@ class ExportPanel(QFrame):
         if self.rb_all.isChecked():
             return list(range(n))
         if self.rb_current.isChecked():
-            return [self.current_frame]
+            return [max(0, min(n - 1, self.current_frame))]
         a, b = sorted((self.spin_from.value(), self.spin_to.value()))
         return list(range(a, min(b, n - 1) + 1))
 
@@ -238,10 +312,16 @@ class ExportPanel(QFrame):
         channels = self.selected_channels()
         frames = self.selected_frames()
         if not channels:
-            self.hint.setText("Tick at least one data type to save")
+            self.hint.setText("Tick at least one data type to save.")
             return
-        names = {"camera": "images", "messages": "messages", "raw": "raw blocks"}
-        data = " + ".join(names[channel] for channel in channels)
+        names = {
+            "camera": "images", "messages": "messages", "objects": "objects",
+            "lanes": "lanes", "ego": "odometry", "channels": "decoded channels",
+            "events": "pack events", "plots": "plot timeline", "raw": "raw blocks",
+            "mf4_signals": "MF4 signals", "mf4_geometry": "MF4 objects/lanes",
+            "mf4_events": "MF4 event windows",
+        }
+        data = " + ".join(names.get(channel, channel) for channel in channels)
         frames_text = "1 frame" if len(frames) == 1 else f"{len(frames)} frames"
         self.hint.setText(f"{frames_text} · {data}")
 
@@ -251,7 +331,10 @@ class ExportPanel(QFrame):
         if self.pack is None or self.worker is not None:
             return
         if not self.selected_channels():
-            self.status.setText("Tick at least one data type before saving")
+            self.status.setText("Tick at least one data type before saving.")
+            return
+        if any(key.startswith("mf4_") for key in self.selected_channels()) and self.mf4 is None:
+            self.status.setText("Load the MF4 measurement before exporting MF4 groups.")
             return
         start = str(Path(self._last_dir) if self._last_dir else Path(self.pack.path).parent)
         folder = QFileDialog.getExistingDirectory(self, "Export to folder", start)
@@ -267,10 +350,13 @@ class ExportPanel(QFrame):
         self.progress.setValue(0)
         self.btn_export.setEnabled(False)
         self.btn_cancel.setEnabled(True)
-        self.status.setText("Saving…")
-        self.worker = ExportWorker(self.pack, folder, self.selected_channels(), frames, self)
-        self.worker.progress.connect(lambda d, t: self.progress.setValue(d))
-        self.worker.done.connect(lambda m: self._finish(m, folder))
+        self.status.setText(f"Saving {len(frames)} frame(s) to {folder}…")
+        self.worker = ExportWorker(
+            self.pack, folder, self.selected_channels(), frames,
+            mf4=self.mf4, offset=self.offset, parent=self,
+        )
+        self.worker.progress.connect(lambda done, total: self.progress.setValue(done))
+        self.worker.done.connect(lambda manifest: self._finish(manifest, folder))
         self.worker.failed.connect(self._fail)
         self.worker.start()
 
@@ -281,10 +367,13 @@ class ExportPanel(QFrame):
         self.btn_cancel.setEnabled(False)
         self.btn_open.setEnabled(True)
         self._last_dir = folder
-        w = manifest.get("written", {})
-        self.status.setText(
-            f"Saved {w.get('files', 0)} files · {w.get('bytes', 0) / 1048576:.1f} MB\n{folder}"
+        written = manifest.get("written", {})
+        message = (
+            f"Saved {written.get('files', 0)} files · "
+            f"{written.get('bytes', 0) / 1048576:.1f} MB\n{folder}"
         )
+        self.status.setText(message)
+        self._notify("success", "Export complete", message)
 
     def _fail(self, message: str) -> None:
         self.worker = None
@@ -292,16 +381,23 @@ class ExportPanel(QFrame):
         self.btn_export.setEnabled(True)
         self.btn_cancel.setEnabled(False)
         self.status.setText("Export failed: " + message)
+        self._notify("error", "Export failed", message)
 
     def _cancel(self) -> None:
         if self.worker is not None:
             self.worker.requestInterruption()
             self.status.setText("Cancelling after the current frame…")
 
+    def _notify(self, kind: str, title: str, message: str) -> None:
+        window = self.window()
+        notifier = getattr(window, "notifications", None)
+        if notifier is not None:
+            notifier.show_message(kind, title, message)
+
     def _open_folder(self) -> None:
         if not self._last_dir:
             return
-        from PySide6.QtGui import QDesktopServices
         from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
 
         QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_dir))

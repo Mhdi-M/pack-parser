@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDoubleSpinBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -17,7 +18,9 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSizePolicy,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -225,39 +228,66 @@ class EventsPanel(QWidget):
 
         opts_box = CollapsibleBox(
             "Export options",
-            "Window padding and which signals to save",
+            "Padding is MF4 time around each event. Choose which signals to write.",
             expanded=True,
         )
-        opts_box.setMinimumWidth(280)
-        opts = opts_box.body_layout
-        pre_row = QHBoxLayout()
-        pre_row.setSpacing(4)
-        pre_row.addStretch(1)
-        pre_row.addWidget(QLabel("before"))
-        pre_row.addWidget(self.spin_pre)
-        pre_row.addWidget(QLabel("after"))
-        pre_row.addWidget(self.spin_post)
-        pre_row.addStretch(1)
-        opts.addLayout(pre_row)
-        signal_row = QHBoxLayout()
-        signal_row.setSpacing(12)
-        signal_row.addStretch(1)
-        signal_row.addWidget(self.rb_all)
-        signal_row.addWidget(self.rb_sel)
-        signal_row.addStretch(1)
-        opts.addLayout(signal_row)
-        opts.addWidget(self.btn_export, 0, Qt.AlignmentFlag.AlignHCenter)
+        opts_box.setMinimumWidth(340)
+        opts_body = QWidget()
+        opts = QVBoxLayout(opts_body)
+        opts.setContentsMargins(0, 0, 0, 0)
+        opts.setSpacing(7)
+        for label, spin, tip in (
+            ("Before event", self.spin_pre,
+             "Extra MF4 time saved before the event window starts"),
+            ("After event", self.spin_post,
+             "Extra MF4 time saved after the event window ends"),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            text = QLabel(label)
+            text.setMinimumWidth(96)
+            text.setToolTip(tip)
+            row.addWidget(text)
+            row.addWidget(spin, 1)
+            opts.addLayout(row)
+        signal_label = QLabel("Signals to save")
+        signal_label.setObjectName("muted")
+        opts.addWidget(signal_label)
+        opts.addWidget(self.rb_all)
+        opts.addWidget(self.rb_sel)
+        opts.addSpacing(6)
+        opts.addWidget(self.btn_export)
         opts.addWidget(self.progress)
+        self.export_hint = QLabel(
+            "One CSV per event window: the event row plus every MF4 sample "
+            "inside the padded window."
+        )
+        self.export_hint.setObjectName("muted")
+        self.export_hint.setWordWrap(True)
+        opts.addWidget(self.export_hint)
+        opts.addStretch(1)
+        opts_scroll = QScrollArea()
+        opts_scroll.setWidgetResizable(True)
+        opts_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        opts_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        opts_scroll.setWidget(opts_body)
+        opts_box.body_layout.addWidget(opts_scroll, 1)
 
-        left = QVBoxLayout()
-        left.setSpacing(4)
-        left.addWidget(self.table, 1)
-        left.addWidget(self.lbl_export)
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(4)
+        left_lay.addWidget(self.table, 1)
+        left_lay.addWidget(self.lbl_export)
 
-        body = QHBoxLayout()
-        body.setSpacing(10)
-        body.addLayout(left, 1)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.addWidget(left)
         body.addWidget(opts_box)
+        body.setChildrenCollapsible(False)
+        body.setSizes([760, 360])
+        self.body_splitter = body
 
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -313,7 +343,7 @@ class EventsPanel(QWidget):
         lay.addLayout(kinds_row)
         lay.addLayout(sync)
         lay.addWidget(self.sync_warning)
-        lay.addLayout(body, 1)
+        lay.addWidget(body, 1)
 
     # -- api ---------------------------------------------------------------
 

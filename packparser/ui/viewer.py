@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -22,16 +31,28 @@ from PySide6.QtWidgets import (
 )
 
 from .. import proto
+from ..channels import project_ground
 from ..objects import BOX3D_EDGES
 from ..pack import Pack, jpeg_size
 from ..tracks import TrackIndex
 from . import theme
-from .bev import CLASS_COLORS, BevWidget, EventBar, ObjectTable, Scene3D, box_uid
+from .bev import (
+    CLASS_COLORS,
+    BevWidget,
+    EventBar,
+    ObjectTable,
+    Scene3D,
+    box_uid,
+    draw_label_badges,
+    lane_colour,
+)
 from .can_panel import CanPanel
 from .compare_panel import ComparePanel
 from .join_panel import JoinPanel
+from .odometry_panel import OdometryPanel
 from .plots_panel import PlotsPanel
 from .signals import SignalsPanel
+from .split_view import SplitView
 from .timeline import EVENT_COLORS, TimelineStrip
 from .widgets import SwitchButton
 
@@ -119,6 +140,10 @@ class ImageCanvas(QWidget):
         self.boxes: list = []
         self.hidden_ids: set[int] = set()
         self.selected_id: int | None = None
+        self.lanes: list = []
+        self.homography = None
+        self.source_size: tuple[float, float] | None = None
+        self.ego: dict = {}
         self._hit: list[tuple[int, QPolygonF]] = []
         self._s = 1.0
         self._ox = 0.0
@@ -132,6 +157,9 @@ class ImageCanvas(QWidget):
         self._zoom = 1.0
         self._offset = QPointF(0, 0)
         self.boxes = []
+        self.lanes = []
+        self.homography = None
+        self.ego = {}
         self._hit = []
         self.update()
 
@@ -145,6 +173,17 @@ class ImageCanvas(QWidget):
 
     def set_boxes(self, boxes: list) -> None:
         self.boxes = boxes
+        self.update()
+
+    def set_lanes(self, lanes: list, homography=None,
+                  source_size: tuple[float, float] | None = None) -> None:
+        self.lanes = lanes or []
+        self.homography = homography
+        self.source_size = source_size
+        self.update()
+
+    def set_ego(self, ego: dict | None) -> None:
+        self.ego = dict(ego or {})
         self.update()
 
     def set_hidden(self, ids: set[int]) -> None:
@@ -195,7 +234,81 @@ class ImageCanvas(QWidget):
         ox, oy = cx - w / 2, cy - h / 2
         self._s, self._ox, self._oy = s, ox, oy
         p.drawPixmap(int(ox), int(oy), int(w), int(h), self._pix)
+        self._paint_lanes(p, s, ox, oy)
         self._paint_boxes(p, s, ox, oy)
+        self._paint_hud(p, s, ox, oy)
+
+    def _paint_lanes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
+        if not self.lanes or not self.homography or self._pix is None:
+            return
+        sw, sh = self.source_size or (1824.0, 940.0)
+        if sw <= 0 or sh <= 0:
+            return
+        iw = self._pix.width() * s
+        ih = self._pix.height() * s
+        p.save()
+        p.setClipRect(QRectF(ox, oy, iw, ih))
+        for index, lane in enumerate(self.lanes):
+            if lane.get("side") == "center":
+                continue
+            points = []
+            for x, y in lane.get("points") or []:
+                if x < 3.0:
+                    continue
+                projected = project_ground(self.homography, float(x), float(y))
+                if projected is None:
+                    continue
+                u, v = projected
+                if -sw * 0.5 <= u <= sw * 1.5 and -sh * 0.5 <= v <= sh * 1.5:
+                    points.append(QPointF(ox + (u / sw) * iw,
+                                          oy + (v / sh) * ih))
+            if len(points) < 2:
+                continue
+            colour = QColor(lane_colour(lane, index))
+            p.setPen(QPen(colour, 2.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolyline(QPolygonF(points))
+        p.restore()
+
+    def _paint_hud(self, p: QPainter, s: float, ox: float, oy: float) -> None:
+        if self._pix is None:
+            return
+        iw = self._pix.width() * s
+        ih = self._pix.height() * s
+        cx = ox + iw / 2
+        p.save()
+        p.setClipRect(QRectF(ox, oy, iw, ih))
+        guide = QColor(theme.ACCENT)
+        guide.setAlpha(125)
+        p.setPen(QPen(guide, 1.2, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(cx, oy + 4), QPointF(cx, oy + ih - 4))
+        speed = self.ego.get("speed_abs_kph")
+        if speed is None and self.ego.get("speed_kph") is not None:
+            try:
+                speed = abs(float(self.ego.get("speed_kph")))
+            except (TypeError, ValueError):
+                speed = None
+        gear = self.ego.get("gear") or "N"
+        text = "— km/h" if speed is None else f"{float(speed):.1f} km/h  [{gear}]"
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPointSizeF(max(10.0, font.pointSizeF() + 1))
+        p.setFont(font)
+        metrics = QFontMetrics(font)
+        width = metrics.horizontalAdvance(text) + 22
+        height = metrics.height() + 12
+        rect = QRectF(cx - width / 2, oy + ih / 2 - height / 2, width, height)
+        p.setPen(QPen(QColor(theme.ACCENT), 1.2))
+        p.setBrush(QColor(9, 15, 24, 225))
+        p.drawRoundedRect(rect, 8.0, 8.0)
+        if gear == "R":
+            p.setPen(QColor("#ff8a80"))
+        elif gear == "D":
+            p.setPen(QColor("#7ee787"))
+        else:
+            p.setPen(QColor("#e3b341"))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
 
     def _paint_boxes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
         self._hit = []
@@ -206,6 +319,9 @@ class ImageCanvas(QWidget):
         base = self.font()
         base.setPointSizeF(max(7.5, base.pointSizeF() - 0.5))
         p.setFont(base)
+        p.save()
+        p.setClipRect(QRectF(ox, oy, iw, ih))
+        labels = []
         for box in self.boxes:
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -238,11 +354,7 @@ class ImageCanvas(QWidget):
                 text = box.label
                 if size is not None:
                     text += f"  {size[0]:.0f}x{size[1]:.0f} px"
-                y = y0 - 4
-                if y < base.pointSizeF() + 2:
-                    y = y1 + base.pointSizeF() + 3
-                p.setPen(QColor("#ffffff") if selected else colour)
-                p.drawText(QPointF(max(0.0, x0), min(float(self.height()), y)), text)
+                labels.append((x0, y0, text, colour.name(), selected))
 
             norm_corners = getattr(box, "norm_corners", None) or []
             if len(norm_corners) == 8:
@@ -255,6 +367,11 @@ class ImageCanvas(QWidget):
                     p.drawLine(corners[a], corners[b])
                 if poly is None:
                     self._hit.append((uid, QPolygonF(corners)))
+                    top = min(corners, key=lambda q: q.y())
+                    labels.append((top.x(), top.y(), box.label,
+                                   colour.name(), selected))
+        p.restore()
+        draw_label_badges(p, labels, QRectF(self.rect()), base)
 
     # -- interaction -------------------------------------------------------
 
@@ -381,6 +498,8 @@ class Viewer(QWidget):
         self.compare_panel = ComparePanel()
         self.join_panel = JoinPanel()
         self.plots = PlotsPanel()
+        self.odometry = OdometryPanel()
+        self.split_view = SplitView()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
@@ -394,7 +513,10 @@ class Viewer(QWidget):
         self.tabs.addTab(self.compare_panel, "Compare")
         self.tabs.addTab(self.join_panel, "Join")
         self.tabs.addTab(self.plots, "Plots")
-        self.tabs.setTabToolTip(0, "Camera image with the pack's pixel boxes and 3D box edges.")
+        self.tabs.addTab(self.odometry, "Odometry")
+        self.tabs.addTab(self.split_view, "Split")
+        self.tabs.setTabToolTip(0, "Camera image with coloured lane overlays, "
+                                   "boxes and the live centre speed line.")
         self.tabs.setTabToolTip(1, "Every decoded pack channel value for this frame "
                                    "(speed, yaw, objects, lanes, flags); filter and save to CSV.")
         self.tabs.setTabToolTip(2, "Object table: id, class, confidence, size, position, heading, speed.")
@@ -407,6 +529,10 @@ class Viewer(QWidget):
         self.tabs.setTabToolTip(9, "Joined table: pack values plus selected CAN and MF4 signals.")
         self.tabs.setTabToolTip(10, "Plot pack metrics and MF4 signals over the recording; "
                                      "zoom and click to seek.")
+        self.tabs.setTabToolTip(11, "Vehicle path, signed speed with R/D/N gear, "
+                                     "acceleration and yaw from odometry.")
+        self.tabs.setTabToolTip(12, "Two panels side by side: camera + plots, "
+                                     "camera + CAN, BEV + 3D, or any other pair.")
         self.tabs.setTabEnabled(5, False)
         self.tabs.setTabEnabled(10, False)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -416,6 +542,15 @@ class Viewer(QWidget):
         self.btn_fit.setObjectName("toolbar")
         self.btn_fit.setToolTip("Fit the whole camera image in the view")
         self.btn_fit.clicked.connect(self.canvas.fit)
+        self.btn_view_out = QPushButton("View −")
+        self.btn_view_out.setToolTip("Zoom out of the active BEV/3D view")
+        self.btn_view_in = QPushButton("View +")
+        self.btn_view_in.setToolTip("Zoom into the active BEV/3D view")
+        self.btn_view_reset = QPushButton("Reset")
+        self.btn_view_reset.setToolTip("Reset BEV/3D zoom and pan (or double-click the view)")
+        self.btn_view_out.clicked.connect(lambda: self._spatial_zoom(1 / 1.2))
+        self.btn_view_in.clicked.connect(lambda: self._spatial_zoom(1.2))
+        self.btn_view_reset.clicked.connect(self._spatial_reset)
         self.btn_zoom_out = QPushButton("Zoom −")
         self.btn_zoom_out.setObjectName("toolbar")
         self.btn_zoom_out.setToolTip("Zoom out of the camera image")
@@ -447,6 +582,10 @@ class Viewer(QWidget):
         bar.addWidget(self.btn_zoom_out)
         bar.addWidget(self.btn_zoom_in)
         bar.addWidget(self.btn_fit)
+        bar.addSpacing(8)
+        bar.addWidget(self.btn_view_out)
+        bar.addWidget(self.btn_view_in)
+        bar.addWidget(self.btn_view_reset)
         bar.addSpacing(12)
         bar.addWidget(self.btn_mf4)
         bar.addStretch(1)
@@ -576,6 +715,7 @@ class Viewer(QWidget):
         self.canvas.objectClicked.connect(self._select_object)
         self.bev.objectClicked.connect(self._select_object)
         self.scene3d.objectClicked.connect(self._select_object)
+        self.split_view.objectSelected.connect(self._select_object)
         self.event_bar.jumpRequested.connect(self._jump_event)
         self.timeline.seekRequested.connect(self._seek_time)
         self.compare_panel.openRequested.connect(self.compareRequested)
@@ -623,6 +763,8 @@ class Viewer(QWidget):
         self.compare_panel.set_pack(pack)
         self.join_panel.set_pack(pack)
         self.plots.set_pack(pack)
+        self.odometry.set_pack(pack)
+        self.split_view.set_pack(pack)
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(pack.frames) - 1))
         self.slider.setValue(0)
@@ -646,6 +788,8 @@ class Viewer(QWidget):
         self.timeline.set_offset(offset)
         self.join_panel.set_context(mf4, offset)
         self.plots.set_context(mf4, offset)
+        self.odometry.set_context(mf4, offset)
+        self.split_view.set_context(mf4, offset)
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -658,6 +802,29 @@ class Viewer(QWidget):
 
     def set_tab(self, index: int) -> None:
         self.tabs.setCurrentIndex(max(0, min(self.tabs.count() - 1, int(index))))
+
+    def _spatial_widgets(self) -> list:
+        index = self.tabs.currentIndex()
+        if index == 3:
+            return [self.bev]
+        if index == 4:
+            return [self.scene3d]
+        if index == 12 and getattr(self, "split_view", None) is not None:
+            out = []
+            for widgets in getattr(self.split_view, "_pages", []):
+                for key in ("bev", "3d"):
+                    if widgets[key].isVisible():
+                        out.append(widgets[key])
+            return out
+        return []
+
+    def _spatial_zoom(self, factor: float) -> None:
+        for widget in self._spatial_widgets():
+            widget.zoom_by(factor)
+
+    def _spatial_reset(self) -> None:
+        for widget in self._spatial_widgets():
+            widget.reset_view()
 
     def _seek_time(self, pack_time: float) -> None:
         if self.pack is None:
@@ -750,6 +917,7 @@ class Viewer(QWidget):
         self.canvas.set_hidden(hidden)
         self.bev.set_hidden(hidden)
         self.scene3d.set_hidden(hidden)
+        self.split_view.set_hidden(hidden)
 
     def _toggle_all_boxes(self, visible: bool) -> None:
         if visible:
@@ -774,6 +942,7 @@ class Viewer(QWidget):
         self.canvas.set_selected(self.selected_id)
         self.bev.set_selected(self.selected_id)
         self.scene3d.set_selected(self.selected_id)
+        self.split_view.set_selected(self.selected_id)
         self.objectSelected.emit(self.selected_id)
 
     # -- events -------------------------------------------------------------
@@ -811,8 +980,12 @@ class Viewer(QWidget):
     def _clear_scene(self) -> None:
         self.objects.set_objects([])
         self.canvas.set_boxes([])
+        self.canvas.set_lanes([])
+        self.canvas.set_ego({})
         self.bev.clear()
         self.scene3d.clear()
+        self.split_view.clear()
+        self.odometry.clear()
         self.event_bar.set_state({}, {})
         self.signals.set_time(None)
         self.plots.set_time(None)
@@ -911,6 +1084,10 @@ class Viewer(QWidget):
 
         self.objects.set_objects(boxes, ages)
         hidden = self.objects.hidden_ids()
+        source_size = self.pack.source_image_size()
+        homography = self.pack.camera_homography_at(index)
+        self.canvas.set_lanes(lanes, homography, source_size)
+        self.canvas.set_ego(ego)
         self.canvas.set_boxes(boxes)
         self.canvas.set_hidden(hidden)
         self.canvas.set_selected(self.selected_id)
@@ -924,6 +1101,16 @@ class Viewer(QWidget):
         self.scene3d.set_trails(trails)
         self.scene3d.set_hidden(hidden)
         self.scene3d.set_selected(self.selected_id)
+        self.odometry.set_frame(index)
+        frame = self.pack.frame(index)
+        image = frame.image.payload if frame.image is not None else None
+        self.split_view.set_scene(
+            image=image, boxes=boxes, lanes=lanes, ego=ego,
+            homography=homography, source_size=source_size, t=t,
+            active=active, margins=margins, index=index, trails=trails,
+            ages=ages, plot_time=plot_time, hidden=hidden,
+            selected=self.selected_id,
+        )
         self.event_bar.set_state(active, counts, sources)
         if self.mf4 is not None and t is not None:
             mf4_only = [

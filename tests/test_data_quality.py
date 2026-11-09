@@ -1,0 +1,70 @@
+"""Regression checks for the data the viewer and exports rely on."""
+
+from __future__ import annotations
+
+import unittest
+
+from packparser.channels import _lanes_from_lane_lines, fit_homography, homography_residual, project_ground
+from packparser.objects import PackBox, box_is_valid, dedupe_boxes
+
+
+class DataQualityTests(unittest.TestCase):
+    def test_invalid_placeholder_boxes_are_rejected(self):
+        placeholder = PackBox(
+            index=0, object_id=7, type_id=1,
+            dist_x=0.0, dist_y=0.0, length=0.0, width=0.0, height=0.0,
+            conf=10.0,
+        )
+        self.assertFalse(box_is_valid(placeholder))
+        pixel_only = PackBox(
+            index=0, object_id=8, type_id=6, conf=4.0,
+            rect=(10.0, 10.0, 30.0, 30.0), dist_x=12.0, dist_y=0.0,
+        )
+        self.assertTrue(box_is_valid(pixel_only))
+
+    def test_full_and_rear_pair_prefers_the_full_box(self):
+        full = PackBox(
+            index=0, object_id=11, type_id=1, channel="vehicle_result",
+            conf=8.0, dist_x=20.0, length=4.8, width=1.8, height=1.5,
+            rect=(100.0, 100.0, 180.0, 160.0),
+        )
+        rear = PackBox(
+            index=0, object_id=11, type_id=0, channel="vehicle_result",
+            conf=7.0, dist_x=20.0, length=4.8, width=1.8, height=1.5,
+            rect=(110.0, 110.0, 190.0, 170.0),
+        )
+        out = dedupe_boxes([rear, full])
+        self.assertEqual(1, len(out))
+        self.assertEqual(1, out[0].type_id)
+
+    def test_duplicate_lane_ids_are_drawn_once_and_extrapolation_stops(self):
+        lines = [
+            {"id": 1, "coeffs": [-2.0, 0.0, 0.0],
+             "end_points": [{"x": 30.0, "y": -2.0}]},
+            {"id": 1, "coeffs": [-2.05, 0.0, 0.0],
+             "end_points": [{"x": 30.0, "y": -2.05}]},
+            {"id": 2, "coeffs": [2.0, 0.0, 0.0],
+             "end_points": [{"x": 24.0, "y": 2.0}]},
+        ]
+        lanes = _lanes_from_lane_lines(lines)
+        self.assertEqual(2, len(lanes))
+        self.assertEqual({"right", "left"}, {lane["side"] for lane in lanes})
+        by_id = {lane["id"]: lane for lane in lanes}
+        self.assertEqual(-2.0, by_id[1]["points"][0][1])
+        self.assertLessEqual(max(x for x, _y in by_id[1]["points"]), 30.0)
+        self.assertLessEqual(max(x for x, _y in by_id[2]["points"]), 24.0)
+
+    def test_ground_homography_round_trips(self):
+        world = [(10.0, -3.0), (10.0, 3.0), (20.0, -3.0),
+                 (20.0, 3.0), (30.0, -3.0), (30.0, 3.0)]
+        image = [(x * 20.0 + 500.0, 500.0 - y * 25.0) for x, y in world]
+        h = fit_homography(world, image)
+        self.assertIsNotNone(h)
+        self.assertLess(homography_residual(h, world, image), 1e-6)
+        u, v = project_ground(h, 20.0, 0.0)
+        self.assertAlmostEqual(900.0, u, places=6)
+        self.assertAlmostEqual(500.0, v, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

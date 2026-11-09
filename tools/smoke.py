@@ -215,11 +215,13 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
 
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
-    assert window.viewer.tabs.count() == 11, window.viewer.tabs.count()
+    assert window.viewer.tabs.count() == 13, window.viewer.tabs.count()
     assert window.viewer.tabs.tabText(9) == "Join"
     assert window.viewer.tabs.tabText(10) == "Plots"
+    assert window.viewer.tabs.tabText(11) == "Odometry"
+    assert window.viewer.tabs.tabText(12) == "Split"
     assert window.viewer.tabs.isTabEnabled(10) is False
-    print("ui: MainWindow has 11 tabs including Plots")
+    print("ui: MainWindow has 13 tabs including Plots, Odometry and Split")
 
     pack, mf4, _event = _fake_recording()
     panel = PlotsPanel()

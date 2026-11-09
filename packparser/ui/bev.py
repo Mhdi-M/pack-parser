@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -53,6 +61,73 @@ CLASS_NAMES = {
 CLASS_HEIGHT = {0: 1.6, 1: 1.5, 2: 2.2, 3: 2.8, 4: 2.9, 5: 1.7}
 
 EVENT_COLORS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
+
+#: Lane colours are per side, not per list index.  The nearest boundary is the
+#: brightest, the second boundary fades to a related hue.
+LANE_COLORS = {
+    "left": ("#34d399", "#a3e635"),
+    "right": ("#38bdf8", "#c084fc"),
+    "center": ("#fbbf24", "#f59e0b"),
+    "j3_left": ("#2dd4bf", "#84cc16"),
+    "j3_right": ("#60a5fa", "#f472b6"),
+}
+
+
+def lane_colour(lane: dict, index: int = 0) -> str:
+    side = str((lane or {}).get("side") or "other").lower()
+    first, second = LANE_COLORS.get(side, ("#94a3b8", "#cbd5e1"))
+    return first if index == 0 else second
+
+
+def draw_label_badges(p: QPainter, labels: list, bounds, font: QFont) -> None:
+    """Draw object labels with a greedy collision-avoiding layout.
+
+    Boxes close together used to paint their names on top of each other.  Each
+    label now gets a dark rounded background and is moved down (then sideways)
+    until it no longer overlaps an already placed label.
+    """
+    if not labels:
+        return
+    p.setFont(font)
+    fm = QFontMetrics(font)
+    placed: list[QRectF] = []
+    # Keep the selected object first, then prefer labels near the top of the
+    # scene.  When the area is genuinely full we drop a label instead of
+    # painting one badge over another.
+    ordered = sorted(labels, key=lambda item: (not item[4], item[1]))
+    for x, y, text, colour, selected in ordered[:16]:
+        text = str(text)
+        max_width = max(48.0, bounds.width() - 6.0)
+        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_width - 13.0))
+        width = min(max_width, fm.horizontalAdvance(text) + 13.0)
+        height = fm.height() + 5
+        tx = min(max(bounds.left() + 2.0, float(x)), bounds.right() - width - 2.0)
+        ty = float(y) - height
+        if ty < bounds.top() + 2.0:
+            ty = float(y) + 5.0
+        rect = QRectF(tx, ty, width, height)
+        fits = False
+        for _ in range(14):
+            if not any(rect.intersects(other) for other in placed):
+                fits = True
+                break
+            ty += height + 2.0
+            if ty + height > bounds.bottom() - 2.0:
+                ty = max(bounds.top() + 2.0, float(y) - height * 2.0)
+                tx = min(bounds.right() - width - 2.0, tx + 16.0)
+            rect.moveTo(tx, ty)
+        if not fits:
+            continue
+        placed.append(QRectF(rect))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(9, 14, 22, 215))
+        p.drawRoundedRect(rect, 4.0, 4.0)
+        p.setPen(QColor("#ffffff") if selected else QColor(colour))
+        p.drawText(
+            rect.adjusted(6.0, 0.0, -4.0, 0.0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            text,
+        )
 
 
 def box_uid(box) -> int:
@@ -177,6 +252,10 @@ class BevWidget(QWidget):
         self.class_colors = dict(palette or CLASS_COLORS)
         self.accent = accent or theme.ACCENT
         self.view_label = view_label
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._drag_last: QPointF | None = None
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def clear(self) -> None:
         self.boxes = []
@@ -188,6 +267,15 @@ class BevWidget(QWidget):
         self.active = {}
         self.trails = {}
         self._hit = []
+        self.update()
+
+    def zoom_by(self, factor: float) -> None:
+        self._zoom = max(0.25, min(8.0, self._zoom * float(factor)))
+        self.update()
+
+    def reset_view(self) -> None:
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
         self.update()
 
     def set_trails(self, trails: dict | None) -> None:
@@ -239,12 +327,13 @@ class BevWidget(QWidget):
         w = max(1, self.width() - 2 * margin)
         h = max(1, self.height() - 2 * margin - 30)
         x_min, x_max, y_abs = self._ranges()
-        scale = min(w / (x_max - x_min), h / (2 * y_abs))
+        base_scale = min(w / (x_max - x_min), h / (2 * y_abs))
+        scale = base_scale * self._zoom
 
         def to_screen(x: float, y: float) -> QPointF:
             px = margin + (x - x_min) * scale + (w - (x_max - x_min) * scale) / 2
             py = margin + 24 + h / 2 - y * scale
-            return QPointF(px, py)
+            return QPointF(px + self._pan.x(), py + self._pan.y())
 
         # grid: distance rings every 10 m ahead of the ego
         p.setPen(QPen(QColor(theme.BORDER), 1, Qt.PenStyle.DotLine))
@@ -263,13 +352,18 @@ class BevWidget(QWidget):
         p.setPen(QPen(QColor(theme.BORDER), 1))
         p.drawLine(to_screen(x_min, 0), to_screen(x_max, 0))
 
-        # lane boundaries
-        primary = {
-            lane["side"]: lane
-            for lane in self.lanes
-            if lane["side"] in ("left", "right")
-        }
-        left_lane, right_lane = primary.get("left"), primary.get("right")
+        # lane boundaries: nearest left/right bound the ego corridor, but every
+        # boundary keeps its own side colour so adjacent lanes are distinguishable.
+        lefts = sorted(
+            (lane for lane in self.lanes if lane.get("side") == "left"),
+            key=lambda lane: abs(lane["points"][0][1]) if lane.get("points") else 99.0,
+        )
+        rights = sorted(
+            (lane for lane in self.lanes if lane.get("side") == "right"),
+            key=lambda lane: abs(lane["points"][0][1]) if lane.get("points") else 99.0,
+        )
+        left_lane = lefts[0] if lefts else None
+        right_lane = rights[0] if rights else None
         if left_lane is not None and right_lane is not None:
             left_pts = [to_screen(px_, py_) for px_, py_ in left_lane["points"]]
             right_pts = [to_screen(px_, py_) for px_, py_ in right_lane["points"]]
@@ -279,14 +373,15 @@ class BevWidget(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(56, 189, 248, 24))
                 p.drawPolygon(ribbon)
-        for lane in self.lanes:
-            if lane["side"] == "center":
+        for index, lane in enumerate(self.lanes):
+            if lane.get("side") == "center":
                 continue
             pts = [to_screen(px_, py_) for px_, py_ in lane["points"]]
             if len(pts) < 2:
                 continue
-            colour = QColor("#e2e8f0") if lane["side"] in ("left", "right") else QColor("#64748b")
-            p.setPen(QPen(colour, 2.6 if lane["side"] in ("left", "right") else 1.3))
+            colour = QColor(lane_colour(lane, index))
+            primary = lane is left_lane or lane is right_lane
+            p.setPen(QPen(colour, 2.8 if primary else 1.8))
             p.drawPolyline(QPolygonF(pts))
 
         # motion trails: earlier positions already transformed into this ego frame
@@ -329,6 +424,7 @@ class BevWidget(QWidget):
 
         # objects
         self._hit = []
+        labels = []
         for box in self.boxes:
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -345,12 +441,13 @@ class BevWidget(QWidget):
             p.drawPolygon(poly)
 
             anchor = max(pts, key=lambda q: -q.y())
-            p.setPen(QColor(theme.TEXT) if selected else QColor("#d7e0ea"))
             label = (
                 f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
                 f"  {box.distance:.1f} m"
             )
-            p.drawText(QPointF(anchor.x() - 10, anchor.y() - 5), label)
+            labels.append((anchor.x(), anchor.y() - 2, label,
+                           colour.name(), selected))
+        draw_label_badges(p, labels, QRectF(self.rect()), font)
 
         # header / HUD
         p.setPen(QColor(theme.MUTED))
@@ -358,9 +455,12 @@ class BevWidget(QWidget):
             p.drawText(margin, 18, self.note)
         else:
             p.drawText(margin, 18, f"t = {self.mf4_time:.2f} s")
-            speed = self.ego.get("speed_kph")
-            if speed is not None:
-                p.drawText(margin, self.height() - 10, f"ego {speed:.0f} km/h")
+            speed = self.ego.get("speed_abs_kph")
+            if speed is None:
+                speed = abs(float(self.ego.get("speed_kph") or 0.0))
+            gear = self.ego.get("gear") or "N"
+            p.drawText(margin, self.height() - 10,
+                       f"ego {float(speed):.0f} km/h  [{gear}]")
             left = self.margins.get("left_m")
             right = self.margins.get("right_m")
             if left is not None or right is not None:
@@ -389,12 +489,38 @@ class BevWidget(QWidget):
     # -- interaction -------------------------------------------------------
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._drag_last = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         pos = event.position()
         for object_id, poly in reversed(self._hit):
             if poly.containsPoint(pos, Qt.FillRule.WindingFill):
                 self.objectClicked.emit(object_id)
                 return
         self.objectClicked.emit(-1)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_last is not None:
+            delta = event.position() - self._drag_last
+            self._pan += delta
+            self._drag_last = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_last = None
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        step = event.angleDelta().y()
+        if step:
+            self.zoom_by(1.15 if step > 0 else 1 / 1.15)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.reset_view()
 
 
 class Scene3D(QWidget):
@@ -422,6 +548,10 @@ class Scene3D(QWidget):
         self.class_colors = dict(palette or CLASS_COLORS)
         self.accent = accent or theme.ACCENT
         self.view_label = view_label
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._drag_last: QPointF | None = None
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def clear(self) -> None:
         self.boxes = []
@@ -432,6 +562,15 @@ class Scene3D(QWidget):
         self.active = {}
         self.trails = {}
         self._hit = []
+        self.update()
+
+    def zoom_by(self, factor: float) -> None:
+        self._zoom = max(0.25, min(8.0, self._zoom * float(factor)))
+        self.update()
+
+    def reset_view(self) -> None:
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
         self.update()
 
     def set_trails(self, trails: dict | None) -> None:
@@ -460,7 +599,7 @@ class Scene3D(QWidget):
 
     def _projector(self):
         w, h = max(1, self.width()), max(1, self.height())
-        f = w * 0.9
+        f = w * 0.9 * self._zoom
         horizon = h * 0.30
         cam_x, cam_z = self.CAM_X, self.CAM_Z
 
@@ -470,7 +609,7 @@ class Scene3D(QWidget):
             # the left, which must land on the left of the screen, hence the minus.
             px = w / 2 - f * y / depth
             py = horizon - f * (z - cam_z) / depth
-            return QPointF(px, py)
+            return QPointF(px + self._pan.x(), py + self._pan.y())
 
         return project
 
@@ -503,13 +642,17 @@ class Scene3D(QWidget):
             p.setPen(QColor(theme.MUTED))
             p.drawText(QPointF(a.x() + 4, a.y() - 3), f"{dist} m")
 
-        # lane ribbon between the primary ego boundaries, then every lane side
-        primary = {
-            lane["side"]: lane
-            for lane in self.lanes
-            if lane["side"] in ("left", "right")
-        }
-        left, right = primary.get("left"), primary.get("right")
+        # lane ribbon between the nearest ego boundaries, then every lane side
+        lefts = sorted(
+            (lane for lane in self.lanes if lane.get("side") == "left"),
+            key=lambda lane: abs(lane["points"][0][1]) if lane.get("points") else 99.0,
+        )
+        rights = sorted(
+            (lane for lane in self.lanes if lane.get("side") == "right"),
+            key=lambda lane: abs(lane["points"][0][1]) if lane.get("points") else 99.0,
+        )
+        left = lefts[0] if lefts else None
+        right = rights[0] if rights else None
         if left is not None and right is not None:
             left_pts = [proj(x, y, 0.02) for x, y in left["points"]]
             right_pts = [proj(x, y, 0.02) for x, y in right["points"]]
@@ -521,19 +664,15 @@ class Scene3D(QWidget):
                 p.setOpacity(0.12)
                 p.drawPolygon(poly)
                 p.setOpacity(1.0)
-        for lane in self.lanes:
-            if lane["side"] == "center":
+        for index, lane in enumerate(self.lanes):
+            if lane.get("side") == "center":
                 continue
             pts = [proj(x, y, 0.02) for x, y in lane["points"]]
             if len(pts) < 2:
                 continue
-            is_primary = lane["side"] in ("left", "right")
-            p.setPen(
-                QPen(
-                    QColor("#e2e8f0") if is_primary else QColor("#64748b"),
-                    2.4 if is_primary else 1.2,
-                )
-            )
+            is_primary = lane is left or lane is right
+            p.setPen(QPen(QColor(lane_colour(lane, index)),
+                          2.5 if is_primary else 1.5))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPolyline(QPolygonF(pts))
 
@@ -565,6 +704,7 @@ class Scene3D(QWidget):
 
         # objects, far to near
         self._hit = []
+        labels = []
         for box in sorted(self.boxes, key=lambda b: -b.dist_x):
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -581,21 +721,30 @@ class Scene3D(QWidget):
             colour = QColor(self.class_colors.get(box.cls, "#94a3b8"))
             selected = uid == self.selected_id
             screen = self._draw_box(
-                p, proj, corners, 0.0, height, colour, selected,
-                label=(f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
-                       f"  {box.distance:.1f} m"),
+                p, proj, corners, 0.0, height, colour, selected, label=None,
             )
             self._hit.append((uid, screen))
+            bounds = screen.boundingRect()
+            labels.append((
+                bounds.center().x(), bounds.top(),
+                f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
+                f"  {box.distance:.1f} m",
+                colour.name(), selected,
+            ))
+        draw_label_badges(p, labels, QRectF(self.rect()), font)
 
         # HUD
         p.setPen(QColor(theme.TEXT))
-        speed = self.ego.get("speed_kph")
+        speed = self.ego.get("speed_abs_kph")
+        if speed is None and self.ego.get("speed_kph") is not None:
+            speed = abs(float(self.ego.get("speed_kph") or 0.0))
         if speed is not None:
             f2 = QFont(self.font())
             f2.setPointSizeF(max(11.0, f2.pointSizeF() + 5))
             f2.setBold(True)
             p.setFont(f2)
-            p.drawText(16, h - 16, f"{speed:.0f} km/h")
+            p.drawText(16, h - 16,
+                       f"{float(speed):.0f} km/h  [{self.ego.get('gear') or 'N'}]")
         p.setFont(font)
         p.setPen(QColor(theme.MUTED))
         if self.mf4_time is not None:
@@ -651,12 +800,38 @@ class Scene3D(QWidget):
         )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._drag_last = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         pos = event.position()
         for object_id, poly in reversed(self._hit):
             if poly.containsPoint(pos, Qt.FillRule.WindingFill):
                 self.objectClicked.emit(object_id)
                 return
         self.objectClicked.emit(-1)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_last is not None:
+            delta = event.position() - self._drag_last
+            self._pan += delta
+            self._drag_last = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_last = None
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        step = event.angleDelta().y()
+        if step:
+            self.zoom_by(1.15 if step > 0 else 1 / 1.15)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.reset_view()
 
 
 class ObjectTable(QTableWidget):

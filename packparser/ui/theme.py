@@ -5,13 +5,17 @@ from __future__ import annotations
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
-BG = "#1b1d21"
-PANEL = "#23262b"
-PANEL_ALT = "#2a2e34"
-BORDER = "#343941"
-TEXT = "#e6e8ea"
-MUTED = "#9aa2ad"
-ACCENT = "#4f9cf9"
+BG = "#11161d"
+PANEL = "#1a212b"
+PANEL_ALT = "#222b37"
+BORDER = "#2e3948"
+TEXT = "#eef3f9"
+MUTED = "#9aa8b8"
+ACCENT = "#4da3ff"
+ACCENT_2 = "#8b5cf6"
+OK = "#3fb950"
+WARN = "#e3b341"
+DANGER = "#ff5d52"
 
 STYLESHEET = f"""
 QWidget {{
@@ -21,39 +25,41 @@ QWidget {{
     font-size: 13.5px;
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
+QWidget#notificationCenter {{ background: transparent; }}
 QLabel, QCheckBox, QRadioButton, QGroupBox {{ background: transparent; }}
 QLabel {{ padding: 1px 0; }}
 QFrame#panel {{
     background: {PANEL};
     border: 1px solid {BORDER};
-    border-radius: 9px;
+    border-radius: 10px;
 }}
 QFrame#timelinePanel, QFrame#framePanel {{
     background: {PANEL};
     border: 1px solid {BORDER};
-    border-radius: 9px;
+    border-radius: 10px;
 }}
 QFrame#boxCard {{
     background: {PANEL};
     border: 1px solid {BORDER};
-    border-radius: 9px;
+    border-radius: 10px;
 }}
 QFrame#boxHeader {{
-    background: {PANEL_ALT};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #293443, stop:1 {PANEL_ALT});
     border: none;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
 }}
 QFrame#boxBody {{ background: transparent; border: none; }}
 QFrame#boxHeader QLabel {{ background: transparent; }}
 QFrame#boxRule {{ color: {BORDER}; background: {BORDER}; max-height: 1px; }}
-QLabel#boxTitle {{ font-size: 14px; font-weight: 700; color: {TEXT}; }}
+QLabel#boxTitle {{ font-size: 14px; font-weight: 750; color: {TEXT}; }}
 QPushButton#boxSwitch {{
-    min-height: 18px;
-    padding: 3px 10px;
+    min-height: 22px;
+    padding: 3px 11px;
     font-size: 12px;
-    font-weight: 600;
-    border-radius: 10px;
+    font-weight: 650;
+    border-radius: 11px;
 }}
 QPushButton#switchChip {{
     min-height: 18px;
@@ -76,25 +82,35 @@ QLabel#subtitle, QLabel#muted {{ color: {MUTED}; }}
 QLabel#sectionTitle {{ font-size: 15px; font-weight: 700; color: {TEXT};
     padding: 4px 0 6px 0; }}
 QPushButton {{
-    background: {PANEL_ALT};
-    border: 1px solid {BORDER};
-    border-radius: 7px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2d3848, stop:1 #202832);
+    border: 1px solid #3b485a;
+    border-radius: 8px;
     padding: 8px 16px;
     min-height: 24px;
-    font-weight: 600;
+    font-weight: 650;
     color: {TEXT};
 }}
-QPushButton:hover {{ border-color: {ACCENT}; background: #30353c; }}
-QPushButton:pressed {{ background: #24282e; }}
+QPushButton:hover {{
+    border-color: {ACCENT};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #37465b, stop:1 #26313e);
+}}
+QPushButton:pressed {{ background: #1d2530; }}
 QPushButton:focus {{ border-color: {ACCENT}; }}
 QPushButton:disabled {{ color: {MUTED}; border-color: {BORDER}; background: {PANEL}; }}
 QPushButton#primary {{
-    background: {ACCENT};
-    border: 1px solid {ACCENT};
-    color: #0b1220;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #69b5ff, stop:1 #2f84e8);
+    border: 1px solid #83c0ff;
+    color: #08111d;
     font-weight: 800;
 }}
-QPushButton#primary:hover {{ background: #6aacff; border-color: #8bbdff; }}
+QPushButton#primary:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #86c5ff, stop:1 #3e91ef);
+    border-color: #b7dcff;
+}}
 QPushButton#danger {{
     background: #6e2a2a;
     border: 1px solid #b34b4b;
@@ -193,8 +209,28 @@ QSlider::groove:horizontal {{ height: 5px; background: {BORDER}; border-radius: 
 QSlider::handle:horizontal {{
     background: {ACCENT}; width: 14px; margin: -5px 0; border-radius: 7px;
 }}
-QSplitter::handle {{ background: {BORDER}; }}
+QSplitter::handle {{ background: #26313e; border: 1px solid {BORDER}; }}
+QSplitter::handle:horizontal {{ width: 7px; margin: 2px 1px; }}
+QSplitter::handle:vertical {{ height: 7px; margin: 1px 2px; }}
 QSplitter::handle:hover {{ background: {ACCENT}; }}
+QScrollArea {{ border: none; background: transparent; }}
+QLabel#codePath {{
+    background: {PANEL_ALT};
+    border: 1px solid {BORDER};
+    border-left: 3px solid {ACCENT};
+    border-radius: 7px;
+    padding: 8px 11px;
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 12.5px;
+    color: #cfe3ff;
+}}
+QPlainTextEdit#codeEditor {{
+    background: #0d131b;
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    selection-background-color: #24486e;
+    padding: 9px;
+}}
 QScrollBar:vertical {{ background: {BG}; width: 12px; }}
 QScrollBar::handle:vertical {{ background: #3d434c; border-radius: 6px; min-height: 28px; }}
 QScrollBar::handle:vertical:hover {{ background: #4a515c; }}

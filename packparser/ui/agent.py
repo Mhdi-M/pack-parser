@@ -299,7 +299,7 @@ You can drive the app, and you must do it yourself instead of describing the cli
   (for example “the closest distance in this pack is 4.19 m, frame 270”).
 - find_frames returns every match with the measured value and frame time; then use
   goto_frame(index=…). It also accepts event=… and where={…}.
-- app_action: camera/can/objects/bev/3d/signals/message/pack, play, pause, toggle_play,
+- app_action: camera/can/objects/bev/3d/signals/message/pack/odometry/split, play, pause, toggle_play,
   select_object/hide_object/show_object with value=<uid from objects_at>,
   show_all_boxes, hide_all_boxes, home, open_export, open_events, open_explain,
   open_code, load_mf4,
@@ -316,8 +316,12 @@ You can drive the app, and you must do it yourself instead of describing the cli
 Project code (optional, only when the user connects a source tree in the Code tab):
 - the link is read-only; it can read a local checkout or a GitLab project at any
   branch/tag/commit without checking anything out or cloning credentials;
-- code_info, code_versions, code_search, code_read and code_explain expose the
-  trigger/inhibit logic for AEB/FCW/LDW;
+- code_info, code_versions, code_search, code_read, show_code and code_explain
+  expose the trigger/inhibit logic for AEB/FCW/LDW;
+- when the user asks to see, show or open a code part, call show_code with the
+  repository-relative path and start/end lines (or contains="unique snippet").
+  It opens a dedicated code subpage with the full path at the top and the block
+  highlighted, so do not dump the whole file into chat;
 - use code_explain before answering "why did AEB/FCW/LDW trigger or not trigger?";
   cite the file:line references, the inhibitor conditions and the matched MF4
   signal values at the event window. If no signal matches, say that clearly.
@@ -731,6 +735,7 @@ TOOLS = [
                         "type": "string",
                         "enum": [
                             "camera", "objects", "bev", "3d", "signals", "message", "pack",
+                            "odometry", "split",
                             "left_channels", "left_frames", "left_mf4",
                             "play", "pause", "toggle_play", "select_object",
                             "clear_selection", "hide_object", "show_object",
@@ -1055,6 +1060,29 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "show_code",
+            "description": "Open a dedicated code subpage for a repository file. "
+                           "Use this when the user says show me / open / display a code "
+                           "part. The subpage shows the full path at the top and "
+                           "highlights start..end (1-based).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start": {"type": "integer"},
+                    "end": {"type": "integer"},
+                    "contains": {"type": "string",
+                                 "description": "Unique snippet to locate when line "
+                                                "numbers are unknown."},
+                    "note": {"type": "string"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "code_explain",
             "description": "Code-aware explanation: find AEB/FCW/LDW trigger and inhibit "
                            "references in the connected source version, map identifiers to "
@@ -1170,6 +1198,7 @@ class AgentContext:
         self.on_event_frames = None
         self.on_open_path = None
         self.on_action = None
+        self.on_show_code = None
 
     def _current_time(self):
         pack = self.pack
@@ -2050,6 +2079,28 @@ class AgentContext:
                     str(args["path"]), max_chars=int(args.get("max_chars", 20000))
                 )
                 return text
+            if name == "show_code":
+                if self.code is None:
+                    return "no project code connected; use the Code tab first"
+                if self.on_show_code is None:
+                    return "the code subpage is not available in this window"
+                path = str(args.get("path", "")).strip()
+                if not path:
+                    return "show_code needs a repository-relative path"
+                text = self.code.read_file(path, max_chars=2_500_000)
+                start = args.get("start")
+                end = args.get("end")
+                needle = str(args.get("contains") or "").strip()
+                if needle:
+                    position = text.find(needle)
+                    if position < 0:
+                        return f"could not find that snippet in {path}"
+                    first = text.count("\n", 0, position) + 1
+                    last = first + needle.count("\n")
+                    start = first
+                    end = last
+                note = str(args.get("note") or "")
+                return str(self.on_show_code(path, text, start, end, note))
             if name == "code_explain":
                 if self.code is None:
                     return "no project code connected; use the Code tab first"

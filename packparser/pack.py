@@ -79,6 +79,7 @@ class Pack:
     _event_counts: dict[str, int] | None = None
     _source_size: tuple[float, float] | None = None
     _stop_distance: dict | None = None
+    _homography: dict[int, tuple[float, ...] | None] = field(default_factory=dict)
 
     # -- construction -------------------------------------------------------
 
@@ -295,6 +296,31 @@ class Pack:
 
     def lanes_at(self, index: int) -> list[dict]:
         return channel_data.lanes_from_channels(self.channels_at(index))
+
+    def camera_homography_at(self, index: int) -> tuple[float, ...] | None:
+        """Ground-plane -> camera-preview homography for ``index``.
+
+        Fitted from ``cam_freespace`` paired points.  If a frame has no sample,
+        the nearest earlier frame is used so the overlay does not blink.
+        """
+        if index in self._homography:
+            return self._homography[index]
+        size = self.source_image_size()
+        found = channel_data.camera_homography_from_channels(
+            self.channels_at(index), size
+        )
+        if found is None:
+            for distance in range(1, min(40, len(self.frames))):
+                older = index - distance
+                if older < 0:
+                    break
+                found = channel_data.camera_homography_from_channels(
+                    self.channels_at(older), size
+                )
+                if found is not None:
+                    break
+        self._homography[index] = found
+        return found
 
     def ego_at(self, index: int) -> dict:
         return channel_data.ego_from_channels(self.channels_at(index))

@@ -56,7 +56,12 @@ from .export_panel import ExportPanel
 from .mf4_panel import Mf4Panel
 from .note_panel import NotePanel
 from .viewer import Viewer
-from .widgets import BusyOverlay
+from .widgets import (
+    BusyOverlay,
+    NotificationCenter,
+    install_message_routing,
+    show_code_snippet,
+)
 
 
 class LoadWorker(QThread):
@@ -396,8 +401,14 @@ class MainWindow(QMainWindow):
                                     "branch/tag/commit and inspect AEB/FCW/LDW trigger "
                                     "and inhibit logic")
         self.bottom.setTabToolTip(4, "Write a free-form note, choose a path and save it")
-        self.bottom.setMinimumHeight(320)
-        self.bottom.setMaximumHeight(520)
+        # The bottom bar used to be locked to 320-520 px, which made the splitter
+        # handle look broken and clipped the export/event pages.  It now has a
+        # sane minimum but no artificial maximum; use Bars -> Minimize/Maximize
+        # for the one-click extremes.
+        self.bottom.setMinimumHeight(170)
+        self.bottom.setMaximumHeight(16777215)
+        self._bottom_minimized = False
+        self.bottom.tabBar().tabBarClicked.connect(self._bottom_tab_clicked)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.left)
@@ -437,6 +448,8 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.viewer_page)
         self.setCentralWidget(self.stack)
+        self.notifications = NotificationCenter(self)
+        install_message_routing(self)
         self.busy = BusyOverlay(self)
         self.busy.setGeometry(self.centralWidget().geometry())
         self.busy.hide()
@@ -454,6 +467,7 @@ class MainWindow(QMainWindow):
         self.agent.context.on_event_frames = self.viewer._event_frames
         self.agent.context.on_open_path = self._agent_open_path
         self.agent.context.on_action = self._agent_action
+        self.agent.context.on_show_code = self._show_code_snippet
         self.viewer.mf4Requested.connect(self.pick_mf4)
         self.left.mf4.loadRequested.connect(self.pick_mf4)
         self.events_panel.loadRequested.connect(self.pick_mf4)
@@ -548,6 +562,10 @@ class MainWindow(QMainWindow):
             )
             if self.busy.isVisible():
                 self.busy.raise_()
+        if hasattr(self, "notifications"):
+            self.notifications.reposition()
+            if self.notifications.isVisible():
+                self.notifications.raise_()
 
     # -- bar / tab layout ---------------------------------------------------
 
@@ -716,6 +734,7 @@ class MainWindow(QMainWindow):
             self._layout_snapshot = self._snapshot_layout()
         self.bottom.setMinimumHeight(0)
         self.bottom.setMaximumHeight(16777215)
+        self._bottom_minimized = False
         if kind == "bottom":
             self.split.setVisible(False)
             self.bottom.setVisible(True)
@@ -743,13 +762,20 @@ class MainWindow(QMainWindow):
         self.bottom.setMaximumHeight(height)
         total = max(160, self.vsplit.height())
         self.vsplit.setSizes([max(120, total - height), height])
+        self._bottom_minimized = True
         self._sync_layout_actions()
+
+    def _bottom_tab_clicked(self, _index: int) -> None:
+        """Clicking a bottom tab reopens the bar after Bars -> Minimize."""
+        if self._bottom_minimized:
+            self._restore_layout()
 
     def _restore_layout(self) -> None:
         snapshot = self._layout_snapshot
         self._layout_snapshot = None
-        self.bottom.setMinimumHeight(320)
-        self.bottom.setMaximumHeight(520)
+        self._bottom_minimized = False
+        self.bottom.setMinimumHeight(170)
+        self.bottom.setMaximumHeight(16777215)
         self.split.setVisible(True)
         self.bottom.setVisible(True)
         for widget in (self.left, self.viewer, self.agent):
@@ -892,13 +918,15 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "pack-parser",
-            "pack-parser 0.10.0\n\n"
+            "pack-parser 0.10.1\n\n"
             "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
             "payloads and the protobuf schema recovered from the Matrix Client "
             "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
             "lanes, ego motion and AEB/FCW flags are decoded from the pack itself.\n\n"
-            "0.10.0: Linux one-file build support is included (a PyInstaller spec, "
-            "build-linux.sh, a desktop entry and a CI build job). Clock alignment "
+            "0.10.1: camera lanes, live centre speed, collision-free labels, "
+            "Odometry and Split views, explicit BEV/3D zoom, resizable bottom "
+            "panels, a bottom-right notification stack, and readable exports for "
+            "objects, lanes, odometry, channels, events, plots and MF4 data. Clock alignment "
             "uses several shared motion signals "
             "and event timing, allows negative offsets, and shows confidence, "
             "evidence and warnings. Events display a Pack evidence column so an "
@@ -1044,6 +1072,7 @@ class MainWindow(QMainWindow):
         self.viewer.set_pack(pack)
         self.agent.set_pack(pack)
         self.export_panel.set_pack(pack)
+        self.export_panel.set_context(self.mf4, self.offset)
         self.events_panel.set_pack(pack)
         self.code_panel.set_pack(pack)
         self.events_panel.set_fps(pack.fps())
@@ -1141,6 +1170,7 @@ class MainWindow(QMainWindow):
         self._hide_busy()
         self.events_panel.set_offset(self.offset)
         self.viewer.set_context(mdf, self.offset)
+        self.export_panel.set_context(mdf, self.offset)
         self.agent.set_mf4(mdf, self.offset)
         self.explain_panel.set_mf4(mdf)
         self.explain_panel.set_offset(self.offset)
@@ -1262,6 +1292,7 @@ class MainWindow(QMainWindow):
             return
         self.viewer.set_context(self.mf4, self.offset)
         self.viewer.set_events(self.events, self.offset)
+        self.export_panel.set_context(self.mf4, self.offset)
         self.agent.set_offset(self.offset)
         self.explain_panel.set_offset(self.offset)
         self.events_panel.set_offset(self.offset)
@@ -1604,8 +1635,8 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             offset = 0.0
         if self.mf4 is not None:
-            maximum = max(0.0, self.mf4.duration() - self.pack.duration())
-            offset = max(0.0, min(maximum, offset))
+            low, high = self._offset_bounds()
+            offset = max(low, min(high, offset))
             self.events_panel.spin_offset.blockSignals(True)
             self.events_panel.spin_offset.setValue(offset)
             self.events_panel.spin_offset.blockSignals(False)
@@ -1757,7 +1788,7 @@ class MainWindow(QMainWindow):
         tabs = {
             "camera": 0, "can": 1, "objects": 2, "bev": 3, "3d": 4,
             "signals": 5, "message": 6, "pack": 7, "compare": 8, "join": 9,
-            "plots": 10,
+            "plots": 10, "odometry": 11, "split": 12,
         }
         action = str(action or "").strip().lower()
         if action in tabs:
@@ -1858,6 +1889,16 @@ class MainWindow(QMainWindow):
             return "opened the MF4 file picker"
         return f"unknown app action: {action}"
 
+    def _show_code_snippet(
+        self, path: str, text: str, start: int | None = None,
+        end: int | None = None, note: str = "",
+    ) -> str:
+        """Open the agent-requested code block as a focused subpage."""
+        show_code_snippet(
+            self, str(path), str(text), start=start, end=end, note=note
+        )
+        return f"opened code subpage: {path}"
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         if self._sizes_applied:
@@ -1907,9 +1948,6 @@ def main(pack_path: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("pack-parser")
     app.setApplicationDisplayName("Pack Parser")
-    if sys.platform.startswith("linux"):
-        # Match pack-parser.desktop so the window groups with its menu entry.
-        app.setDesktopFileName("pack-parser")
     from ..paths import app_icon
 
     app.setWindowIcon(app_icon())
