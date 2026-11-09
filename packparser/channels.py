@@ -244,13 +244,24 @@ def _poly(coeffs: list[float], x: float) -> float:
     return value
 
 
-def lanes_from_channels(channels: dict[str, ChannelSample]) -> list[dict]:
-    """Sample lane boundaries into ``{side, points}`` polylines for the BEV."""
+def lanes_from_channels(
+    channels: dict[str, ChannelSample],
+    image_size: tuple[float, float] | None = None,
+) -> list[dict]:
+    """Sample lane boundaries into ``{side, points}`` polylines for the BEV.
+
+    ``lane_result`` lines also carry the detector's own image-space contour.
+    Keeping that contour lets the camera overlay draw exactly what the source
+    saw instead of extrapolating a ground-plane polynomial through a homography
+    fitted several metres ahead of the ego.
+    """
     sample = channels.get("lane_result")
     if sample is not None and sample.payload:
         message = decode_payload("lane_result", sample.payload)
         if message:
-            lanes = _lanes_from_lane_lines(message.get("lines") or [])
+            lanes = _lanes_from_lane_lines(
+                message.get("lines") or [], image_size=image_size
+            )
             if lanes:
                 return lanes
     sample = channels.get("laneline_v2")
@@ -261,7 +272,49 @@ def lanes_from_channels(channels: dict[str, ChannelSample]) -> list[dict]:
     return []
 
 
-def _lanes_from_lane_lines(lines: list[dict]) -> list[dict]:
+def _lane_image_points(
+    line: dict,
+    image_size: tuple[float, float] | None = None,
+) -> list[tuple[float, float]]:
+    """Return the longest image-space contour belonging to one lane line.
+
+    ``LaneProto.Line.contours`` normally contains a pixel contour and a
+    vehicle-coordinate contour.  The order is not stable (the pixel contour can
+    be first, second or absent), so classify by coordinate range rather than by
+    list position.  A world contour has x <= ~100 m and |y| <= ~20 m; an image
+    contour lands in hundreds of pixels.
+    """
+    width, height = image_size or (1824.0, 940.0)
+    best: list[tuple[float, float]] = []
+    for contour in line.get("contours") or []:
+        points: list[tuple[float, float]] = []
+        for point in contour.get("pts") or []:
+            try:
+                u = float(point.get("x"))
+                v = float(point.get("y"))
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(u) and math.isfinite(v)):
+                continue
+            points.append((u, v))
+        if len(points) < 2:
+            continue
+        max_u = max(abs(u) for u, _v in points)
+        max_v = max(abs(v) for _u, v in points)
+        if max_u < max(120.0, width * 0.08) and max_v < max(80.0, height * 0.08):
+            continue
+        if not all(-0.25 * width <= u <= 1.25 * width and
+                   -0.25 * height <= v <= 1.25 * height for u, v in points):
+            continue
+        if len(points) > len(best):
+            best = points
+    return best
+
+
+def _lanes_from_lane_lines(
+    lines: list[dict],
+    image_size: tuple[float, float] | None = None,
+) -> list[dict]:
     candidates: list[tuple[float, dict]] = []
     for line in lines:
         coeffs = [float(c) for c in (line.get("coeffs") or [])]
@@ -290,6 +343,7 @@ def _lanes_from_lane_lines(lines: list[dict]) -> list[dict]:
         if len(points) < 4:
             continue
         width = float(line.get("width") or 0.0)
+        image_points = _lane_image_points(line, image_size)
         candidates.append(
             (
                 offset,
@@ -300,24 +354,34 @@ def _lanes_from_lane_lines(lines: list[dict]) -> list[dict]:
                     "confidence": float(line.get("conf") or 0.0),
                     "position": line.get("position"),
                     "points": points,
+                    "image_points": image_points,
                 },
             )
         )
     # Keep the two boundaries nearest to the ego on each side.  The same track
     # id can appear twice with slightly different coefficients; keeping only the
     # nearest copy avoids a double-drawn line in the camera and BEV views.
+    # However the duplicate copies are not equivalent: one may carry the
+    # detector's image contour while the other only has the world-space fit.
+    # Merge that contour into the kept record so the camera overlay uses the
+    # exact pixels instead of extrapolating the polynomial through the
+    # homography.
     candidates.sort(key=lambda item: abs(item[0]))
     kept: list[dict] = []
     sides = {"left": 0, "right": 0}
-    seen_ids: set = set()
+    seen_ids: dict = {}
     for _offset, lane in candidates:
         track_id = lane.get("id")
         if track_id is not None and track_id in seen_ids:
+            kept_lane = seen_ids[track_id]
+            image_points = lane.get("image_points") or []
+            if image_points and len(image_points) > len(kept_lane.get("image_points") or []):
+                kept_lane["image_points"] = image_points
             continue
         if sides[lane["side"]] >= 2:
             continue
         if track_id is not None:
-            seen_ids.add(track_id)
+            seen_ids[track_id] = lane
         sides[lane["side"]] += 1
         kept.append(lane)
     return kept
@@ -490,22 +554,32 @@ def project_ground(h, x: float, y: float) -> tuple[float, float] | None:
     return float(u), float(v)
 
 
-def camera_homography_from_channels(
+def camera_homography_diagnostics_from_channels(
     channels: dict[str, ChannelSample],
     image_size: tuple[float, float] | None = None,
-) -> tuple[float, ...] | None:
-    """Fit the image homography from paired ``cam_freespace`` points.
+) -> dict:
+    """Fit the ground -> camera homography and return fit quality.
 
-    ``camera_runtime`` matrices are not consistent with the preview image, while
-    ``cam_freespace`` contains the same road points in vehicle and image space.
-    Those pairs give an exact overlay with a residual far below one pixel.
+    The returned ``homography`` is ``None`` when the frame has too few paired
+    ``cam_freespace`` points or the fit is inconsistent.  ``residual_px`` is the
+    mean reprojection error of the accepted correspondences; the viewer uses it
+    as a per-frame "camera projection may be weak" indicator.
     """
+    result = {
+        "homography": None,
+        "residual_px": None,
+        "pairs": 0,
+        "world_x_min": None,
+        "world_x_max": None,
+        "reason": "no cam_freespace channel",
+    }
     sample = channels.get("cam_freespace")
     if sample is None or not sample.payload:
-        return None
+        return result
     message = decode_payload("cam_freespace", sample.payload)
     if not message:
-        return None
+        result["reason"] = "cam_freespace did not decode"
+        return result
     width, height = image_size or (4096.0, 4096.0)
     pairs: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for contour in message.get("cam_contour_points") or []:
@@ -526,19 +600,43 @@ def camera_homography_from_channels(
         if not (-8.0 <= u <= width + 8.0 and -8.0 <= v <= height + 8.0):
             continue
         pairs.append(((x, y), (u, v)))
+    result["pairs"] = len(pairs)
     if len(pairs) < 6:
-        return None
+        result["reason"] = "fewer than six paired points"
+        return result
     world = [pair[0] for pair in pairs]
     image = [pair[1] for pair in pairs]
+    result["world_x_min"] = min(point[0] for point in world)
+    result["world_x_max"] = max(point[0] for point in world)
     fitted = fit_homography(world, image)
     if fitted is None:
-        return None
+        result["reason"] = "homography solve failed"
+        return result
     # A handful of bad correspondences can still solve, but the overlay would
     # drift metres away from the road.  Reject obviously inconsistent fits.
     residual = homography_residual(fitted, world, image)
+    result["residual_px"] = residual
     if residual is None or residual > 2.0:
-        return None
-    return fitted
+        result["reason"] = "fit residual above 2 px"
+        return result
+    result["homography"] = fitted
+    result["reason"] = "ok"
+    return result
+
+
+def camera_homography_from_channels(
+    channels: dict[str, ChannelSample],
+    image_size: tuple[float, float] | None = None,
+) -> tuple[float, ...] | None:
+    """Fit the image homography from paired ``cam_freespace`` points.
+
+    ``camera_runtime`` matrices are not consistent with the preview image, while
+    ``cam_freespace`` contains the same road points in vehicle and image space.
+    Those pairs give an exact overlay with a residual far below one pixel.
+    """
+    return camera_homography_diagnostics_from_channels(
+        channels, image_size
+    ).get("homography")
 
 
 def homography_residual(
@@ -585,6 +683,47 @@ def ego_from_channels(channels: dict[str, ChannelSample]) -> dict:
         "ax": float(message.get("ax") or 0.0),
         "ay": float(message.get("ay") or 0.0),
     }
+
+
+def merge_ego_sources(pack_ego: dict, mf4_ego: dict | None) -> dict:
+    """Combine MF4 motion values with pack-authoritative direction.
+
+    The MF4 ``velocity.x`` sign can disagree with the pack odometry (notably in
+    the reverse segment), while the pack's gear is the recording's authority for
+    R/D/N.  MF4 therefore supplies the motion magnitudes, acceleration and yaw
+    values, but the gear, direction and speed sign always come from the pack.
+    Position also stays pack-derived because MF4 has no absolute path.
+    """
+    if not mf4_ego:
+        return dict(pack_ego or {})
+    merged = dict(mf4_ego)
+    pack_ego = pack_ego or {}
+    for key in ("x", "y", "gear", "direction"):
+        if key in pack_ego and pack_ego[key] is not None:
+            merged[key] = pack_ego[key]
+    if "ax" not in merged and "accel_mps2" in merged:
+        merged["ax"] = merged["accel_mps2"]
+    if "yaw" not in merged and "yaw_rad" in merged:
+        merged["yaw"] = merged["yaw_rad"]
+    gear = pack_ego.get("gear")
+    if gear in ("R", "D", "N"):
+        sign = -1.0 if gear == "R" else (1.0 if gear == "D" else 0.0)
+        speed_abs = merged.get("speed_abs_mps")
+        if speed_abs is None:
+            try:
+                speed_abs = abs(float(merged.get("speed_mps") or 0.0))
+            except (TypeError, ValueError):
+                speed_abs = 0.0
+        merged["speed_abs_mps"] = speed_abs
+        merged["speed_abs_kph"] = speed_abs * 3.6
+        merged["speed_mps"] = sign * speed_abs
+        merged["speed_kph"] = sign * speed_abs * 3.6
+        merged["gear"] = gear
+        merged["direction"] = (
+            "reverse" if gear == "R" else ("forward" if gear == "D" else "standstill")
+        )
+    merged["motion_source"] = "mf4"
+    return merged
 
 
 # -- event flags ------------------------------------------------------------

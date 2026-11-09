@@ -80,6 +80,7 @@ class Pack:
     _source_size: tuple[float, float] | None = None
     _stop_distance: dict | None = None
     _homography: dict[int, tuple[float, ...] | None] = field(default_factory=dict)
+    _homography_info: dict[int, dict] = field(default_factory=dict)
 
     # -- construction -------------------------------------------------------
 
@@ -295,32 +296,46 @@ class Pack:
         return size
 
     def lanes_at(self, index: int) -> list[dict]:
-        return channel_data.lanes_from_channels(self.channels_at(index))
+        return channel_data.lanes_from_channels(
+            self.channels_at(index), self.source_image_size()
+        )
 
-    def camera_homography_at(self, index: int) -> tuple[float, ...] | None:
-        """Ground-plane -> camera-preview homography for ``index``.
+    def camera_projection_at(self, index: int) -> dict:
+        """Ground-plane -> camera-preview homography plus fit diagnostics.
 
         Fitted from ``cam_freespace`` paired points.  If a frame has no sample,
-        the nearest earlier frame is used so the overlay does not blink.
+        the nearest earlier frame is used so the overlay does not blink; the
+        result records how many frames old that fallback is.
         """
-        if index in self._homography:
-            return self._homography[index]
+        cached = self._homography_info.get(index)
+        if cached is not None:
+            return cached
         size = self.source_image_size()
-        found = channel_data.camera_homography_from_channels(
-            self.channels_at(index), size
+        info = dict(
+            channel_data.camera_homography_diagnostics_from_channels(
+                self.channels_at(index), size
+            )
         )
-        if found is None:
+        info["fallback_frames"] = 0
+        if info.get("homography") is None:
             for distance in range(1, min(40, len(self.frames))):
                 older = index - distance
                 if older < 0:
                     break
-                found = channel_data.camera_homography_from_channels(
+                older_info = channel_data.camera_homography_diagnostics_from_channels(
                     self.channels_at(older), size
                 )
-                if found is not None:
+                if older_info.get("homography") is not None:
+                    info = dict(older_info)
+                    info["fallback_frames"] = distance
                     break
-        self._homography[index] = found
-        return found
+        self._homography_info[index] = info
+        self._homography[index] = info.get("homography")
+        return info
+
+    def camera_homography_at(self, index: int) -> tuple[float, ...] | None:
+        """Ground-plane -> camera-preview homography for ``index``."""
+        return self.camera_projection_at(index).get("homography")
 
     def ego_at(self, index: int) -> dict:
         return channel_data.ego_from_channels(self.channels_at(index))

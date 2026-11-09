@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -69,6 +70,11 @@ class ExportPanel(QFrame):
         self.current_frame = 0
         self.worker: ExportWorker | None = None
         self._last_dir: str | None = None
+        self._applying_preset = False
+        self._estimate_cache: dict[tuple, dict] = {}
+        self._estimate_timer = QTimer(self)
+        self._estimate_timer.setSingleShot(True)
+        self._estimate_timer.timeout.connect(lambda: self._update_hint(False))
 
         title = QLabel("Save data")
         title.setObjectName("sectionTitle")
@@ -79,6 +85,9 @@ class ExportPanel(QFrame):
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         self.hint.setMinimumHeight(34)
+        self.size_hint = QLabel("")
+        self.size_hint.setObjectName("muted")
+        self.size_hint.setWordWrap(True)
 
         # -- what to save --------------------------------------------------
         self.checks: dict[str, QCheckBox] = {}
@@ -118,7 +127,7 @@ class ExportPanel(QFrame):
             check = QCheckBox(label)
             check.setChecked(checked)
             check.setToolTip(tip)
-            check.toggled.connect(self._update_hint)
+            check.toggled.connect(self._channel_toggled)
             self.checks[key] = check
             pack_grid.addWidget(check, i // 2, i % 2)
         pack_grid.setColumnStretch(0, 1)
@@ -132,7 +141,7 @@ class ExportPanel(QFrame):
             check.setChecked(checked)
             check.setEnabled(False)
             check.setToolTip(tip)
-            check.toggled.connect(self._update_hint)
+            check.toggled.connect(self._channel_toggled)
             self.checks[key] = check
             mf4_grid.addWidget(check, i // 2, i % 2)
 
@@ -144,6 +153,19 @@ class ExportPanel(QFrame):
         step1_box.setMinimumWidth(470)
         self.step1_box = step1_box
         step1 = step1_box.body_layout
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        preset_row.addWidget(QLabel("Preset"))
+        self.preset_combo = QComboBox()
+        self.preset_combo.setToolTip(
+            "One click picks a sensible group set: review bundle, MF4 bundle "
+            "or objects only. Any manual tick switches back to Custom."
+        )
+        for entry in exporter.EXPORT_PRESETS:
+            self.preset_combo.addItem(entry["label"], entry["id"])
+        self.preset_combo.currentIndexChanged.connect(self._preset_changed)
+        preset_row.addWidget(self.preset_combo, 1)
+        step1.addLayout(preset_row)
         step1.addWidget(self._group_label("Pack data"))
         step1.addLayout(pack_grid)
         step1.addWidget(self._group_label("MF4 measurement"))
@@ -246,6 +268,7 @@ class ExportPanel(QFrame):
         outer.setSpacing(8)
         outer.addWidget(title)
         outer.addWidget(self.hint)
+        outer.addWidget(self.size_hint)
         outer.addWidget(scroll, 1)
         outer.addLayout(actions)
         outer.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -262,6 +285,7 @@ class ExportPanel(QFrame):
 
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
+        self._estimate_cache.clear()
         last = max(0, len(pack.frames) - 1)
         self.spin_from.setRange(0, last)
         self.spin_to.setRange(0, last)
@@ -274,6 +298,7 @@ class ExportPanel(QFrame):
     def set_context(self, mf4, offset: float) -> None:
         self.mf4 = mf4
         self.offset = float(offset or 0.0)
+        self._estimate_cache.clear()
         enabled = mf4 is not None
         for key in ("mf4_signals", "mf4_geometry", "mf4_events"):
             check = self.checks.get(key)
@@ -285,7 +310,10 @@ class ExportPanel(QFrame):
             f"MF4 attached: {Path(mf4.path).name} — {len(mf4.signal_names()):,} channels."
             if enabled else "No MF4 loaded — MF4 groups are disabled."
         )
-        self._update_hint()
+        if self.preset_combo.currentData() != "custom":
+            self._preset_changed()
+        else:
+            self._update_hint()
 
     def set_current_frame(self, index: int) -> None:
         self.current_frame = index
@@ -306,13 +334,35 @@ class ExportPanel(QFrame):
         a, b = sorted((self.spin_from.value(), self.spin_to.value()))
         return list(range(a, min(b, n - 1) + 1))
 
-    def _update_hint(self) -> None:
+    def _channel_toggled(self, _checked: bool = False) -> None:
+        if not self._applying_preset and self.preset_combo.currentData() != "custom":
+            self.preset_combo.blockSignals(True)
+            self.preset_combo.setCurrentIndex(0)
+            self.preset_combo.blockSignals(False)
+        self._update_hint()
+
+    def _preset_changed(self, _index: int | None = None) -> None:
+        preset = self.preset_combo.currentData() or "custom"
+        if preset == "custom":
+            return
+        wanted = set(exporter.preset_channels(preset))
+        self._applying_preset = True
+        try:
+            for key, check in self.checks.items():
+                enabled = check.isEnabled()
+                check.setChecked(key in wanted and enabled)
+        finally:
+            self._applying_preset = False
+        self._update_hint()
+
+    def _update_hint(self, allow_schedule: bool = True) -> None:
         if self.pack is None:
             return
         channels = self.selected_channels()
         frames = self.selected_frames()
         if not channels:
             self.hint.setText("Tick at least one data type to save.")
+            self.size_hint.setText("")
             return
         names = {
             "camera": "images", "messages": "messages", "objects": "objects",
@@ -324,6 +374,48 @@ class ExportPanel(QFrame):
         data = " + ".join(names.get(channel, channel) for channel in channels)
         frames_text = "1 frame" if len(frames) == 1 else f"{len(frames)} frames"
         self.hint.setText(f"{frames_text} · {data}")
+        key = (
+            tuple(channels),
+            frames[0] if frames else None,
+            frames[-1] if frames else None,
+            len(frames),
+            id(self.mf4),
+            round(float(self.offset), 6),
+        )
+        estimate = self._estimate_cache.get(key)
+        if estimate is None and allow_schedule and "mf4_signals" in channels:
+            # Sampling thousands of MF4 channels takes a couple of seconds;
+            # debounce it so typing a frame range stays responsive.
+            self.size_hint.setText("Estimating output size…")
+            self.size_hint.setStyleSheet("")
+            self._estimate_timer.start(300)
+            return
+        if estimate is None:
+            try:
+                estimate = exporter.estimate_export_size(
+                    self.pack, channels, frames, mf4=self.mf4,
+                    offset=self.offset, signal_samples=4,
+                )
+                self._estimate_cache[key] = estimate
+            except Exception:  # noqa: BLE001 - estimate must never block saving
+                self.size_hint.setText("Estimated size: unavailable")
+                return
+        size = int(estimate.get("bytes") or 0)
+        if size >= 1024 ** 3:
+            size_text = f"{size / 1024 ** 3:.2f} GB"
+        elif size >= 1024 ** 2:
+            size_text = f"{size / 1024 ** 2:.1f} MB"
+        else:
+            size_text = f"{size / 1024:.0f} KB"
+        warning = bool(estimate.get("warning"))
+        text = f"Estimated output: about {size_text}"
+        if warning:
+            text += ("  ·  large export — narrow the frame range or drop a group "
+                     "if disk space is limited.")
+            self.size_hint.setStyleSheet("color: #e3b341;")
+        else:
+            self.size_hint.setStyleSheet("")
+        self.size_hint.setText(text)
 
     # -- export ------------------------------------------------------------
 

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from packparser.channels import _lanes_from_lane_lines, fit_homography, homography_residual, project_ground
+from packparser.channels import (
+    _lanes_from_lane_lines,
+    fit_homography,
+    homography_residual,
+    merge_ego_sources,
+    project_ground,
+)
 from packparser.objects import PackBox, box_is_valid, dedupe_boxes
 
 
@@ -53,6 +59,48 @@ class DataQualityTests(unittest.TestCase):
         self.assertEqual(-2.0, by_id[1]["points"][0][1])
         self.assertLessEqual(max(x for x, _y in by_id[1]["points"]), 30.0)
         self.assertLessEqual(max(x for x, _y in by_id[2]["points"]), 24.0)
+
+    def test_duplicate_lane_keeps_image_contour_for_camera_overlay(self):
+        lines = [
+            {
+                "id": 9,
+                "coeffs": [-7.3, 0.0, 0.0],
+                "end_points": [{"x": 30.0, "y": -7.3}],
+                "contours": [{"pts": [
+                    {"x": 100.0, "y": 500.0},
+                    {"x": 200.0, "y": 450.0},
+                    {"x": 300.0, "y": 400.0},
+                ]}],
+            },
+            {
+                "id": 9,
+                "coeffs": [-6.7, 0.0, 0.0],
+                "end_points": [{"x": 30.0, "y": -6.7}],
+                "contours": [],
+            },
+        ]
+        lanes = _lanes_from_lane_lines(lines)
+        self.assertEqual(1, len(lanes))
+        self.assertEqual(3, len(lanes[0]["image_points"]))
+        self.assertEqual((100.0, 500.0), lanes[0]["image_points"][0])
+
+    def test_mf4_motion_keeps_pack_gear_and_speed_sign(self):
+        pack_ego = {
+            "speed_mps": -2.0, "speed_abs_mps": 2.0,
+            "speed_kph": -7.2, "speed_abs_kph": 7.2,
+            "gear": "R", "direction": "reverse", "x": 12.0, "y": -1.0,
+        }
+        mf4_ego = {
+            "speed_mps": 2.0, "speed_abs_mps": 2.0,
+            "speed_kph": 7.2, "speed_abs_kph": 7.2,
+            "accel_mps2": 0.5, "yaw_rad": 0.2,
+        }
+        merged = merge_ego_sources(pack_ego, mf4_ego)
+        self.assertEqual("R", merged["gear"])
+        self.assertEqual(-2.0, merged["speed_mps"])
+        self.assertEqual(2.0, merged["speed_abs_mps"])
+        self.assertEqual("mf4", merged["motion_source"])
+        self.assertEqual(12.0, merged["x"])
 
     def test_ground_homography_round_trips(self):
         world = [(10.0, -3.0), (10.0, 3.0), (20.0, -3.0),

@@ -135,6 +135,42 @@ def box_uid(box) -> int:
     return int(getattr(box, "uid", box.object_id))
 
 
+#: Label-density choices shared by the camera, BEV and 3D views.
+LABEL_MODES = (
+    ("all", "All labels"),
+    ("nearest", "Nearest 8"),
+    ("selected", "Selected only"),
+)
+
+
+def label_ids_for_mode(
+    boxes: list,
+    mode: str = "all",
+    selected: int | None = None,
+    hidden: set[int] | None = None,
+    limit: int = 8,
+) -> set[int]:
+    """Return the object ids whose labels should be drawn.
+
+    The boxes themselves stay visible; this only controls the text badges, so
+    choosing "nearest" still shows every object in the scene.
+    """
+    hidden = hidden or set()
+    visible = [box for box in boxes if box_uid(box) not in hidden]
+    if mode == "selected":
+        return {box_uid(box) for box in visible if box_uid(box) == selected}
+    if mode == "nearest":
+        nearest = sorted(
+            visible,
+            key=lambda box: abs(float(getattr(box, "distance", 0.0) or 0.0)),
+        )[: max(1, limit)]
+        ids = {box_uid(box) for box in nearest}
+        if selected is not None:
+            ids.add(selected)
+        return ids
+    return {box_uid(box) for box in visible}
+
+
 def draw_class_legend(p: QPainter, right: float, top: float,
                       class_colors: dict, font: QFont,
                       classes=None, compact: bool = True) -> float:
@@ -247,6 +283,7 @@ class BevWidget(QWidget):
         self.active: dict = {}
         self.selected_id: int | None = None
         self.hidden_ids: set[int] = set()
+        self.label_mode = "all"
         self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
         self.class_colors = dict(palette or CLASS_COLORS)
@@ -299,6 +336,10 @@ class BevWidget(QWidget):
 
     def set_hidden(self, ids: set[int]) -> None:
         self.hidden_ids = set(ids)
+        self.update()
+
+    def set_label_mode(self, mode: str) -> None:
+        self.label_mode = mode if mode in dict(LABEL_MODES) else "all"
         self.update()
 
     # -- helpers -----------------------------------------------------------
@@ -425,6 +466,9 @@ class BevWidget(QWidget):
         # objects
         self._hit = []
         labels = []
+        label_ids = label_ids_for_mode(
+            self.boxes, self.label_mode, self.selected_id, self.hidden_ids
+        )
         for box in self.boxes:
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -441,12 +485,13 @@ class BevWidget(QWidget):
             p.drawPolygon(poly)
 
             anchor = max(pts, key=lambda q: -q.y())
-            label = (
-                f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
-                f"  {box.distance:.1f} m"
-            )
-            labels.append((anchor.x(), anchor.y() - 2, label,
-                           colour.name(), selected))
+            if uid in label_ids:
+                label = (
+                    f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
+                    f"  {box.distance:.1f} m"
+                )
+                labels.append((anchor.x(), anchor.y() - 2, label,
+                               colour.name(), selected))
         draw_label_badges(p, labels, QRectF(self.rect()), font)
 
         # header / HUD
@@ -543,6 +588,7 @@ class Scene3D(QWidget):
         self.active: dict = {}
         self.selected_id: int | None = None
         self.hidden_ids: set[int] = set()
+        self.label_mode = "all"
         self.trails: dict[int, list[tuple[float, float]]] = {}
         self._hit: list[tuple[int, QPolygonF]] = []
         self.class_colors = dict(palette or CLASS_COLORS)
@@ -593,6 +639,10 @@ class Scene3D(QWidget):
 
     def set_hidden(self, ids: set[int]) -> None:
         self.hidden_ids = set(ids)
+        self.update()
+
+    def set_label_mode(self, mode: str) -> None:
+        self.label_mode = mode if mode in dict(LABEL_MODES) else "all"
         self.update()
 
     # -- projection --------------------------------------------------------
@@ -705,6 +755,9 @@ class Scene3D(QWidget):
         # objects, far to near
         self._hit = []
         labels = []
+        label_ids = label_ids_for_mode(
+            self.boxes, self.label_mode, self.selected_id, self.hidden_ids
+        )
         for box in sorted(self.boxes, key=lambda b: -b.dist_x):
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -725,12 +778,13 @@ class Scene3D(QWidget):
             )
             self._hit.append((uid, screen))
             bounds = screen.boundingRect()
-            labels.append((
-                bounds.center().x(), bounds.top(),
-                f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
-                f"  {box.distance:.1f} m",
-                colour.name(), selected,
-            ))
+            if uid in label_ids:
+                labels.append((
+                    bounds.center().x(), bounds.top(),
+                    f"{box.label}  {box.length * 100:.0f}x{box.width * 100:.0f} cm"
+                    f"  {box.distance:.1f} m",
+                    colour.name(), selected,
+                ))
         draw_label_badges(p, labels, QRectF(self.rect()), font)
 
         # HUD

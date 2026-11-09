@@ -557,15 +557,50 @@ class MdfRecording:
 
     # -- snapshots ----------------------------------------------------------
 
+    def signals_bulk(self, names: list[str] | None = None) -> dict[str, tuple]:
+        """Read many channels in one ``asammdf.MDF.select`` call.
+
+        Calling ``MDF.get`` once per channel costs tens of seconds for a 5k
+        channel measurement.  ``select`` walks the record list once and returns
+        all requested signals together, which makes a full MF4 export practical.
+        Falls back to the per-channel path if the installed asammdf build does
+        not return the expected objects.
+        """
+        wanted = list(names if names is not None else self._names)
+        if not wanted:
+            return {}
+        out: dict[str, tuple] = {}
+        with self._load_lock:
+            try:
+                selected = self._mdf.select(wanted)
+            except Exception:  # noqa: BLE001 - fall back to MDF.get
+                selected = []
+            for signal in selected:
+                name = getattr(signal, "name", None)
+                if name is None:
+                    continue
+                samples = getattr(signal, "samples", None)
+                timestamps = getattr(signal, "timestamps", None)
+                if samples is None or timestamps is None:
+                    continue
+                out[name] = (timestamps, samples)
+                self._cache[name] = (timestamps, samples)
+                unit = getattr(signal, "unit", "") or ""
+                if unit:
+                    self._units[name] = unit
+        if len(out) < len(wanted):
+            for name in wanted:
+                if name not in out:
+                    ts, samples = self.signal(name)
+                    if ts is not None:
+                        out[name] = (ts, samples)
+        return out
+
     def load_all(self) -> dict[str, tuple]:
         """Load every channel once (needed for 'all signals' exports)."""
         if self._loaded_all is not None:
             return self._loaded_all
-        out: dict[str, tuple] = {}
-        for name in self._names:
-            ts, samples = self.signal(name)
-            if ts is not None:
-                out[name] = (ts, samples)
+        out = self.signals_bulk(self._names)
         self._loaded_all = out
         return out
 

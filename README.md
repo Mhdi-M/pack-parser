@@ -13,6 +13,22 @@ AEB/FCW/LDW decision windows and event export.
 
 ## Status
 
+v0.10.2 makes the camera overlay use the detector's own image-space lane
+contours when the recording carries them (the homography is now a fallback), so
+the near-field line no longer bends away from the road. A per-frame camera
+quality chip reports lane confidence and homography residual, object boxes use
+the source rectangle instead of drawing a second offset wireframe, and a
+**Labels** switch chooses all labels, the nearest eight, or only the selected
+object. The **Odometry** page gains an ego-source selector: pack odometry stays
+authoritative for R/D/N, position and travel direction, while MF4 motion can
+supply speed magnitude, acceleration and yaw. Save data adds **Review bundle**,
+**MF4 bundle** and **Objects only** presets plus an estimated output size before
+writing. Full MF4 signal export now reads all channels in one `asammdf.select`
+pass and completes in seconds instead of minutes. A cross-check harness
+(`tools/matrix_client_crosscheck.py`) compares Pack Parser output with a Matrix
+Client export when a scriptable decoder is available; the current GUI-only
+client is reported as blocked instead of assuming a comparison.
+
 v0.10.1 focuses on a marketing-quality viewer and verifiable data. Every bar and
 tab can be hidden, reopened, minimized or maximized from the **Bars** menu, the
 corner **Bars** button or a right-click on any tab; the bottom Save data / Events
@@ -165,7 +181,7 @@ the app can be used without Python.
 Verify a build without a console:
 
 ```powershell
-& "dist\Pack Parser.exe" --selftest "D:\Recorder_2026-09-08_08-40-37.MF4"
+& "dist\Pack Parser.exe" --selftest "D:\ADAS_20260908-084810_942_0.pack" "D:\Recorder_2026-09-08_08-40-37.MF4"
 Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 ```
 
@@ -184,11 +200,18 @@ Linux packaging can resume without cluttering the main project.
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
 * **Center** — thirteen tabs:
   * **Camera** — zoom/pan and fit; the pack's boxes are drawn over the preview
-    with their pixel size (`74x63 px`) and 3D wireframes; click a box to select
-    it. Lane boundaries are projected from `cam_freespace` with per-side colours,
-    and a centre guide shows the live speed magnitude plus R/D/N. Labels avoid
-    overlapping each other. The **Boxes ON/OFF** switch above the tabs shows or
-    hides every box. Below
+    with their pixel size (`74x63 px`); the source rectangle is used when present
+    and a 3D wireframe is only the fallback, so one object never gets two offset
+    boxes. Click a box to select it. Lane boundaries use the detector's
+    image-space contours when the frame carries them (`cam_freespace` homography
+    is the fallback), with per-side colours and a quality chip showing lane
+    confidence plus homography residual; an amber chip marks a weak frame. A
+    centre guide shows the live speed magnitude plus R/D/N. Labels avoid
+    overlapping each other. The **Labels** switch chooses all labels, the
+    nearest eight, or only the selected object across Camera, BEV, 3D and Split;
+    **Ego** chooses pack odometry or MF4 motion (pack gear/direction remains
+    authoritative). The **Boxes ON/OFF** switch above the tabs shows or hides
+    every box. Below
     the tabs, **Timeline** shows the ego-speed curve, AEB/FCW/LDW lanes (white
     outline = reviewed), translucent vertical event bands and playhead; click or
     drag it to seek, or use its independent **Speed ON/OFF** and **Events ON/OFF**
@@ -249,7 +272,9 @@ Linux packaging can resume without cluttering the main project.
     tab sends its selected rows here.
   * **Odometry** — ego path in vehicle coordinates, current position, signed
     speed shown as magnitude plus **R/D/N**, yaw, longitudinal/lateral
-    acceleration, 5 m grid and a highlighted recent trail.
+    acceleration, 5 m grid and a highlighted recent trail. **Ego source** can
+    stay on pack odometry or use MF4 motion for magnitudes; pack gear, direction
+    and position remain authoritative.
   * **Split** — any two panels side by side (camera + plots, camera + CAN,
     BEV + 3D, and the rest) with independent zoom and a **Swap panes** button.
 
@@ -278,7 +303,11 @@ separate **Frame** panel below the tabs.
   and a separate subtitle:
   * **Save data** — **1 · What to save** and **2 · Which frames** are two
     independent open/close boxes, then **Save data…**, **Open folder** and
-    **Cancel** in one centered row, with a live summary under the title;
+    **Cancel** in one centered row, with a live summary under the title.
+    **Preset** picks **Review bundle**, **MF4 bundle** or **Objects only** in one
+    click; the panel estimates the output size and warns before a large export.
+    Full MF4 signal export reads channels in bulk and is much faster than the
+    old per-channel path;
   * **Events** — the title carries the window count, **Load MF4…** shows the
     attached file on one line, **Show: AEB / FCW / LDW** with **Detect events**
     lists the windows (centered columns, double-click to jump, **◀ Previous
@@ -569,6 +598,24 @@ py -3.12 -m packparser search    recording.pack camera_runtime
 py -3.12 -m packparser mcp
 ```
 
+### Matrix Client cross-check
+
+`tools/matrix_client_crosscheck.py` compares Pack Parser's frames, objects,
+lanes and ego values with a Matrix-produced JSON export:
+
+```powershell
+py -3.12 tools\matrix_client_crosscheck.py --pack recording.pack `
+  --matrix-export matrix_frames.json --report crosscheck.json
+```
+
+The input is one entry per frame; common aliases such as `id`/`object_id`,
+`x_m`/`x`, `speed_mps`/`speed_kph`, `conf`/`confidence` and
+`odometry`/`ego` are accepted. Without an export it probes the Matrix Client
+with `--help` and exits with status `2` if the build is GUI-only. The current
+`matrix-client-v3.exe` build has no scriptable pack-export command, so its
+report is intentionally **blocked**; supply a decoder/export path or a
+`--matrix-command` template to run the comparison.
+
 ## Agent access (MCP)
 
 The MCP server speaks newline-delimited JSON-RPC 2.0 over stdio, so any
@@ -738,6 +785,7 @@ packparser/
   plot_data.py     Qt-free plot-ready series (pack metrics, MF4 samples, decimation)
   event_export.py  per-event folders (frames + signals.csv + objects.csv)
   export.py        channel + frame selection export with manifest
+  matrix_crosscheck.py  Matrix export normalisation/comparison + CLI probe
   paths.py         resource lookup for source and frozen builds
   cli.py           command line
   mcp_server.py    MCP stdio server (pack + MF4 tools)
@@ -749,6 +797,7 @@ launcher.py        entry point of the packaged app (+ --selftest)
 Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
 tools/make_icon.py draws packparser/resources/pack-parser.ico
+tools/matrix_client_crosscheck.py  compare a pack with a Matrix JSON export
 tools/smoke.py     portable core/UI/agent/MCP smoke checks with synthetic data
 tests/             unit tests + tests against the reference pack when present
 notes/container.md recovered container grammar and open questions

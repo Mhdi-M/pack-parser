@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..channels import merge_ego_sources
 from . import theme
 
 
@@ -157,10 +158,11 @@ class OdometryCanvas(QWidget):
         p.drawText(QRectF(220, 20, 60, 42), Qt.AlignmentFlag.AlignCenter, gear)
         p.setFont(small)
         p.setPen(QColor(theme.MUTED))
+        motion = "MF4 motion" if ego.get("motion_source") == "mf4" else "pack odometry"
         p.drawText(QRectF(27, 64, card.width() - 40, 20),
                    Qt.AlignmentFlag.AlignLeft,
                    f"frame {current.get('frame', '—')}   "
-                   f"t {_fmt(current.get('time'), 2, ' s')}   {direction}")
+                   f"t {_fmt(current.get('time'), 2, ' s')}   {direction}   {motion}")
         p.drawText(QRectF(27, 84, card.width() - 40, 20),
                    Qt.AlignmentFlag.AlignLeft,
                    f"x {_fmt(ego.get('x'), 1, ' m')}   y {_fmt(ego.get('y'), 1, ' m')}   "
@@ -181,6 +183,8 @@ class OdometryCanvas(QWidget):
 class OdometryPanel(QWidget):
     """Container with the odometry drawing and a short explanatory header."""
 
+    sourceChanged = Signal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pack = None
@@ -188,26 +192,77 @@ class OdometryPanel(QWidget):
         self.offset = 0.0
         self.samples: list[dict] = []
         self.current = 0
+        self.source = "pack"
 
         title = QLabel("Odometry")
         title.setObjectName("sectionTitle")
         hint = QLabel(
             "Vehicle path, signed speed, gear and longitudinal acceleration. "
-            "The speed magnitude is paired with R/D/N so reversing is unambiguous."
+            "Pack odometry stays authoritative for R/D/N; MF4 motion can supply "
+            "the speed magnitude, acceleration and yaw."
         )
         hint.setObjectName("muted")
         hint.setWordWrap(True)
+        self.combo = QComboBox()
+        self.combo.addItem("Pack odometry", "pack")
+        self.combo.addItem("MF4 motion", "mf4")
+        self.combo.setEnabled(False)
+        self.combo.setToolTip(
+            "Position and gear/direction always come from pack odometry. "
+            "MF4 motion replaces speed magnitude, acceleration and yaw."
+        )
+        self.combo.currentIndexChanged.connect(self._source_changed)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(QLabel("Ego source"))
+        head.addWidget(self.combo)
         self.canvas = OdometryCanvas()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(6)
-        lay.addWidget(title)
+        lay.addLayout(head)
         lay.addWidget(hint)
         lay.addWidget(self.canvas, 1)
+
+    def _source_changed(self, _index: int | None = None) -> None:
+        source = self.combo.currentData() or "pack"
+        if source == "mf4" and self.mf4 is None:
+            source = "pack"
+            self.combo.blockSignals(True)
+            self.combo.setCurrentIndex(0)
+            self.combo.blockSignals(False)
+        if source == self.source:
+            return
+        self.source = source
+        self._rebuild()
+        self.sourceChanged.emit(source)
+
+    def set_source(self, source: str) -> None:
+        source = source if source in ("pack", "mf4") else "pack"
+        if source == "mf4" and self.mf4 is None:
+            source = "pack"
+        if source == self.source:
+            self.combo.blockSignals(True)
+            self.combo.setCurrentIndex(self.combo.findData(source))
+            self.combo.blockSignals(False)
+            return
+        self.source = source
+        self.combo.blockSignals(True)
+        self.combo.setCurrentIndex(self.combo.findData(source))
+        self.combo.blockSignals(False)
+        self._rebuild()
 
     def set_context(self, mf4, offset: float) -> None:
         self.mf4 = mf4
         self.offset = float(offset or 0.0)
+        self.combo.setEnabled(mf4 is not None)
+        if mf4 is None:
+            self.source = "pack"
+            self.combo.blockSignals(True)
+            self.combo.setCurrentIndex(0)
+            self.combo.blockSignals(False)
         self._rebuild()
 
     def set_pack(self, pack) -> None:
@@ -230,15 +285,22 @@ class OdometryPanel(QWidget):
                 ego = self.pack.ego_at(index) or {}
             except Exception:  # noqa: BLE001
                 ego = {}
-            if not ego and self.mf4 is not None:
-                t = times[index] if index < len(times) and times[index] is not None else 0.0
-                try:
-                    ego = self.mf4.ego_at(self.offset + float(t)) or {}
-                except Exception:  # noqa: BLE001
-                    ego = {}
+            t = times[index] if index < len(times) and times[index] is not None else None
+            if self.mf4 is not None and t is not None:
+                mf4_time = self.offset + float(t)
+                if self.source == "mf4":
+                    try:
+                        ego = merge_ego_sources(ego, self.mf4.ego_at(mf4_time))
+                    except Exception:  # noqa: BLE001
+                        pass
+                elif not ego:
+                    try:
+                        ego = self.mf4.ego_at(mf4_time) or {}
+                    except Exception:  # noqa: BLE001
+                        ego = {}
             self.samples.append({
                 "frame": index,
-                "time": times[index] if index < len(times) else None,
+                "time": t,
                 "ego": ego,
             })
         self.current = min(self.current, max(0, len(self.samples) - 1))

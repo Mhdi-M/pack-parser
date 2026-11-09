@@ -87,8 +87,160 @@ MF4_EVENT_FIELDS = [
 ]
 
 
+EXPORT_PRESETS: tuple[dict, ...] = (
+    {
+        "id": "custom",
+        "label": "Custom selection",
+        "channels": (),
+    },
+    {
+        "id": "review",
+        "label": "Review bundle",
+        "channels": (
+            "camera", "objects", "lanes", "ego", "events", "plots",
+            "mf4_geometry", "mf4_events",
+        ),
+    },
+    {
+        "id": "mf4",
+        "label": "MF4 bundle",
+        "channels": (
+            "objects", "lanes", "ego", "events", "plots",
+            "mf4_signals", "mf4_geometry", "mf4_events",
+        ),
+    },
+    {
+        "id": "objects",
+        "label": "Objects only",
+        "channels": ("objects",),
+    },
+)
+
+
 def available_channels() -> list[dict]:
     return [{"id": key, "description": value} for key, value in CHANNELS.items()]
+
+
+def preset_channels(preset: str) -> list[str]:
+    """Return the channels for ``preset``; unknown/custom means no change."""
+    for entry in EXPORT_PRESETS:
+        if entry["id"] == preset:
+            return list(entry["channels"])
+    return []
+
+
+def estimate_export_size(
+    pack: Pack,
+    channels: list[str],
+    frames=None,
+    *,
+    mf4=None,
+    offset: float = 0.0,
+    signal_samples: int = 8,
+) -> dict:
+    """Estimate the export size in bytes before writing anything.
+
+    The estimate is intentionally cheap: it samples a few frames instead of
+    decoding the whole pack.  It is close enough to warn about a multi-hundred
+    megabyte export, which is what the Save-data panel needs.
+    """
+    selected = set(channels or ())
+    ids = _select_frames(pack, frames)
+    groups: dict[str, int] = {}
+    if not ids:
+        return {"bytes": 0, "groups": groups, "frames": 0}
+
+    sample_ids = sorted({ids[0], ids[len(ids) // 2], ids[-1]})
+    abs_times = _frame_abs_times(pack, ids, offset)
+
+    frame_count = len(ids)
+    if "camera" in selected:
+        sizes = []
+        for index in sample_ids:
+            image = pack.frame(index).image
+            sizes.append(image.length if image is not None else 0)
+        groups["camera"] = int(sum(sizes) / max(1, len(sizes)) * frame_count)
+
+    if "messages" in selected or "channels" in selected:
+        raw = 0
+        for index in sample_ids:
+            message = pack.frame(index).message
+            raw += message.length if message is not None else 0
+        raw = raw / max(1, len(sample_ids))
+        if "messages" in selected:
+            groups["messages"] = int(raw * 4.0 * frame_count)
+        if "channels" in selected:
+            groups["channels"] = int(raw * 6.0 * frame_count)
+
+    if "objects" in selected:
+        counts = [len(pack.objects_at(index)) for index in sample_ids]
+        groups["objects"] = int(
+            (sum(counts) / max(1, len(counts))) * 190.0 * frame_count
+        )
+
+    if "lanes" in selected:
+        lane_bytes = 0
+        for index in sample_ids:
+            lanes = pack.lanes_at(index)
+            lane_bytes += sum(len(lane.get("points") or []) for lane in lanes) * 55.0
+        groups["lanes"] = int(lane_bytes / max(1, len(sample_ids)) * frame_count)
+
+    for key in ("ego", "events", "plots"):
+        if key in selected:
+            groups[key] = int(frame_count * (220.0 if key == "ego" else 120.0))
+
+    if "raw" in selected:
+        sizes = []
+        for index in sample_ids:
+            opaque = pack.frame(index).opaque
+            sizes.append(opaque.length if opaque is not None else 0)
+        groups["raw"] = int(sum(sizes) / max(1, len(sizes)) * frame_count)
+
+    if "mf4_events" in selected:
+        groups["mf4_events"] = 16 * 1024
+
+    if mf4 is not None and "mf4_geometry" in selected and abs_times:
+        valid = [t for t in abs_times if t is not None]
+        if valid:
+            sample_times = [valid[0], valid[len(valid) // 2], valid[-1]]
+            rows = 0
+            for stamp in sample_times:
+                try:
+                    rows += len(mf4.objects_at(stamp)) + sum(
+                        len(lane.get("points") or []) for lane in mf4.lanes_at(stamp)
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            groups["mf4_geometry"] = int(
+                rows / max(1, len(sample_times)) * 165.0 * frame_count
+            )
+
+    if mf4 is not None and "mf4_signals" in selected and abs_times:
+        valid = [t for t in abs_times if t is not None]
+        names = list(mf4.signal_names())
+        if valid and names:
+            low, high = min(valid), max(valid)
+            samples = 0
+            checked = 0
+            for name in names[: max(1, int(signal_samples))]:
+                try:
+                    stamps, _values = mf4.signal(name)
+                except Exception:  # noqa: BLE001
+                    continue
+                if stamps is None:
+                    continue
+                checked += 1
+                samples += sum(1 for value in stamps if low <= float(value) <= high)
+            mean_rows = samples / checked if checked else 0.0
+            groups["mf4_signals"] = int(mean_rows * len(names) * 48.0)
+
+    total = sum(groups.values())
+    return {
+        "bytes": total,
+        "groups": groups,
+        "frames": frame_count,
+        "warning": total >= 500 * 1024 * 1024,
+    }
 
 
 def _select_frames(pack: Pack, frames) -> list[int]:
@@ -409,6 +561,8 @@ def export(
             tick()
 
         if write_csv and mf4_signals and not was_cancelled:
+            import numpy as np
+
             writer = writers["mf4_signals"]
             valid = [
                 (float(t), frame_ids[i])
@@ -430,42 +584,79 @@ def export(
                 low -= margin
                 high += margin
 
-            def nearest(value: float):
-                if not valid:
-                    return None, None
-                position = bisect.bisect_left(valid_times, value)
-                choices = []
-                if position > 0:
-                    choices.append(valid[position - 1])
-                if position < len(valid):
-                    choices.append(valid[position])
-                return min(choices, key=lambda item: abs(item[0] - value))
+            if low is None or high is None:
+                signal_names = []
+            times_array = np.asarray(valid_times, dtype=float)
+            ids_array = np.asarray([item[1] for item in valid], dtype=int)
+            single_frame = len(times_array) <= 1
+            bulk = {}
+            try:
+                if hasattr(mf4, "signals_bulk"):
+                    bulk = mf4.signals_bulk(signal_names)
+            except Exception:  # noqa: BLE001 - fall back to per-channel reads
+                bulk = {}
 
             for name in signal_names:
                 if stop_requested():
                     was_cancelled = True
                     break
-                ts, samples = mf4.signal(name)
-                if ts is not None and samples is not None and len(ts):
-                    unit = mf4.unit(name)
-                    for position, stamp in enumerate(ts):
-                        value = float(stamp)
-                        if low is not None and value < low:
-                            continue
-                        if high is not None and value > high:
-                            continue
-                        sample = _scalar(samples[position])
-                        if sample is None:
-                            continue
-                        frame_time, frame_index = nearest(value)
-                        writer.writerow({
-                            "frame": "" if frame_index is None else frame_index,
-                            "frame_time_s": _num(frame_time, 6),
-                            "time_s": _num(value, 6),
-                            "signal": name,
-                            "value": sample,
-                            "unit": unit,
-                        })
+                if name in bulk:
+                    ts, samples = bulk[name]
+                else:
+                    ts, samples = mf4.signal(name)
+                if ts is None or samples is None or not len(ts):
+                    tick()
+                    continue
+                stamps = np.asarray(ts, dtype=float)
+                mask = (stamps >= low) & (stamps <= high)
+                if not mask.any():
+                    tick()
+                    continue
+                stamps = stamps[mask]
+                sample_array = np.asarray(samples)
+                try:
+                    selected_samples = sample_array[mask]
+                except (IndexError, TypeError):
+                    tick()
+                    continue
+                if selected_samples.ndim > 1:
+                    values = [_scalar(value) for value in selected_samples]
+                elif selected_samples.dtype.kind in "fiub":
+                    values = selected_samples.tolist()
+                else:
+                    values = [_scalar(value) for value in selected_samples]
+                if single_frame:
+                    frame_indices = np.full(stamps.shape, int(ids_array[0]), dtype=int)
+                    frame_times = np.full(stamps.shape, float(times_array[0]), dtype=float)
+                else:
+                    positions = np.searchsorted(times_array, stamps, side="left")
+                    positions = np.clip(positions, 1, len(times_array) - 1)
+                    left = positions - 1
+                    right = positions
+                    choose_left = (
+                        np.abs(times_array[left] - stamps)
+                        <= np.abs(times_array[right] - stamps)
+                    )
+                    nearest_positions = np.where(choose_left, left, right)
+                    frame_indices = ids_array[nearest_positions]
+                    frame_times = times_array[nearest_positions]
+                unit = mf4.unit(name)
+                rows_iter = (
+                    (
+                        int(frame_index),
+                        f"{float(frame_time):.6f}",
+                        f"{float(stamp):.6f}",
+                        name,
+                        value,
+                        unit,
+                    )
+                    for frame_index, frame_time, stamp, value in zip(
+                        frame_indices.tolist(), frame_times.tolist(),
+                        stamps.tolist(), values,
+                    )
+                    if value is not None
+                )
+                writer.writer.writerows(rows_iter)
                 tick()
 
         if write_csv and has_mf4 and "mf4_events" in dirs and not was_cancelled:

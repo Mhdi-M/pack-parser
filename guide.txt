@@ -52,10 +52,15 @@ Left side:
 
 Center tabs:
   - Camera: zoom/pan and fit, pack boxes over the image, click to select an
-    object. Lane boundaries are projected from cam_freespace with per-side
-    colours, and the centre guide shows the live speed magnitude plus R/D/N.
-    Labels avoid each other and long labels are elided. The Boxes ON/OFF switch
-    above the tabs shows or hides every box.
+    object. The source rectangle is used when present; the 3D wireframe is only
+    a fallback, so boxes are not double-drawn. Lane boundaries use the detector's
+    image-space contours when available, with the cam_freespace homography as a
+    fallback, and a quality chip shows lane confidence plus homography residual.
+    An amber chip marks a weak projection. Labels avoid each other and long
+    labels are elided; the Labels switch chooses all labels, the nearest eight,
+    or only the selected object for Camera, BEV, 3D and Split. The Ego switch
+    chooses pack odometry or MF4 motion; pack gear/direction stays authoritative.
+    The Boxes ON/OFF switch above the tabs shows or hides every box.
     Timeline and Frame are separate boxes below the tabs. Timeline shows speed,
     AEB/FCW/LDW lanes, translucent event bands and the playhead; click or drag
     it to seek. Its Speed ON/OFF and Events ON/OFF switches hide either layer
@@ -85,7 +90,8 @@ Center tabs:
     restores the timeline/frame boxes when you leave the tab.
   - Odometry: vehicle path in vehicle coordinates with 5 m grid, current
     position, signed speed shown as magnitude plus R/D/N, yaw, acceleration and
-    a highlighted recent trail.
+    a highlighted recent trail. Ego source selects pack odometry or MF4 motion;
+    pack position, gear and direction remain authoritative.
   - Split: any two viewer panels side by side (camera + plots, camera + CAN,
     BEV + 3D, and the rest), with independent zoom and Swap panes.
 
@@ -95,9 +101,12 @@ Bottom dock:
     another. Hovering a narrow table cell shows the full signal name.
   - Save data: camera images, messages, objects, lanes, ego/odometry, decoded
     channels, pack events and plot timelines, plus optional MF4 signals,
-    geometry and event windows. What to save and Which frames are separate
-    boxes; long option lists scroll instead of clipping. The manifest records
-    every file and whether the export was cancelled.
+    geometry and event windows. Preset chooses Review bundle, MF4 bundle or
+    Objects only in one click, and the panel estimates the output size before
+    writing. What to save and Which frames are separate boxes; long option lists
+    scroll instead of clipping. The manifest records every file and whether the
+    export was cancelled. Full MF4 signal export reads channels in bulk, so the
+    5000-channel case finishes in seconds rather than minutes.
   - Events: MF4-detected AEB/FCW/LDW windows with jump-to-frame, review and a
     Pack evidence column. Auto-align clocks compares several shared motion
     signals and event timing, accepts negative offsets, and shows confidence,
@@ -299,8 +308,15 @@ Run the portable checks without private data:
   py -3.12 tools\smoke.py
 
 Frozen build self-test:
-  "Pack Parser.exe" --selftest "D:\path\to\recording.MF4"
+  "Pack Parser.exe" --selftest "D:\path\to\recording.pack" "D:\path\to\recording.MF4"
   Get-Content "$env:TEMP\pack-parser-selftest.txt"
+
+Matrix Client cross-check:
+  py -3.12 tools\matrix_client_crosscheck.py --pack recording.pack `
+    --matrix-export matrix_frames.json --report crosscheck.json
+  Without an export, --matrix-client probes --help. The current GUI-only
+  Matrix Client build is reported as blocked (exit 2); it has no scriptable
+  pack-export command.
 
 Common cases:
   - No API address: enter your provider base URL (often .../v1).

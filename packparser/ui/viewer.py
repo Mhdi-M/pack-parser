@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -31,19 +32,21 @@ from PySide6.QtWidgets import (
 )
 
 from .. import proto
-from ..channels import project_ground
+from ..channels import merge_ego_sources, project_ground
 from ..objects import BOX3D_EDGES
 from ..pack import Pack, jpeg_size
 from ..tracks import TrackIndex
 from . import theme
 from .bev import (
     CLASS_COLORS,
+    LABEL_MODES,
     BevWidget,
     EventBar,
     ObjectTable,
     Scene3D,
     box_uid,
     draw_label_badges,
+    label_ids_for_mode,
     lane_colour,
 )
 from .can_panel import CanPanel
@@ -143,6 +146,8 @@ class ImageCanvas(QWidget):
         self.lanes: list = []
         self.homography = None
         self.source_size: tuple[float, float] | None = None
+        self.projection: dict = {}
+        self.label_mode = "all"
         self.ego: dict = {}
         self._hit: list[tuple[int, QPolygonF]] = []
         self._s = 1.0
@@ -159,6 +164,7 @@ class ImageCanvas(QWidget):
         self.boxes = []
         self.lanes = []
         self.homography = None
+        self.projection = {}
         self.ego = {}
         self._hit = []
         self.update()
@@ -176,10 +182,20 @@ class ImageCanvas(QWidget):
         self.update()
 
     def set_lanes(self, lanes: list, homography=None,
-                  source_size: tuple[float, float] | None = None) -> None:
+                  source_size: tuple[float, float] | None = None,
+                  projection: dict | None = None) -> None:
         self.lanes = lanes or []
         self.homography = homography
         self.source_size = source_size
+        self.projection = dict(projection or {})
+        self.update()
+
+    def set_projection(self, projection: dict | None) -> None:
+        self.projection = dict(projection or {})
+        self.update()
+
+    def set_label_mode(self, mode: str) -> None:
+        self.label_mode = mode if mode in dict(LABEL_MODES) else "all"
         self.update()
 
     def set_ego(self, ego: dict | None) -> None:
@@ -239,7 +255,7 @@ class ImageCanvas(QWidget):
         self._paint_hud(p, s, ox, oy)
 
     def _paint_lanes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
-        if not self.lanes or not self.homography or self._pix is None:
+        if not self.lanes or self._pix is None:
             return
         sw, sh = self.source_size or (1824.0, 940.0)
         if sw <= 0 or sh <= 0:
@@ -252,16 +268,26 @@ class ImageCanvas(QWidget):
             if lane.get("side") == "center":
                 continue
             points = []
-            for x, y in lane.get("points") or []:
-                if x < 3.0:
-                    continue
-                projected = project_ground(self.homography, float(x), float(y))
-                if projected is None:
-                    continue
-                u, v = projected
-                if -sw * 0.5 <= u <= sw * 1.5 and -sh * 0.5 <= v <= sh * 1.5:
-                    points.append(QPointF(ox + (u / sw) * iw,
-                                          oy + (v / sh) * ih))
+            # Prefer the detector's own image-space contour.  The world-space
+            # polynomial starts at x=1 m, but the cam_freespace homography is
+            # fitted around x=10..60 m; extrapolating it to the bumper bends
+            # the near-field lane line.  The contour is already in pixels, so it
+            # is exact at every reported point.
+            image_points = lane.get("image_points") or []
+            if image_points:
+                for u, v in image_points:
+                    if -sw * 0.25 <= u <= sw * 1.25 and -sh * 0.25 <= v <= sh * 1.25:
+                        points.append(QPointF(ox + (u / sw) * iw,
+                                              oy + (v / sh) * ih))
+            elif self.homography:
+                for x, y in lane.get("points") or []:
+                    projected = project_ground(self.homography, float(x), float(y))
+                    if projected is None:
+                        continue
+                    u, v = projected
+                    if -sw * 0.5 <= u <= sw * 1.5 and -sh * 0.5 <= v <= sh * 1.5:
+                        points.append(QPointF(ox + (u / sw) * iw,
+                                              oy + (v / sh) * ih))
             if len(points) < 2:
                 continue
             colour = QColor(lane_colour(lane, index))
@@ -308,6 +334,53 @@ class ImageCanvas(QWidget):
         else:
             p.setPen(QColor("#e3b341"))
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+        # Per-frame lane / homography quality.  A weak fit is visible instead
+        # of silently drawing a lane metres away from the road.
+        confs = []
+        for lane in self.lanes:
+            try:
+                value = float(lane.get("confidence") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if value > 0.0:
+                confs.append(value)
+        confidence = sum(confs) / len(confs) if confs else None
+        residual = self.projection.get("residual_px")
+        fallback = int(self.projection.get("fallback_frames") or 0)
+        if not self.lanes:
+            quality_text = "lanes: none"
+            warning = True
+        elif residual is None:
+            quality_text = f"lanes {len(self.lanes)}"
+            if confidence is not None:
+                quality_text += f"  conf {confidence:.2f}"
+            quality_text += "  H n/a"
+            warning = True
+        else:
+            quality_text = f"lanes {len(self.lanes)}"
+            if confidence is not None:
+                quality_text += f"  conf {confidence:.2f}"
+            quality_text += f"  H {float(residual):.1f} px"
+            if fallback:
+                quality_text += f"  (-{fallback}f)"
+            warning = (
+                float(residual) > 1.5
+                or fallback > 0
+                or (confidence is not None and confidence < 0.55)
+            )
+        small = QFont(self.font())
+        small.setPointSizeF(max(7.5, small.pointSizeF() - 0.5))
+        p.setFont(small)
+        small_metrics = QFontMetrics(small)
+        chip_w = small_metrics.horizontalAdvance(quality_text) + 14
+        chip_h = small_metrics.height() + 7
+        chip = QRectF(ox + 8, oy + 8, chip_w, chip_h)
+        p.setPen(QPen(QColor("#e3b341" if warning else theme.BORDER), 1.0))
+        p.setBrush(QColor(9, 15, 24, 220))
+        p.drawRoundedRect(chip, 5.0, 5.0)
+        p.setPen(QColor("#e3b341" if warning else theme.MUTED))
+        p.drawText(chip, Qt.AlignmentFlag.AlignCenter, quality_text)
         p.restore()
 
     def _paint_boxes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
@@ -322,6 +395,9 @@ class ImageCanvas(QWidget):
         p.save()
         p.setClipRect(QRectF(ox, oy, iw, ih))
         labels = []
+        label_ids = label_ids_for_mode(
+            self.boxes, self.label_mode, self.selected_id, self.hidden_ids
+        )
         for box in self.boxes:
             uid = box_uid(box)
             if uid in self.hidden_ids:
@@ -351,13 +427,18 @@ class ImageCanvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 self._hit.append((uid, poly))
 
-                text = box.label
-                if size is not None:
-                    text += f"  {size[0]:.0f}x{size[1]:.0f} px"
-                labels.append((x0, y0, text, colour.name(), selected))
+                if uid in label_ids:
+                    text = box.label
+                    if size is not None:
+                        text += f"  {size[0]:.0f}x{size[1]:.0f} px"
+                    labels.append((x0, y0, text, colour.name(), selected))
 
+            # The source draws the detector rectangle on the camera.  The 3D
+            # wireframe is often a few pixels outside it; drawing both made the
+            # object look like it had two offset boxes.  Use the wireframe only
+            # when the image rectangle is missing.
             norm_corners = getattr(box, "norm_corners", None) or []
-            if len(norm_corners) == 8:
+            if norm is None and len(norm_corners) == 8:
                 corners = [
                     QPointF(ox + x * iw, oy + y * ih) for x, y in norm_corners
                 ]
@@ -365,8 +446,8 @@ class ImageCanvas(QWidget):
                               2.0 if selected else 1.0))
                 for a, b in BOX3D_EDGES:
                     p.drawLine(corners[a], corners[b])
-                if poly is None:
-                    self._hit.append((uid, QPolygonF(corners)))
+                self._hit.append((uid, QPolygonF(corners)))
+                if uid in label_ids:
                     top = min(corners, key=lambda q: q.y())
                     labels.append((top.x(), top.y(), box.label,
                                    colour.name(), selected))
@@ -499,7 +580,9 @@ class Viewer(QWidget):
         self.join_panel = JoinPanel()
         self.plots = PlotsPanel()
         self.odometry = OdometryPanel()
+        self.odometry.sourceChanged.connect(self._odometry_source_changed)
         self.split_view = SplitView()
+        self.split_view.egoSourceChanged.connect(self._odometry_source_changed)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.canvas, "Camera")
@@ -568,6 +651,26 @@ class Viewer(QWidget):
             "Boxes, lanes and ego motion come from the pack itself."
         )
         self.btn_mf4.clicked.connect(self.mf4Requested)
+        self.combo_labels = QComboBox()
+        self.combo_labels.setObjectName("toolbar")
+        self.combo_labels.setToolTip(
+            "Label density: show every object name, only the nearest eight, or "
+            "only the selected object. Boxes themselves stay visible."
+        )
+        for key, label in LABEL_MODES:
+            self.combo_labels.addItem(label, key)
+        self.combo_labels.currentIndexChanged.connect(self._label_mode_changed)
+        self.combo_ego = QComboBox()
+        self.combo_ego.setObjectName("toolbar")
+        self.combo_ego.setToolTip(
+            "Ego motion source. Pack odometry is authoritative for R/D/N and "
+            "position; MF4 supplies speed magnitude, acceleration and yaw."
+        )
+        self.combo_ego.addItem("Ego: Pack", "pack")
+        self.combo_ego.addItem("Ego: MF4 motion", "mf4")
+        self.combo_ego.setEnabled(False)
+        self.combo_ego.currentIndexChanged.connect(self._ego_source_changed)
+        self.ego_source = "pack"
         self.lbl_frame = QLabel("no pack")
         self.lbl_frame.setObjectName("muted")
         self.lbl_image_info = QLabel("")
@@ -587,6 +690,10 @@ class Viewer(QWidget):
         bar.addWidget(self.btn_view_in)
         bar.addWidget(self.btn_view_reset)
         bar.addSpacing(12)
+        bar.addWidget(QLabel("Labels"))
+        bar.addWidget(self.combo_labels)
+        bar.addWidget(self.combo_ego)
+        bar.addSpacing(8)
         bar.addWidget(self.btn_mf4)
         bar.addStretch(1)
         bar.addWidget(self.lbl_image_info)
@@ -790,6 +897,10 @@ class Viewer(QWidget):
         self.plots.set_context(mf4, offset)
         self.odometry.set_context(mf4, offset)
         self.split_view.set_context(mf4, offset)
+        self.combo_ego.setEnabled(mf4 is not None)
+        if mf4 is None and self.ego_source == "mf4":
+            self.ego_source = "pack"
+            self._set_ego_combo("pack")
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -918,6 +1029,42 @@ class Viewer(QWidget):
         self.bev.set_hidden(hidden)
         self.scene3d.set_hidden(hidden)
         self.split_view.set_hidden(hidden)
+
+    def _label_mode_changed(self, _index: int | None = None) -> None:
+        mode = self.combo_labels.currentData() or "all"
+        self.canvas.set_label_mode(mode)
+        self.bev.set_label_mode(mode)
+        self.scene3d.set_label_mode(mode)
+        self.split_view.set_label_mode(mode)
+
+    def _set_ego_combo(self, source: str) -> None:
+        index = self.combo_ego.findData(source)
+        if index < 0:
+            index = 0
+        if self.combo_ego.currentIndex() != index:
+            self.combo_ego.blockSignals(True)
+            self.combo_ego.setCurrentIndex(index)
+            self.combo_ego.blockSignals(False)
+
+    def _ego_source_changed(self, _index: int | None = None) -> None:
+        source = self.combo_ego.currentData() or "pack"
+        if source == "mf4" and self.mf4 is None:
+            source = "pack"
+            self._set_ego_combo(source)
+        self.ego_source = source
+        self.odometry.set_source(source)
+        self.split_view.set_ego_source(source)
+        if self.pack is not None:
+            self._load_objects(self.frame_index)
+
+    def _odometry_source_changed(self, source: str) -> None:
+        source = source if source in ("pack", "mf4") else "pack"
+        self.ego_source = source
+        self._set_ego_combo(source)
+        self.odometry.set_source(source)
+        self.split_view.set_ego_source(source)
+        if self.pack is not None:
+            self._load_objects(self.frame_index)
 
     def _toggle_all_boxes(self, visible: bool) -> None:
         if visible:
@@ -1057,6 +1204,11 @@ class Viewer(QWidget):
                         ego = ego or self.mf4.ego_at(mf4_time)
                         margins = self.mf4.lane_margins(lanes)
                         source = "mf4"
+                    if self.ego_source == "mf4":
+                        # MF4 supplies motion values; merge_ego_sources keeps
+                        # the pack's gear/direction and path authoritative.
+                        ego = merge_ego_sources(ego, self.mf4.ego_at(mf4_time))
+                        source += "+mf4-motion"
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -1085,8 +1237,9 @@ class Viewer(QWidget):
         self.objects.set_objects(boxes, ages)
         hidden = self.objects.hidden_ids()
         source_size = self.pack.source_image_size()
-        homography = self.pack.camera_homography_at(index)
-        self.canvas.set_lanes(lanes, homography, source_size)
+        projection = self.pack.camera_projection_at(index)
+        homography = projection.get("homography")
+        self.canvas.set_lanes(lanes, homography, source_size, projection)
         self.canvas.set_ego(ego)
         self.canvas.set_boxes(boxes)
         self.canvas.set_hidden(hidden)
@@ -1109,7 +1262,7 @@ class Viewer(QWidget):
             homography=homography, source_size=source_size, t=t,
             active=active, margins=margins, index=index, trails=trails,
             ages=ages, plot_time=plot_time, hidden=hidden,
-            selected=self.selected_id,
+            selected=self.selected_id, projection=projection,
         )
         self.event_bar.set_state(active, counts, sources)
         if self.mf4 is not None and t is not None:

@@ -80,6 +80,7 @@ class SplitPane(QFrame):
 
 class SplitView(QWidget):
     objectSelected = Signal(int)
+    egoSourceChanged = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -90,6 +91,7 @@ class SplitView(QWidget):
         self.pack = None
         self.mf4 = None
         self.offset = 0.0
+        self.ego_source = "pack"
         self._pages = []
         panes = []
         for _ in range(2):
@@ -106,6 +108,7 @@ class SplitView(QWidget):
             widgets["bev"].objectClicked.connect(self.objectSelected)
             widgets["3d"].objectClicked.connect(self.objectSelected)
             widgets["objects"].objectActivated.connect(self.objectSelected)
+            widgets["odometry"].sourceChanged.connect(self._pane_source_changed)
             self._pages.append(widgets)
 
         left = SplitPane(self._pages[0], "camera")
@@ -160,10 +163,35 @@ class SplitView(QWidget):
     def set_context(self, mf4, offset: float) -> None:
         self.mf4 = mf4
         self.offset = float(offset or 0.0)
+        if mf4 is None and self.ego_source == "mf4":
+            self.ego_source = "pack"
         for widgets in self._pages:
             widgets["can"].set_context(mf4, self.offset)
             widgets["plots"].set_context(mf4, self.offset)
             widgets["odometry"].set_context(mf4, self.offset)
+            widgets["odometry"].set_source(self.ego_source)
+
+    def set_ego_source(self, source: str) -> None:
+        source = source if source in ("pack", "mf4") else "pack"
+        if source == "mf4" and self.mf4 is None:
+            source = "pack"
+        self.ego_source = source
+        for widgets in self._pages:
+            widgets["odometry"].set_source(source)
+
+    def _pane_source_changed(self, source: str) -> None:
+        source = source if source in ("pack", "mf4") else "pack"
+        self.ego_source = source
+        for widgets in self._pages:
+            if widgets["odometry"].source != source:
+                widgets["odometry"].set_source(source)
+        self.egoSourceChanged.emit(source)
+
+    def set_label_mode(self, mode: str) -> None:
+        for widgets in self._pages:
+            widgets["camera"].set_label_mode(mode)
+            widgets["bev"].set_label_mode(mode)
+            widgets["3d"].set_label_mode(mode)
 
     def set_scene(
         self,
@@ -183,6 +211,7 @@ class SplitView(QWidget):
         plot_time: float | None = None,
         hidden: set[int] | None = None,
         selected: int | None = None,
+        projection: dict | None = None,
     ) -> None:
         hidden = set(hidden or ())
         for widgets in self._pages:
@@ -192,7 +221,7 @@ class SplitView(QWidget):
             else:
                 camera.clear()
             camera.set_boxes(boxes)
-            camera.set_lanes(lanes, homography, source_size)
+            camera.set_lanes(lanes, homography, source_size, projection)
             camera.set_ego(ego)
             camera.set_hidden(hidden)
             camera.set_selected(selected)
