@@ -584,6 +584,7 @@ class EventsPanel(QWidget):
                     )
                 if col == 1:
                     item.setToolTip(
+                        f"{event.source}\n"
                         "Decoded MF4 signal this window came from "
                         f"({event.samples} active samples)"
                     )

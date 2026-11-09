@@ -26,8 +26,9 @@ the full signal name on hover. Clock alignment uses several shared motion
 signals and, when available, event timing; it allows negative offsets and states
 its confidence, evidence and warnings. If an AEB/FCW/LDW window exists only in
 the MF4 (for example LDW, which has no pack flag), the Events table marks it
-**MF4 only** instead of treating the timestamp as pack-confirmed. A one-file
-Linux executable, a desktop entry and `build-linux.sh` are included.
+**MF4 only** instead of treating the timestamp as pack-confirmed. Linux build
+support is included: a PyInstaller spec, a desktop entry, `build-linux.sh`,
+`install-linux.sh` and a GitLab CI job that publishes the one-file executable.
 
 v0.9.1 introduced the hide/minimize/maximize controls on every bar and tab, the
 four original Compare tabs, the free-form **Note** tab, the rotating **SWM** busy
