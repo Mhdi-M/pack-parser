@@ -44,8 +44,7 @@ def guide_path() -> Path:
 def app_icon():
     from PySide6.QtGui import QIcon
 
-    # Windows uses the multi-resolution .ico; Linux icon themes and the
-    # installed desktop entry use the PNG that ships next to it.
+    # The Windows build uses the multi-resolution .ico; the PNG is a fallback.
     name = "pack-parser.ico" if os.name == "nt" else "pack-parser.png"
     path = resource_path(name)
     if path.exists():

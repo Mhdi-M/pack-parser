@@ -11,6 +11,8 @@ channel payloads decode to named fields: bounding boxes (2D pixel rectangles and
 MF4 measurement is optional and adds the 5000-signal browser, the authoritative
 AEB/FCW/LDW decision windows and event export.
 
+The shipped application and packaged build target Windows only.
+
 ## Status
 
 v0.10.2 makes the camera overlay use the detector's own image-space lane
@@ -218,13 +220,6 @@ the raw baseline, source and packaged logs beside it.
 (multi-resolution `.ico`, 16–256 px) and Pillow writes the Windows icon
 container. The lens contains a tracked vehicle, coordinate axes and scan
 brackets in the app's navy/teal/orange product palette.
-
-### Linux packaging (deferred)
-
-Linux work is parked in [`linux/`](linux/README.md) and is not part of the
-shipped Windows app, its guide or its About text. The folder keeps the
-PyInstaller spec, build/install scripts, desktop entry and optional CI file so
-Linux packaging can resume without cluttering the main project.
 
 * **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
 * **Left** — three tabs: channels advertised by the recording, the frame list, and
