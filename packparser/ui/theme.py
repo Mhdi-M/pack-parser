@@ -29,19 +29,24 @@ QWidget#notificationCenter {{ background: transparent; }}
 QWidget#newsPanel {{ background: {PANEL}; }}
 QLabel, QCheckBox, QRadioButton, QGroupBox {{ background: transparent; }}
 QLabel {{ padding: 1px 0; }}
-QDockWidget#workbenchDock {{ color: {TEXT}; font-weight: 700; }}
-QDockWidget#workbenchDock::title {{
+QDockWidget {{ color: {TEXT}; font-weight: 700; }}
+QDockWidget::title {{
     background: {PANEL_ALT};
     border: 1px solid {BORDER};
     border-radius: 6px;
     padding: 7px 11px;
     text-align: left;
 }}
-QDockWidget#workbenchDock::close-button {{
+QDockWidget::close-button, QDockWidget::float-button {{
     background: {PANEL};
     border: 1px solid {BORDER};
     border-radius: 4px;
 }}
+QDockWidget::close-button:hover, QDockWidget::float-button:hover {{
+    border-color: {ACCENT};
+}}
+QMainWindow::separator {{ background: {BORDER}; width: 5px; height: 5px; }}
+QMainWindow::separator:hover {{ background: {ACCENT}; }}
 QFrame#panel {{
     background: {PANEL};
     border: 1px solid {BORDER};
@@ -57,6 +62,17 @@ QFrame#boxCard {{
     border: 1px solid {BORDER};
     border-radius: 10px;
 }}
+QFrame#metricTile {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #222d3a, stop:1 #18212c);
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+}}
+QLabel#metricTitle {{ color: {MUTED}; font-size: 10.5px; font-weight: 800;
+    letter-spacing: 1px; }}
+QLabel#metricValue {{ color: {TEXT}; font-size: 23px; font-weight: 850; }}
+QLabel#metricUnit {{ color: {MUTED}; font-size: 11.5px; font-weight: 650; }}
+QLabel#metricDetail {{ color: {MUTED}; font-size: 11.5px; }}
 QFrame#boxHeader {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #293443, stop:1 {PANEL_ALT});

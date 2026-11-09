@@ -7,11 +7,12 @@ Run from any directory after installing the project:
     python tools/smoke.py --mode core
     python tools/smoke.py --mode ui --pack C:\\data\\drive.pack --mf4 C:\\data\\drive.MF4
 
-The default ``all`` mode exercises the core feature modules, local code evidence,
-a fake GitLab server, the plots tab, the agent tool bridge and the MCP tool
-server.  It uses small fake recordings and a temporary git repository, so it
-works on a fresh clone without private recordings or network access.  Passing
-``--pack``/``--mf4`` adds an optional integration pass over real data.
+The default ``all`` mode exercises the pack and MF4 extractors, the core feature
+modules, local code evidence, a fake GitLab server, the plots tab, the agent tool
+bridge and the MCP tool server.  It uses small synthetic recordings and a
+temporary git repository, so it works on a fresh clone without private
+recordings or network access.  Passing ``--pack``/``--mf4`` adds an optional
+integration pass over real data.
 """
 
 from __future__ import annotations
@@ -110,6 +111,84 @@ def check_core() -> None:
         loaded = load_session(session_path)
         assert loaded.pack.endswith("fake.pack"), loaded
     print("core: derived/join/compare/explain/session/plot data OK")
+
+
+def check_pack(pack_path: str | None = None) -> None:
+    """Exercise the real container/parser on a synthetic and optional real pack."""
+    from test_container import build_pack
+
+    from packparser import export as exporter
+    from packparser import open_pack
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        sample = root / "sample.pack"
+        sample.write_bytes(build_pack())
+        pack = open_pack(sample)
+        assert len(pack.frames) == 2, len(pack.frames)
+        assert pack.frames[0].image is not None, "frame 0 image missing"
+        assert pack.frames[1].message is not None, "frame 1 message missing"
+        names = {channel.name for channel in pack.channels()}
+        assert "name" in names, names
+        out = root / "out"
+        manifest = exporter.export(pack, out, ["camera", "messages"])
+        assert (out / "camera" / "frame_00000.jpg").exists()
+        assert manifest["written"]["frames"] == 2, manifest
+        print(
+            f"pack: synthetic container -> {len(pack.frames)} frames, "
+            f"{len(names)} channel(s), export OK"
+        )
+
+    if pack_path:
+        real = open_pack(pack_path)
+        names = {channel.name for channel in real.channels()}
+        assert len(real.frames) > 0, "real pack has no frames"
+        assert names, "real pack has no decoded channels"
+        print(
+            f"pack: real {real.path.name} -> {len(real.frames)} frames, "
+            f"{len(names)} channel(s)"
+        )
+
+
+def check_mf4(mf4_path: str | None = None) -> None:
+    """Exercise the MF4 extractor with the deterministic synthetic recording."""
+    import asammdf  # noqa: F401 - fail clearly when the optional stack is absent
+
+    from test_mf4 import build_mf4
+
+    from packparser.mf4 import MdfRecording
+
+    with tempfile.TemporaryDirectory() as tmp:
+        sample = Path(tmp) / "sample.mf4"
+        build_mf4(sample)
+        recording = MdfRecording(sample)
+        try:
+            summary = recording.summary()
+            assert summary["channels"] >= 15, summary
+            assert recording.signal_names("aeb"), "AEB signal missing"
+            boxes = recording.objects_at(1.5)
+            assert boxes and boxes[0].object_id == 11, boxes
+            ego = recording.ego_at(1.5)
+            assert abs(ego["speed_mps"] - 5.0) < 0.01, ego
+            events = recording.detect_events(["AEB"])
+            assert len(events) == 1, events
+            lanes = recording.lanes_at(1.5)
+            assert {lane["side"] for lane in lanes} == {"left", "right"}, lanes
+            print(
+                f"mf4: synthetic recording -> {summary['channels']} signals, "
+                f"{len(boxes)} object(s), {len(events)} event(s), lanes OK"
+            )
+        finally:
+            recording.close()
+
+    if mf4_path:
+        recording = MdfRecording(mf4_path)
+        try:
+            names = recording.signal_names()
+            assert names, "real MF4 has no signals"
+            print(f"mf4: real {recording.path.name} -> {len(names)} signals")
+        finally:
+            recording.close()
 
 
 def check_code() -> None:
@@ -423,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("all", "core", "code", "ui", "agent", "mcp"),
+        choices=("all", "pack", "mf4", "core", "code", "ui", "agent", "mcp"),
         default="all",
         help="which smoke checks to run (default: all)",
     )
@@ -432,6 +511,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.mode in ("all", "pack"):
+            check_pack(args.pack)
+        if args.mode in ("all", "mf4"):
+            try:
+                check_mf4(args.mf4)
+            except ImportError as exc:
+                if args.mode == "mf4":
+                    raise
+                print(f"mf4: SKIP ({exc})")
         if args.mode in ("all", "core"):
             check_core()
         if args.mode in ("all", "code"):

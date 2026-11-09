@@ -46,6 +46,7 @@ from ..gitlab_link import (
     normalize_gitlab_url,
     save_gitlab_prefs,
 )
+from .widgets import ElidingLabel, OverflowBar
 
 SETTING_ROOT = "code_root"
 SETTING_REF = "code_ref"
@@ -188,28 +189,31 @@ class CodePanel(QWidget):
             self._connect_local,
         )
 
-        hint = QLabel(
+        hint = ElidingLabel(
             "Local git/SSH credentials are used by git itself. Nothing is cloned "
             "or checked out and no credential is stored by Pack Parser."
         )
         hint.setObjectName("muted")
-        hint.setWordWrap(True)
 
         lay.addWidget(label)
         lay.addWidget(self.path_edit)
+        self.local_controls = OverflowBar(spacing=7)
+        self.local_controls.addWidget(self.btn_browse, priority=40)
+        self.local_controls.addWidget(self.btn_local_connect, priority=50)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(7)
-        row.addWidget(self.btn_browse)
-        row.addWidget(self.btn_local_connect)
+        row.addWidget(self.local_controls, 0)
         row.addStretch(1)
         lay.addLayout(row)
         lay.addWidget(version_label)
         lay.addWidget(self.local_version)
+        self.version_controls = OverflowBar(spacing=7)
+        self.version_controls.addWidget(self.btn_local_version, priority=50)
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(7)
-        row2.addWidget(self.btn_local_version)
+        row2.addWidget(self.version_controls, 0)
         row2.addStretch(1)
         lay.addLayout(row2)
         lay.addWidget(hint)
@@ -314,17 +318,18 @@ class CodePanel(QWidget):
         portal_row = QHBoxLayout()
         portal_row.setContentsMargins(0, 0, 0, 0)
         portal_row.setSpacing(7)
-        portal_row.addWidget(self.btn_gitlab_login)
-        portal_row.addWidget(self.btn_gitlab_token)
+        self.portal_controls = OverflowBar(spacing=7)
+        self.portal_controls.addWidget(self.btn_gitlab_login, priority=50)
+        self.portal_controls.addWidget(self.btn_gitlab_token, priority=40)
+        portal_row.addWidget(self.portal_controls, 0)
         portal_row.addStretch(1)
         lay.addLayout(portal_row)
-        portal_hint = QLabel(
+        portal_hint = ElidingLabel(
             "The browser login is the normal GitLab sign-in. The app cannot read "
             "browser cookies, so after signing in create a token (read_api, "
             "read_repository) and paste it below; Connect then reads the project."
         )
         portal_hint.setObjectName("muted")
-        portal_hint.setWordWrap(True)
         lay.addWidget(portal_hint)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -359,8 +364,10 @@ class CodePanel(QWidget):
         proj_row.setContentsMargins(0, 0, 0, 0)
         proj_row.setSpacing(7)
         proj_row.addWidget(self.gitlab_project, 1)
-        proj_row.addWidget(self.btn_load_projects)
-        proj_row.addWidget(self.btn_gitlab_connect)
+        self.project_controls = OverflowBar(spacing=7)
+        self.project_controls.addWidget(self.btn_load_projects, priority=40)
+        self.project_controls.addWidget(self.btn_gitlab_connect, priority=50)
+        proj_row.addWidget(self.project_controls, 0)
         lay.addLayout(proj_row)
 
         version_label = QLabel("Code version")
@@ -373,18 +380,21 @@ class CodePanel(QWidget):
         version_row = QHBoxLayout()
         version_row.setContentsMargins(0, 0, 0, 0)
         version_row.setSpacing(7)
-        version_row.addWidget(self.btn_gitlab_version)
+        self.gitlab_version_controls = OverflowBar(spacing=7)
+        self.gitlab_version_controls.addWidget(self.btn_gitlab_version, priority=50)
+        version_row.addWidget(self.gitlab_version_controls, 0)
         version_row.addStretch(1)
         lay.addLayout(version_row)
         lay.addWidget(self.remember_gitlab)
-        lay.addWidget(self.btn_forget)
-        hint = QLabel(
+        self.account_controls = OverflowBar(spacing=7)
+        self.account_controls.addWidget(self.btn_forget, priority=30)
+        lay.addWidget(self.account_controls)
+        hint = ElidingLabel(
             "GitLab API access needs a personal access token with read_api and "
             "read_repository. Plain passwords are not accepted by the API; "
             "a local checkout uses your existing SSH/key credentials instead."
         )
         hint.setObjectName("muted")
-        hint.setWordWrap(True)
         lay.addWidget(hint)
         lay.addStretch(1)
 

@@ -6,8 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
-    QSplitter,
     QStackedWidget,
     QTabWidget,
     QTextBrowser,
@@ -39,6 +38,7 @@ from ..align import auto_align, match_events, offset_bounds
 from ..event_export import export_events
 from ..mf4 import MdfRecording
 from ..pack import Pack, open_pack
+from ..paths import guide_path
 from ..report import export_html_report as write_html_report
 from ..session import (
     Session,
@@ -370,7 +370,7 @@ class MainWindow(QMainWindow):
         self._busy_pending = 0
         self._busy_message = "Loading..."
         self._layout_snapshot: dict | None = None
-        self._tab_actions: dict[tuple[str, int], QAction] = {}
+        self._tab_actions: dict[tuple[str, QWidget], QAction] = {}
         self._panel_actions: dict[str, QAction] = {}
         self._move_actions: dict[str, QAction] = {}
         self._pending_restore: dict | None = None
@@ -416,46 +416,72 @@ class MainWindow(QMainWindow):
         self.bottom.tabBar().tabBarClicked.connect(self._bottom_tab_clicked)
         self.bottom.currentChanged.connect(self._bottom_tab_changed)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self.left)
-        split.addWidget(self.viewer)
-        split.addWidget(self.agent)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(6)
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setStretchFactor(2, 0)
-        self._split_sizes = self._saved_sizes(
-            self.settings.value("split_sizes"), [250, 900, 430]
+        # Every large section is a real dock.  The viewer stays central, while
+        # the left panel, agent and workbench can be dragged to any edge,
+        # nested, tabified together or floated as separate windows.  This is
+        # what makes the layout free-form instead of a single left/right
+        # splitter that snaps panels to one of two positions.
+        self.setDockNestingEnabled(True)
+        self.setDockOptions(
+            QMainWindow.DockOption.AnimatedDocks
+            | QMainWindow.DockOption.AllowNestedDocks
+            | QMainWindow.DockOption.AllowTabbedDocks
+            | QMainWindow.DockOption.GroupedDragging
         )
-        split.setSizes(self._split_sizes)
-        self.split = split
+        dock_features = (
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+        )
+        self.left_dock = QDockWidget("Sections", self)
+        self.left_dock.setObjectName("leftDock")
+        self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.left_dock.setFeatures(dock_features)
+        self.left_dock.setWidget(self.left)
+        self.left_dock.setToolTip(
+            "Drag the title bar to move the section panel anywhere: dock it on "
+            "any side, nest it, tabify it with another panel, or float it."
+        )
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.left_dock)
+
+        self.agent_dock = QDockWidget("Agent", self)
+        self.agent_dock.setObjectName("agentDock")
+        self.agent_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.agent_dock.setFeatures(dock_features)
+        self.agent_dock.setWidget(self.agent)
+        self.agent_dock.setToolTip(
+            "Drag the title bar to move the agent panel anywhere: dock it on "
+            "any side, nest it, tabify it with another panel, or float it."
+        )
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.agent_dock)
 
         self.bottom_dock = QDockWidget("Workbench", self)
         self.bottom_dock.setObjectName("workbenchDock")
         self.bottom_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.bottom_dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable
-            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
-        )
+        self.bottom_dock.setFeatures(dock_features)
         self.bottom_dock.setWidget(self.bottom)
         self.bottom_dock.setToolTip(
-            "Drag the title bar to float or move this workbench; drag an edge to "
-            "resize it. Use the Bars menu to minimize or maximize it."
+            "Drag the title bar to float or move this workbench anywhere; drag "
+            "an edge to resize it. Use the Bars menu to minimize or maximize it."
         )
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock)
         self.bottom_dock.hide()
-        self.bottom_dock.visibilityChanged.connect(self._dock_visibility_changed)
-        self.bottom_dock.topLevelChanged.connect(self._dock_visibility_changed)
+        for dock in (self.left_dock, self.agent_dock, self.bottom_dock):
+            dock.visibilityChanged.connect(self._dock_visibility_changed)
+            dock.topLevelChanged.connect(self._dock_visibility_changed)
         self._dock_height = int(self.settings.value("dock_height", 360) or 360)
         self._dock_height = max(180, min(1000, self._dock_height))
+        self._dock_sizes = self._saved_sizes(
+            self.settings.value("dock_sizes"), [250, 430]
+        )
+        self._user_hidden: set[str] = set()
         self._sizes_applied = False
 
         self.viewer_page = QWidget()
         vlay = QVBoxLayout(self.viewer_page)
         vlay.setContentsMargins(8, 8, 8, 8)
         vlay.setSpacing(8)
-        vlay.addWidget(self.split, 1)
+        vlay.addWidget(self.viewer, 1)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
@@ -514,6 +540,7 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self._install_layout_controls()
+        self._stack_changed(self.stack.currentIndex())
         self.statusBar().showMessage("ready")
 
         # Start on the start screen.  The last pack is remembered as a recent
@@ -535,14 +562,24 @@ class MainWindow(QMainWindow):
         return sizes
 
     def _apply_split_sizes(self, tries: int = 0) -> None:
-        """Apply the saved panel sizes once the viewer page has a real geometry."""
+        """Apply the saved panel sizes once the window has a real geometry."""
         if self._sizes_applied:
             return
-        if self.split.width() < 400:
+        if self.width() < 600:
             if tries < 40:
                 QTimer.singleShot(50, lambda: self._apply_split_sizes(tries + 1))
             return
-        self.split.setSizes(self._split_sizes)
+        docks = [
+            dock for dock in (self.left_dock, self.agent_dock)
+            if not dock.isFloating()
+        ]
+        if len(docks) == 2:
+            self.resizeDocks(
+                docks, self._dock_sizes, Qt.Orientation.Horizontal
+            )
+        elif len(docks) == 1:
+            size = self._dock_sizes[0 if docks[0] is self.left_dock else 1]
+            self.resizeDocks([docks[0]], [size], Qt.Orientation.Horizontal)
         if self.bottom_dock.isVisible() and not self._bottom_minimized:
             self.resizeDocks(
                 [self.bottom_dock],
@@ -629,16 +666,54 @@ class MainWindow(QMainWindow):
         ):
             submenu = menu.addMenu(label)
             for index in range(tabs.count()):
+                widget = tabs.widget(index)
                 action = QAction(tabs.tabText(index), self)
                 action.setCheckable(True)
                 action.setChecked(True)
                 action.toggled.connect(
-                    lambda checked, t=kind, i=index: self._set_tab_visible(
-                        t, i, checked
+                    lambda checked, t=kind, w=widget: self._set_tab_visible(
+                        t, w, checked
                     )
                 )
                 submenu.addAction(action)
-                self._tab_actions[(kind, index)] = action
+                self._tab_actions[(kind, widget)] = action
+
+        menu.addSeparator()
+        for kind, label in (
+            ("left", "Move left panel"),
+            ("agent", "Move agent panel"),
+        ):
+            self._add_panel_move_menu(menu, kind, label)
+
+    def _add_panel_move_menu(self, menu: QMenu, kind: str, label: str) -> None:
+        submenu = menu.addMenu(label)
+        for where, action_label in (
+            ("left", "Dock at left"),
+            ("right", "Dock at right"),
+            ("top", "Dock at top"),
+            ("bottom", "Dock at bottom"),
+            ("float", "Float as separate window"),
+        ):
+            action = QAction(action_label, submenu)
+            action.triggered.connect(
+                lambda _checked=False, k=kind, w=where: self._move_panel(k, w)
+            )
+            submenu.addAction(action)
+        tabify = submenu.addMenu("Tabify with")
+        for other, other_label in (
+            ("left", "Left panel"),
+            ("agent", "Agent panel"),
+            ("bottom", "Workbench"),
+        ):
+            if other == kind:
+                continue
+            action = QAction(other_label, tabify)
+            action.triggered.connect(
+                lambda _checked=False, k=kind, o=other: self._move_panel(
+                    k, f"tabify:{o}"
+                )
+            )
+            tabify.addAction(action)
 
     def _add_move_actions(self, menu: QMenu) -> None:
         submenu = menu.addMenu("Move workbench")
@@ -664,14 +739,17 @@ class MainWindow(QMainWindow):
             (self.viewer.tabs, "viewer"),
             (self.left.tabs, "left"),
         ):
+            tabs.setMovable(True)
             bar = tabs.tabBar()
+            bar.setElideMode(Qt.TextElideMode.ElideRight)
+            bar.setUsesScrollButtons(True)
             bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             bar.customContextMenuRequested.connect(
                 lambda pos, t=kind: self._tab_context_menu(t, pos)
             )
             bar.setToolTip(
-                "Right-click a tab to hide it; use the Bars menu to minimize or "
-                "maximize this bar"
+                "Drag tabs to reorder them; right-click a tab to hide it; use "
+                "the Bars menu to minimize, maximize or move this bar"
             )
         self.bottom.setCornerWidget(
             self._corner_bar_button("bottom"), Qt.Corner.TopRightCorner
@@ -707,12 +785,15 @@ class MainWindow(QMainWindow):
             maximize = QAction("Maximize this bar", menu)
             maximize.triggered.connect(lambda: self._maximize_panel(kind))
             menu.addAction(maximize)
+            if kind in ("left", "agent"):
+                self._add_panel_move_menu(menu, kind, f"Move {kind} panel")
         menu.addAction(self.act_restore_layout)
         tabs = self._tabs_for(kind)
         if tabs is not None and tabs.count():
             menu.addSeparator()
             for index in range(tabs.count()):
-                action = self._tab_actions.get((kind, index))
+                widget = tabs.widget(index)
+                action = self._tab_actions.get((kind, widget))
                 if action is not None:
                     menu.addAction(action)
         button.setMenu(menu)
@@ -726,19 +807,23 @@ class MainWindow(QMainWindow):
         }.get(kind)
 
     def _set_panel_visible(self, key: str, visible: bool) -> None:
-        widgets = {
-            "left": self.left,
-            "viewer": self.viewer,
-            "agent": self.agent,
-            "bottom": self.bottom,
+        docks = {
+            "left": self.left_dock,
+            "agent": self.agent_dock,
+            "bottom": self.bottom_dock,
         }
-        widget = widgets.get(key)
-        if widget is None:
-            return
-        if key == "bottom":
-            self.bottom_dock.setVisible(bool(visible))
+        if key == "viewer":
+            self.stack.setVisible(bool(visible))
+            if visible:
+                self.stack.setCurrentIndex(1)
+        elif key in docks:
+            if visible:
+                self._user_hidden.discard(key)
+            else:
+                self._user_hidden.add(key)
+            docks[key].setVisible(bool(visible))
         else:
-            widget.setVisible(bool(visible))
+            return
         action = self._panel_actions.get(key)
         if action is not None:
             action.blockSignals(True)
@@ -746,12 +831,28 @@ class MainWindow(QMainWindow):
             action.blockSignals(False)
         self._sync_layout_actions()
 
-    def _set_tab_visible(self, kind: str, index: int, visible: bool) -> None:
+    def _set_tab_visible(self, kind: str, target, visible: bool) -> None:
+        """Hide/show a tab by index or by widget.
+
+        Tabs can be reordered, so the index alone is not a stable identity.
+        Menus keep the widget, while older callers (and the agent) may still
+        pass an index; both are accepted.
+        """
         tabs = self._tabs_for(kind)
-        if tabs is None or not (0 <= index < tabs.count()):
+        if tabs is None:
+            return
+        if isinstance(target, int):
+            if not (0 <= target < tabs.count()):
+                return
+            widget = tabs.widget(target)
+            index = target
+        else:
+            widget = target
+            index = tabs.indexOf(widget)
+        if index < 0:
             return
         tabs.tabBar().setTabVisible(index, bool(visible))
-        action = self._tab_actions.get((kind, index))
+        action = self._tab_actions.get((kind, widget))
         if action is not None:
             action.blockSignals(True)
             action.setChecked(bool(visible))
@@ -762,16 +863,35 @@ class MainWindow(QMainWindow):
 
     def _snapshot_layout(self) -> dict:
         return {
-            "split": list(self.split.sizes()),
-            "dock_height": max(120, self.bottom_dock.height()),
+            "dock_state": self.saveState(),
+            "bottom_height": max(120, self.bottom_dock.height()),
             "dock_area": self.dockWidgetArea(self.bottom_dock).value,
             "dock_floating": self.bottom_dock.isFloating(),
             "dock_geometry": self.bottom_dock.saveGeometry(),
-            "left": self.left.isVisible(),
-            "viewer": self.viewer.isVisible(),
-            "agent": self.agent.isVisible(),
+            "left_area": self.dockWidgetArea(self.left_dock).value,
+            "left_floating": self.left_dock.isFloating(),
+            "left_geometry": self.left_dock.saveGeometry(),
+            "agent_area": self.dockWidgetArea(self.agent_dock).value,
+            "agent_floating": self.agent_dock.isFloating(),
+            "agent_geometry": self.agent_dock.saveGeometry(),
+            "left": self.left_dock.isVisible(),
+            "viewer": self.stack.isVisible() and self.stack.currentIndex() == 1,
+            "agent": self.agent_dock.isVisible(),
             "bottom": self.bottom_dock.isVisible(),
+            "stack_index": self.stack.currentIndex(),
         }
+
+    def _fill_with_panel_dock(self, dock: QDockWidget) -> None:
+        if dock.isVisible() and not self.stack.isVisible():
+            horizontal = self.dockWidgetArea(dock) in (
+                Qt.DockWidgetArea.LeftDockWidgetArea,
+                Qt.DockWidgetArea.RightDockWidgetArea,
+            )
+            self.resizeDocks(
+                [dock],
+                [max(400, self.width() if horizontal else self.height())],
+                Qt.Orientation.Horizontal if horizontal else Qt.Orientation.Vertical,
+            )
 
     def _maximize_panel(self, kind: str) -> None:
         if kind not in ("left", "viewer", "agent", "bottom"):
@@ -781,30 +901,35 @@ class MainWindow(QMainWindow):
         self.bottom.setMinimumHeight(0)
         self.bottom.setMaximumHeight(16777215)
         self._bottom_minimized = False
-        self.stack.setVisible(True)
-        if kind == "bottom":
-            if self.bottom_dock.isFloating():
-                self.bottom_dock.setFloating(False)
-            self.addDockWidget(
-                Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock
-            )
-            self.bottom_dock.setVisible(True)
-            # A dock area cannot cover the central widget while the central
-            # widget is shown.  Hide it and let the dock fill the window; the
-            # snapshot restores the normal layout.
-            self.stack.setVisible(False)
-            QTimer.singleShot(0, self._fill_with_bottom_dock)
-        else:
+        if kind == "viewer":
             self.stack.setVisible(True)
-            self.split.setVisible(True)
-            self.bottom_dock.setVisible(False)
-            target = {"left": self.left, "viewer": self.viewer, "agent": self.agent}[kind]
-            for widget in (self.left, self.viewer, self.agent):
-                widget.setVisible(widget is target)
-            total = max(300, self.split.width())
-            sizes = [0, 0, 0]
-            sizes[("left", "viewer", "agent").index(kind)] = total
-            self.split.setSizes(sizes)
+            for dock in (self.left_dock, self.agent_dock, self.bottom_dock):
+                dock.setVisible(False)
+        else:
+            target = {
+                "left": self.left_dock,
+                "agent": self.agent_dock,
+                "bottom": self.bottom_dock,
+            }[kind]
+            if target.isFloating():
+                target.setFloating(False)
+            if kind == "bottom":
+                self.addDockWidget(
+                    Qt.DockWidgetArea.BottomDockWidgetArea, target
+                )
+            elif self.dockWidgetArea(target) == Qt.DockWidgetArea.NoDockWidgetArea:
+                self.addDockWidget(
+                    Qt.DockWidgetArea.LeftDockWidgetArea
+                    if kind == "left" else Qt.DockWidgetArea.RightDockWidgetArea,
+                    target,
+                )
+            target.setVisible(True)
+            # A dock cannot cover a visible central widget; hide the viewer
+            # while the chosen section is maximized, then restore it.
+            self.stack.setVisible(False)
+            for dock in (self.left_dock, self.agent_dock, self.bottom_dock):
+                dock.setVisible(dock is target)
+            QTimer.singleShot(0, lambda d=target: self._fill_with_panel_dock(d))
         self._sync_layout_actions()
 
     def _fill_with_bottom_dock(self) -> None:
@@ -818,7 +943,6 @@ class MainWindow(QMainWindow):
         if self._layout_snapshot is None:
             self._layout_snapshot = self._snapshot_layout()
         self.stack.setVisible(True)
-        self.split.setVisible(True)
         self.bottom_dock.setVisible(True)
         if self.dockWidgetArea(self.bottom_dock) in (
             Qt.DockWidgetArea.LeftDockWidgetArea,
@@ -851,9 +975,14 @@ class MainWindow(QMainWindow):
 
     def _stack_changed(self, index: int) -> None:
         if index == 1:
-            if not self._bottom_minimized:
-                self.bottom_dock.setVisible(True)
+            self.left_dock.setVisible("left" not in self._user_hidden)
+            self.agent_dock.setVisible("agent" not in self._user_hidden)
+            self.bottom_dock.setVisible(
+                not self._bottom_minimized and "bottom" not in self._user_hidden
+            )
         else:
+            self.left_dock.setVisible(False)
+            self.agent_dock.setVisible(False)
             self.bottom_dock.setVisible(False)
         self._sync_layout_actions()
 
@@ -896,40 +1025,105 @@ class MainWindow(QMainWindow):
         self.viewer.set_speed_hud(nx, ny)
 
     def _move_bottom(self, where: str) -> None:
+        self._move_panel("bottom", where)
+
+    def _move_panel(self, kind: str, where: str) -> None:
+        """Move a section dock anywhere: any edge, float it or tabify it."""
+        if kind not in ("left", "agent", "bottom"):
+            return
+        dock = {
+            "left": self.left_dock,
+            "agent": self.agent_dock,
+            "bottom": self.bottom_dock,
+        }[kind]
+        self._layout_snapshot = None
+        self._user_hidden.discard(kind)
+        if kind == "bottom":
+            self._bottom_minimized = False
+            self.bottom.setMinimumHeight(170)
+            self.bottom.setMaximumHeight(16777215)
+        self.stack.setVisible(True)
+        if where.startswith("tabify:"):
+            other = where.split(":", 1)[1]
+            self._tabify_docks(kind, other)
+            self._sync_layout_actions()
+            return
         areas = {
             "bottom": Qt.DockWidgetArea.BottomDockWidgetArea,
             "left": Qt.DockWidgetArea.LeftDockWidgetArea,
             "right": Qt.DockWidgetArea.RightDockWidgetArea,
             "top": Qt.DockWidgetArea.TopDockWidgetArea,
         }
-        self._layout_snapshot = None
-        self._bottom_minimized = False
-        self.stack.setVisible(True)
-        self.bottom.setMinimumHeight(170)
-        self.bottom.setMaximumHeight(16777215)
         if where == "float":
-            self.bottom_dock.setFloating(True)
-            self.bottom_dock.resize(1000, 460)
-            self.bottom_dock.show()
+            dock.setFloating(True)
+            dock.resize(1000, 460)
+            dock.show()
+            dock.raise_()
         elif where in areas:
-            self.bottom_dock.setFloating(False)
-            self.addDockWidget(areas[where], self.bottom_dock)
-            self.bottom_dock.show()
-            area = areas[where]
-            if area in (
+            dock.setFloating(False)
+            self.addDockWidget(areas[where], dock)
+            dock.show()
+            if areas[where] in (
                 Qt.DockWidgetArea.LeftDockWidgetArea,
                 Qt.DockWidgetArea.RightDockWidgetArea,
             ):
                 self.resizeDocks(
-                    [self.bottom_dock], [max(420, self.width() // 3)],
+                    [dock], [max(300, self.width() // 3)],
                     Qt.Orientation.Horizontal,
                 )
             else:
                 self.resizeDocks(
-                    [self.bottom_dock], [self._dock_height],
-                    Qt.Orientation.Vertical,
+                    [dock], [self._dock_height], Qt.Orientation.Vertical
                 )
         self._sync_layout_actions()
+
+    def _tabify_docks(self, first: str, second: str) -> None:
+        if first not in ("left", "agent", "bottom") or second not in (
+            "left", "agent", "bottom"
+        ) or first == second:
+            return
+        a = {
+            "left": self.left_dock,
+            "agent": self.agent_dock,
+            "bottom": self.bottom_dock,
+        }[first]
+        b = {
+            "left": self.left_dock,
+            "agent": self.agent_dock,
+            "bottom": self.bottom_dock,
+        }[second]
+        a.setFloating(False)
+        b.setFloating(False)
+        area = self.dockWidgetArea(a)
+        if area == Qt.DockWidgetArea.NoDockWidgetArea:
+            area = Qt.DockWidgetArea.LeftDockWidgetArea
+        self.addDockWidget(area, b)
+        self.tabifyDockWidget(a, b)
+        a.show()
+        b.show()
+        a.raise_()
+
+    def _reset_layout(self) -> None:
+        self._layout_snapshot = None
+        self._user_hidden.clear()
+        self._bottom_minimized = False
+        self.bottom.setMinimumHeight(170)
+        self.bottom.setMaximumHeight(16777215)
+        self.stack.setVisible(True)
+        for dock, area in (
+            (self.left_dock, Qt.DockWidgetArea.LeftDockWidgetArea),
+            (self.agent_dock, Qt.DockWidgetArea.RightDockWidgetArea),
+            (self.bottom_dock, Qt.DockWidgetArea.BottomDockWidgetArea),
+        ):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)
+            dock.show()
+        if self.stack.currentIndex() != 1:
+            self.left_dock.hide()
+            self.agent_dock.hide()
+            self.bottom_dock.hide()
+        self._sizes_applied = False
+        self._apply_split_sizes()
 
     def _restore_layout(self) -> None:
         snapshot = self._layout_snapshot
@@ -938,63 +1132,53 @@ class MainWindow(QMainWindow):
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
         self.stack.setVisible(True)
-        self.split.setVisible(True)
-        for widget in (self.left, self.viewer, self.agent):
-            widget.setVisible(True)
         if snapshot is not None:
-            self.split.setSizes(snapshot.get("split") or [250, 900, 430])
-            self.left.setVisible(bool(snapshot.get("left", True)))
-            self.viewer.setVisible(bool(snapshot.get("viewer", True)))
-            self.agent.setVisible(bool(snapshot.get("agent", True)))
-            if snapshot.get("bottom", True):
-                area = Qt.DockWidgetArea(
-                    int(snapshot.get("dock_area")
-                        or Qt.DockWidgetArea.BottomDockWidgetArea.value)
+            state = snapshot.get("dock_state")
+            if state is not None:
+                self.restoreState(state)
+            self.stack.setCurrentIndex(int(snapshot.get("stack_index", 1)))
+            self.stack.setVisible(bool(snapshot.get("viewer", True)))
+            self.left_dock.setVisible(bool(snapshot.get("left", True)))
+            self.agent_dock.setVisible(bool(snapshot.get("agent", True)))
+            self.bottom_dock.setVisible(bool(snapshot.get("bottom", True)))
+            self._user_hidden = {
+                key for key in ("left", "agent", "bottom")
+                if not snapshot.get(key, True)
+            }
+            if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
+                self.resizeDocks(
+                    [self.bottom_dock],
+                    [max(170, int(snapshot.get("bottom_height")
+                                     or self._dock_height))],
+                    Qt.Orientation.Vertical,
                 )
-                if snapshot.get("dock_floating"):
-                    self.bottom_dock.setFloating(True)
-                    geometry = snapshot.get("dock_geometry")
-                    if geometry is not None:
-                        self.bottom_dock.restoreGeometry(geometry)
-                else:
-                    self.addDockWidget(area, self.bottom_dock)
-                    self.bottom_dock.setFloating(False)
-                self.bottom_dock.setVisible(True)
-                if not self.bottom_dock.isFloating():
-                    self.resizeDocks(
-                        [self.bottom_dock],
-                        [max(170, int(snapshot.get("dock_height") or self._dock_height))],
-                        Qt.Orientation.Vertical,
-                    )
-            else:
-                self.bottom_dock.setVisible(False)
         else:
-            self.split.setSizes([250, 900, 430])
-            self.addDockWidget(
-                Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock
-            )
-            self.bottom_dock.setVisible(self.stack.currentIndex() == 1)
-            self.resizeDocks(
-                [self.bottom_dock], [self._dock_height], Qt.Orientation.Vertical
-            )
+            self._reset_layout()
+        if self.stack.currentIndex() != 1:
+            self.left_dock.hide()
+            self.agent_dock.hide()
+            self.bottom_dock.hide()
         self._sync_layout_actions()
 
     def _sync_layout_actions(self) -> None:
         if not self._panel_actions:
             return
         states = {
-            "left": self.left.isVisible(),
-            "viewer": self.viewer.isVisible(),
-            "agent": self.agent.isVisible(),
+            "left": self.left_dock.isVisible(),
+            "viewer": self.stack.isVisible() and self.stack.currentIndex() == 1,
+            "agent": self.agent_dock.isVisible(),
             "bottom": self.bottom_dock.isVisible(),
         }
         for key, action in self._panel_actions.items():
             action.blockSignals(True)
             action.setChecked(bool(states.get(key, True)))
             action.blockSignals(False)
-        for (kind, index), action in self._tab_actions.items():
+        for (kind, widget), action in self._tab_actions.items():
             tabs = self._tabs_for(kind)
-            if tabs is None or not (0 <= index < tabs.count()):
+            if tabs is None:
+                continue
+            index = tabs.indexOf(widget)
+            if index < 0:
                 continue
             action.blockSignals(True)
             action.setChecked(bool(tabs.tabBar().isTabVisible(index)))
@@ -1007,10 +1191,11 @@ class MainWindow(QMainWindow):
         index = tabs.tabBar().tabAt(pos)
         if index < 0:
             return
+        widget = tabs.widget(index)
         menu = QMenu(self)
         hide = menu.addAction(f"Hide “{tabs.tabText(index)}”")
         hide.triggered.connect(
-            lambda: self._set_tab_visible(kind, index, False)
+            lambda: self._set_tab_visible(kind, widget, False)
         )
         menu.addSeparator()
         if kind == "bottom":
@@ -1024,6 +1209,8 @@ class MainWindow(QMainWindow):
             )
             maximize = menu.addAction("Maximize this bar")
             maximize.triggered.connect(lambda: self._maximize_panel(kind))
+            if kind in ("left", "agent"):
+                self._add_panel_move_menu(menu, kind, f"Move {kind} panel")
         menu.addAction(self.act_restore_layout)
         menu.exec(tabs.tabBar().mapToGlobal(pos))
 
@@ -1093,6 +1280,12 @@ class MainWindow(QMainWindow):
         )
         tools_menu.addAction(act_events)
 
+        self.act_guide = QAction("&Guide", self)
+        self.act_guide.setToolTip("Open the bundled guide.txt help file")
+        self.act_guide.setStatusTip("Open guide.txt in the default text viewer")
+        self.act_guide.triggered.connect(self.open_guide)
+        self.menuBar().addAction(self.act_guide)
+
         bars_menu = self.menuBar().addMenu("&Bars")
         bars_menu.setToolTip("Hide, minimize, maximize or reopen every bar and tab")
         self._build_layout_menu(bars_menu)
@@ -1101,6 +1294,25 @@ class MainWindow(QMainWindow):
         act_about = QAction("About", self)
         act_about.triggered.connect(self._about)
         help_menu.addAction(act_about)
+
+    def open_guide(self) -> None:
+        """Open guide.txt from the source tree or from the one-file build."""
+        path = guide_path()
+        if not path.exists():
+            QMessageBox.warning(
+                self,
+                "Guide",
+                f"guide.txt was not found.\n\nExpected:\n{path}",
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.warning(
+                self,
+                "Guide",
+                f"Could not open guide.txt with the default text viewer.\n\n{path}",
+            )
+            return
+        self.statusBar().showMessage(f"Opened {path.name}", 4000)
 
     def _about(self) -> None:
         QMessageBox.information(
@@ -1979,21 +2191,37 @@ class MainWindow(QMainWindow):
         """UI actions the agent can perform (tabs, replay, selection, panels)."""
         viewer = self.viewer
         tabs = {
-            "camera": 0, "can": 1, "objects": 2, "bev": 3, "3d": 4,
-            "signals": 5, "message": 6, "pack": 7, "compare": 8, "join": 9,
-            "plots": 10, "odometry": 11, "split": 12,
+            "camera": viewer.canvas,
+            "can": viewer.can_panel,
+            "objects": viewer.objects,
+            "bev": viewer.bev,
+            "3d": viewer.scene3d,
+            "signals": viewer.signals,
+            "message": viewer.tree,
+            "pack": viewer.overview,
+            "compare": viewer.compare_panel,
+            "join": viewer.join_panel,
+            "plots": viewer.plots,
+            "odometry": viewer.odometry,
+            "split": viewer.split_view,
         }
         action = str(action or "").strip().lower()
         if action in tabs:
-            index = tabs[action]
-            if index == 5 and self.mf4 is None:
+            page = tabs[action]
+            index = viewer.tabs.indexOf(page)
+            if action == "signals" and self.mf4 is None:
                 return "the Signals tab needs an MF4; none is loaded"
             viewer.tabs.setCurrentIndex(index)
             return f"switched to {viewer.tabs.tabText(index)}"
-        left_tabs = {"left_channels": 0, "left_frames": 1, "left_mf4": 2}
+        left_tabs = {
+            "left_channels": self.left.channels,
+            "left_frames": self.left.frames,
+            "left_mf4": self.left.mf4,
+        }
         if action in left_tabs:
-            index = left_tabs[action]
-            if index == 2 and self.mf4 is None:
+            page = left_tabs[action]
+            index = self.left.tabs.indexOf(page)
+            if action == "left_mf4" and self.mf4 is None:
                 return "the MF4 panel needs an MF4; none is loaded"
             self.left.tabs.setCurrentIndex(index)
             return f"switched the left panel to {self.left.tabs.tabText(index)}"
@@ -2095,7 +2323,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         if self._sizes_applied:
-            self.settings.setValue("split_sizes", self.split.sizes())
+            self.settings.setValue(
+                "dock_sizes",
+                [max(180, self.left_dock.width()), max(220, self.agent_dock.width())],
+            )
             if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
                 self.settings.setValue("dock_height", self.bottom_dock.height())
         if self.pack is not None:

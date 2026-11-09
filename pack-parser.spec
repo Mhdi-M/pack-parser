@@ -12,6 +12,7 @@ a = Analysis(
     datas=[
         ("packparser/resources/pack-parser.ico", "packparser/resources"),
         ("packparser/schemas/schema.json", "packparser/schemas"),
+        ("guide.txt", "."),
     ],
     hiddenimports=[],
     hookspath=[],

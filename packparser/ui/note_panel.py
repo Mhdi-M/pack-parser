@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .widgets import ElidingLabel, OverflowBar
+
 
 class NotePanel(QWidget):
     """A small editor whose text can be saved to any path the user chooses.
@@ -37,7 +39,7 @@ class NotePanel(QWidget):
 
         self.title = QLabel("Note")
         self.title.setObjectName("sectionTitle")
-        self.subtitle = QLabel(
+        self.subtitle = ElidingLabel(
             "Write anything here, choose where it should live, then Save."
         )
         self.subtitle.setObjectName("muted")
@@ -79,20 +81,24 @@ class NotePanel(QWidget):
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
 
+        self.path_controls = OverflowBar(spacing=7)
+        self.path_controls.addWidget(self.btn_browse, priority=40)
+        self.path_controls.addWidget(self.btn_save, priority=50)
+        self.path_controls.addWidget(self.btn_load, priority=40)
         path_row = QHBoxLayout()
         path_row.setContentsMargins(0, 0, 0, 0)
         path_row.setSpacing(7)
         path_row.addWidget(self.path_edit, 1)
-        path_row.addWidget(self.btn_browse)
-        path_row.addWidget(self.btn_save)
-        path_row.addWidget(self.btn_load)
+        path_row.addWidget(self.path_controls, 0)
 
+        self.top_controls = OverflowBar(spacing=7)
+        self.top_controls.addWidget(self.btn_insert, priority=30)
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(10)
         top.addWidget(self.title)
         top.addWidget(self.subtitle, 1)
-        top.addWidget(self.btn_insert)
+        top.addWidget(self.top_controls, 0)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)

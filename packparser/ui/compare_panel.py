@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .bev import CLASS_COLORS, CLASS_COLORS_B, BevWidget, Scene3D
 from .plots_panel import PlotCanvas, SERIES_COLORS
-from .widgets import install_full_text_tooltips
+from .widgets import ElidingLabel, OverflowBar, install_full_text_tooltips
 from ..plot_data import finite_series
 
 
@@ -226,8 +226,8 @@ class ComparePanel(QWidget):
 
     def _build_pack_tab(self) -> QWidget:
         self.pack_tab = QWidget()
-        self.lbl_a = QLabel("A: no pack")
-        self.lbl_b = QLabel("B: no pack")
+        self.lbl_a = ElidingLabel("A: no pack")
+        self.lbl_b = ElidingLabel("B: no pack")
         self.lbl_a.setObjectName("muted")
         self.lbl_b.setObjectName("muted")
         self.lbl_a.setToolTip("The pack currently open in the viewer")
@@ -243,12 +243,15 @@ class ComparePanel(QWidget):
         self.btn_csv.setToolTip("Write the pack metric table to CSV")
         self.btn_csv.clicked.connect(self.save_csv)
 
+        self.compare_controls = OverflowBar(spacing=6)
+        self.compare_controls.addWidget(self.btn_open, priority=50)
+        self.compare_controls.addWidget(self.btn_clear, priority=40)
+        self.compare_controls.addWidget(self.btn_csv, priority=40)
+
         bar = QHBoxLayout()
         bar.addWidget(self.lbl_a, 1)
         bar.addWidget(self.lbl_b, 1)
-        bar.addWidget(self.btn_open)
-        bar.addWidget(self.btn_clear)
-        bar.addWidget(self.btn_csv)
+        bar.addWidget(self.compare_controls, 0)
 
         self.plot = SpeedPlot()
         self.table = self._new_table(["metric", "A", "B", "A − B"])
@@ -326,8 +329,8 @@ class ComparePanel(QWidget):
 
     def _build_scene_tab(self) -> QWidget:
         self.scene_tab = QWidget()
-        self.scene_lbl_a = QLabel("A: no pack")
-        self.scene_lbl_b = QLabel("B: no pack")
+        self.scene_lbl_a = ElidingLabel("A: no pack")
+        self.scene_lbl_b = ElidingLabel("B: no pack")
         for label in (self.scene_lbl_a, self.scene_lbl_b):
             label.setObjectName("muted")
         self.btn_scene_open = QPushButton("Open pack B…")
@@ -390,11 +393,14 @@ class ComparePanel(QWidget):
             "Side-by-side bird's-eye and 3D scenes at the same relative time"
         )
 
+        self.scene_controls = OverflowBar(spacing=6)
+        self.scene_controls.addWidget(self.btn_scene_open, priority=50)
+        self.scene_controls.addWidget(self.btn_scene_clear, priority=40)
+
         bar = QHBoxLayout()
         bar.addWidget(self.scene_lbl_a, 1)
         bar.addWidget(self.scene_lbl_b, 1)
-        bar.addWidget(self.btn_scene_open)
-        bar.addWidget(self.btn_scene_clear)
+        bar.addWidget(self.scene_controls, 0)
 
         slider_row = QHBoxLayout()
         slider_row.setContentsMargins(0, 0, 0, 0)

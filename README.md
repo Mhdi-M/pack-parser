@@ -21,7 +21,11 @@ the source rectangle instead of drawing a second offset wireframe, and a
 **Labels** switch chooses all labels, the nearest eight, or only the selected
 object. The **Odometry** page gains an ego-source selector: pack odometry stays
 authoritative for R/D/N, position and travel direction, while MF4 motion can
-supply speed magnitude, acceleration and yaw. Save data adds **Review bundle**,
+supply speed magnitude, acceleration and yaw. Its map is drawn in recording
+coordinates (X right, Y up) with separate full and recent traces, start/current
+markers, a metric grid, a scale bar and compact speed, path-length,
+from-start and heading cards. A top-level **Guide** entry after **Tools** opens
+the bundled `guide.txt`. Save data adds **Review bundle**,
 **MF4 bundle** and **Objects only** presets plus an estimated output size before
 writing. Full MF4 signal export now reads all channels in one `asammdf.select`
 pass and completes in seconds instead of minutes. A cross-check harness
@@ -35,17 +39,21 @@ draggable speed badge, and cuts split-view frame work to the visible pane only
 
 v0.10.1 focuses on a marketing-quality viewer and verifiable data. Every bar and
 tab can be hidden, reopened, minimized or maximized from the **Bars** menu, the
-corner **Bars** button or a right-click on any tab. The bottom Save data /
-Events / Explain / Code / Note workbench is a real dock: drag its title bar to
-float it or move it to the left, right, top or bottom, and drag any edge to
-resize it. There is a new **Odometry** page (path, signed speed with R/D/N gear,
-acceleration) and a **Split** page with any two panels side by side. Camera, BEV
+corner **Bars** button or a right-click on any tab. The left column, the agent and
+the bottom Save data / Events / Explain / Code / Note workbench are real docks:
+drag a title bar to float it, move it to any edge, tabify it with another dock or
+drop it beside the viewer, and drag any edge to resize it. Tabs can be reordered
+by dragging. There is a new **Odometry** page (path, signed speed with R/D/N
+gear, acceleration) and a **Split** page that places any two panels side by side
+or stacked, with either pane first. Camera, BEV
 and 3D show coloured lane overlays, collision-free object labels and explicit
 zoom controls; the live speed badge can be dragged anywhere on the camera and
 double-clicked to reset. Playback has 0.25×–4× speed choices and follows the
 pack frame timestamps at 1×. Information, warnings and errors stay in the
 scrollable **News** tab, so they never paint over the camera, tables or other
-sections. The Save data page exports camera, messages, objects, lanes, odometry,
+sections. Sections that become too narrow elide their text with `…` and move
+controls that no longer fit into a `…` overflow menu instead of overlapping.
+The Save data page exports camera, messages, objects, lanes, odometry,
 decoded channels, pack events, plot timelines and optional MF4
 signals/geometry/events, each with a readable option and a manifest. **Compare**
 now compares all available data in five tabs — **Packs**, **MF4**, **3D / BEV**,
@@ -98,8 +106,8 @@ recent list but is never opened automatically.
 v0.7.1 added the **Plots** tab: choose up to six pack metrics or MF4 signals,
 stack them on the recording time axis, follow the frame playhead, zoom with the
 wheel, click/drag to seek and export the view as PNG. It also ships the portable
-`tools/smoke.py` checks so a fresh clone can verify the core, UI, agent and MCP
-paths without any private recording.
+`tools/smoke.py` checks so a fresh clone can verify the pack and MF4 extractors,
+core modules, UI, code link, agent and MCP paths without any private recording.
 
 v0.7.0 added a reviewer workflow on top of the decoder: a speed/event timeline
 above the frame slider, automatic pack↔MF4 clock alignment, event review notes,
@@ -165,7 +173,7 @@ joined table use it.
 Installed as a normal Windows program (double-click):
 
 * **Desktop / Start Menu** — shortcut **Pack Parser** (per-user install in
-  `%LOCALAPPDATA%\Programs\Pack Parser\`), camera-with-a-car icon;
+  `%LOCALAPPDATA%\Programs\Pack Parser\`), 3D analysis-camera icon;
 * or from a checkout:
 
 ```powershell
@@ -181,10 +189,10 @@ py -3.12 -m PyInstaller --noconfirm pack-parser.spec
 # -> dist\Pack Parser.exe  (one file, no console, ~110 MB)
 ```
 
-The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json`)
-and asammdf, so pack decoding and MF4 files work in the frozen build. A build of
-the current version is committed at the repository root as `Pack Parser.exe`, so
-the app can be used without Python.
+The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json`),
+`guide.txt` and asammdf, so pack decoding, the **Guide** action and MF4 files work
+in the frozen build. A build of the current version is committed at the
+repository root as `Pack Parser.exe`, so the app can be used without Python.
 
 Verify a build without a console:
 
@@ -204,8 +212,10 @@ Get-Content "$env:TEMP\pack-parser-bench.txt"        # RESULT: PASS
 The current comparison is in [`notes/performance.md`](notes/performance.md), with
 the raw baseline, source and packaged logs beside it.
 
-`tools\make_icon.py` draws the icon with QPainter (multi-resolution `.ico`,
-16–256 px) and Pillow writes the Windows icon container.
+`tools\make_icon.py` draws the 3D analysis-camera icon with QPainter
+(multi-resolution `.ico`, 16–256 px) and Pillow writes the Windows icon
+container. The lens contains a tracked vehicle, coordinate axes and scan
+brackets in the app's navy/teal/orange product palette.
 
 ### Linux packaging (deferred)
 
@@ -290,13 +300,17 @@ Linux packaging can resume without cluttering the main project.
     leaving the tab restores them. Pack metrics work without an MF4; the MF4 list
     is filterable and loads channels lazily. The **Plot** button in the Signals
     tab sends its selected rows here.
-  * **Odometry** — ego path in vehicle coordinates, current position, signed
-    speed shown as magnitude plus **R/D/N**, yaw, longitudinal/lateral
-    acceleration, 5 m grid and a highlighted recent trail. **Ego source** can
-    stay on pack odometry or use MF4 motion for magnitudes; pack gear, direction
-    and position remain authoritative.
-  * **Split** — any two panels side by side (camera + plots, camera + CAN,
-    BEV + 3D, and the rest) with independent zoom and a **Swap panes** button.
+  * **Odometry** — the recording pose plotted as a map with **X right** and
+    **Y up**, full and recent traces split at gaps/resets, start/current markers,
+    metric grid, scale bar and compact cards for speed with **R/D/N**, total path
+    length, from-start displacement and heading. The caption shows frame, time,
+    current X/Y, longitudinal acceleration and motion source. **Ego source** can
+    stay on pack odometry or use MF4 motion for speed/acceleration/yaw; pack
+    gear, direction and position remain authoritative.
+  * **Split** — any two panels in any arrangement (camera + plots, camera + CAN,
+    BEV + 3D, and the rest). Choose **Side by side** or **Stacked**, then use
+    **Swap panes** to put either pane on the left, right, top or bottom. Each pane
+    keeps its own zoom.
 
 Above the tabs: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
 follow its safety-decision signals (`aeb_aeb_act`, `warning_decision`,
@@ -378,13 +392,18 @@ separate **Frame** panel below the tabs.
     unread count; opening it marks the messages read, and **Clear all** removes
     them.
 
-* **Panels** — the left column, the viewer and the agent are one draggable
-  splitter; the workbench is a dock that can float or move to any edge. Sizes and
-  the workbench height are remembered between sessions, and minimum widths keep
-  every section usable down to 1180x740. The **Bars** menu (also available as a
-  corner button on each tab bar) hides and reopens any panel or tab, minimizes or
-  maximizes the bottom bar, moves the workbench, and restores the previous
-  layout; right-clicking any tab offers the same actions.
+* **Panels** — the left column, viewer, agent and workbench can be rearranged
+  freely. Drag any dock title bar to move it to another edge, float it, tabify it
+  with another dock or drop it beside the viewer; the viewer stays central. Tabs
+  in every bar can be dragged into a new order. Dock positions, sizes and the
+  workbench height are remembered between sessions, and minimum widths keep
+  every section usable down to 1180x740. When a section is narrower than its
+  content, labels show `…` and controls that no longer fit move into a `…` menu,
+  so text and buttons never overlap. **Guide** in the menu bar (after **Tools**)
+  opens the bundled `guide.txt`. The **Bars** menu (also available as a corner
+  button on each tab bar) hides and reopens any panel or tab, minimizes or
+  maximizes the bottom bar, moves the left, agent or workbench panel, and
+  restores the previous layout; right-clicking any tab offers the same actions.
 
 The pack scan is cached in the per-user cache directory, keyed by absolute path,
 size and modification time. The first open of the 82 MB reference pack takes
@@ -603,7 +622,9 @@ The repository owns a portable smoke script. It builds synthetic pack/MF4
 recordings, so it runs on a fresh clone with no private data:
 
 ```powershell
-py -3.12 tools\smoke.py                    # core + code + UI + agent + MCP
+py -3.12 tools\smoke.py                    # pack + MF4 + core + code + UI + agent + MCP
+py -3.12 tools\smoke.py --mode pack        # synthetic pack extractor + export
+py -3.12 tools\smoke.py --mode mf4         # synthetic MF4 extractor
 py -3.12 tools\smoke.py --mode core        # no PySide6 needed
 py -3.12 tools\smoke.py --mode code        # local git + fake GitLab server
 py -3.12 tools\smoke.py --mode ui --pack "C:\data\drive.pack" --mf4 "C:\data\drive.MF4"
@@ -818,7 +839,7 @@ packparser/
   paths.py         resource lookup for source and frozen builds
   cli.py           command line
   mcp_server.py    MCP stdio server (pack + MF4 tools)
-  resources/       application icon (camera with a car in the lens)
+  resources/       application icon (3D analysis camera with a tracked car)
   ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots,
                    events, code link, explain, agent)
 guide.txt          user guide: install, use, plots, code link, API setup
@@ -827,7 +848,7 @@ Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
 tools/make_icon.py draws packparser/resources/pack-parser.ico
 tools/matrix_client_crosscheck.py  compare a pack with a Matrix JSON export
-tools/smoke.py     portable core/UI/agent/MCP smoke checks with synthetic data
+tools/smoke.py     portable pack/MF4/core/UI/code/agent/MCP smoke checks
 tests/             unit tests + tests against the reference pack when present
 notes/container.md recovered container grammar and open questions
 ```
@@ -844,7 +865,8 @@ Tests use a synthetic pack and a synthetic MF4; the real-file tests run
 automatically when `D:\ADAS_20260908-084810_942_0.pack` /
 `D:\Recorder_2026-09-08_08-40-37.MF4` (or `PACK_SAMPLE` / `MF4_SAMPLE`) exist.
 `tools\smoke.py` is the portable, path-free version of those integration checks
-and also covers the plots tab, agent tools and MCP server.
+and also covers the synthetic pack/MF4 extractors, plots tab, code evidence,
+agent tools and MCP server.
 
 ## Roadmap
 

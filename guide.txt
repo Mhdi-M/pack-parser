@@ -93,21 +93,30 @@ Center tabs:
     list by All sources / Pack metrics / MF4 channels; event windows are shaded.
     Hide signal list collapses the picker; Maximize plot fills the viewer and
     restores the timeline/frame boxes when you leave the tab.
-  - Odometry: vehicle path in vehicle coordinates with 5 m grid, current
-    position, signed speed shown as magnitude plus R/D/N, yaw, acceleration and
-    a highlighted recent trail. Ego source selects pack odometry or MF4 motion;
-    pack position, gear and direction remain authoritative.
-  - Split: any two viewer panels side by side (camera + plots, camera + CAN,
-    BEV + 3D, and the rest), with independent zoom and Swap panes. Only the
-    visible pane and page refresh each frame, so split view stays smooth; the
-    same optimization keeps hidden tabs from decoding images or rebuilding
-    tables in the background.
+  - Odometry: recording pose plotted as a map with X right and Y up. The full
+    path, recent trail, start dot and headed car marker are split at missing
+    poses and resets; a metric grid and scale bar keep the distance readable.
+    Cards show speed with R/D/N, total path length, straight-line distance from
+    the start and heading. The caption lists frame, time, current X/Y,
+    longitudinal acceleration and motion source. Ego source selects pack
+    odometry or MF4 motion; pack position, gear and direction remain
+    authoritative.
+  - Split: any two viewer panels in any arrangement (camera + plots, camera +
+    CAN, BEV + 3D, and the rest). Choose Side by side or Stacked, then use Swap
+    panes to place either pane left, right, top or bottom. Each pane keeps its
+    own zoom. Only the visible pane and page refresh each frame, so split view
+    stays smooth; the same optimization keeps hidden tabs from decoding images
+    or rebuilding tables in the background.
 
-Workbench (dockable bottom panel):
-  - Drag the Workbench title bar to float it or move it to the left, right, top
-    or bottom; drag any edge to resize it. Bars > Move workbench has the same
-    choices, and Bars > Minimize/Maximize bottom bar collapses or fills the
-    window. The dock height is remembered.
+Panels and Workbench (dockable):
+  - The left column, the agent and the Workbench are docks. Drag a title bar to
+    float it, move it to any edge, tabify it with another dock or drop it beside
+    the viewer; drag any edge to resize it. Bars > Move left/agent/workbench
+    offers the same choices. Bars > Minimize/Maximize bottom bar collapses or
+    fills the window. Dock positions and sizes are remembered.
+  - Tabs can be dragged into any order in the viewer, left and Workbench bars.
+    When a section becomes narrow, its labels show … and controls that no longer
+    fit move into a … menu, so text and buttons never overlap.
   - Sections are open/close boxes with a title, subtitle and ▲ Collapse / ▼
     Expand switch. Opening or closing one does not select, seek or change
     another. Hovering a narrow table cell shows the full signal name.
@@ -142,12 +151,17 @@ Workbench (dockable bottom panel):
     of covering the camera, tables or section titles. The tab shows an unread
     count; opening it marks messages read, and Clear all removes them.
 
+Guide in the menu bar (after Tools) opens this guide.txt in the default text
+viewer. The file is bundled into the executable, so it works after moving the
+app.
+
 Every bar and tab can be hidden, reopened, minimized or maximized with the Bars
 menu, the corner Bars button on a tab bar, or a right-click on any tab. The
-Workbench can float or dock on any edge and is freely resizable. File pickers
-and confirmations stay modal. Restore layout returns every panel to its previous
-size. Pack/MF4 reads, GitLab downloads and code comparisons keep a rotating
-blue/white SWM card on screen until they finish.
+left, agent and Workbench docks can float, dock on any edge or share a tab
+group, and are freely resizable. File pickers and confirmations stay modal.
+Restore layout returns every panel to its previous size. Pack/MF4 reads, GitLab
+downloads and code comparisons keep a rotating blue/white SWM card on screen
+until they finish.
 
 Right side:
   - Agent: your own OpenAI-compatible assistant with tools over the open pack,
@@ -320,6 +334,8 @@ export can be traced back to the measurement.
 Run the portable checks without private data:
   py -3.12 -m pytest -q
   py -3.12 tools\smoke.py
+  py -3.12 tools\smoke.py --mode pack    (synthetic pack + export)
+  py -3.12 tools\smoke.py --mode mf4     (synthetic MF4 extractor)
 
 Frozen build self-test:
   "Pack Parser.exe" --selftest "D:\path\to\recording.pack" "D:\path\to\recording.MF4"

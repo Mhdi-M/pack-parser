@@ -25,6 +25,7 @@ from .bev import BevWidget, ObjectTable, Scene3D
 from .can_panel import CanPanel
 from .odometry_panel import OdometryPanel
 from .plots_panel import PlotsPanel
+from .widgets import ElidingLabel, OverflowBar
 
 PAGES = (
     ("camera", "Camera"),
@@ -129,15 +130,32 @@ class SplitView(QWidget):
 
         title = QLabel("Split view")
         title.setObjectName("sectionTitle")
-        hint = QLabel(
-            "Any two panels side by side — camera + plots, camera + CAN, "
-            "BEV + 3D, or any other pair. Each pane keeps its own zoom."
+        self.hint = ElidingLabel(
+            "Any two panels in any arrangement — place either pane left, right, "
+            "above or below the other. Each pane keeps its own zoom."
         )
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        swap = QPushButton("Swap panes")
-        swap.setToolTip("Exchange the two selected panels")
-        swap.clicked.connect(self.swap)
+        self.hint.setObjectName("muted")
+        self.orientation_combo = QComboBox()
+        self.orientation_combo.setAccessibleName("Split orientation")
+        self.orientation_combo.addItem("Side by side", "horizontal")
+        self.orientation_combo.addItem("Stacked", "vertical")
+        self.orientation_combo.setToolTip(
+            "Choose whether the two panes share the width (side by side) or "
+            "the height (stacked). Use Swap to put either pane first."
+        )
+        self.orientation_combo.currentIndexChanged.connect(
+            self._orientation_changed
+        )
+        self.swap_button = QPushButton("Swap panes")
+        self.swap_button.setObjectName("toolbar")
+        self.swap_button.setToolTip(
+            "Exchange the two selected panels; together with the orientation "
+            "this places either panel on any side of the other."
+        )
+        self.swap_button.clicked.connect(self.swap)
+        self.controls = OverflowBar(spacing=8)
+        self.controls.addWidget(self.orientation_combo, priority=30)
+        self.controls.addWidget(self.swap_button, priority=30)
         head = QHBoxLayout()
         head.setContentsMargins(8, 6, 8, 0)
         head.setSpacing(10)
@@ -145,9 +163,9 @@ class SplitView(QWidget):
         text.setContentsMargins(0, 0, 0, 0)
         text.setSpacing(1)
         text.addWidget(title)
-        text.addWidget(hint)
+        text.addWidget(self.hint)
         head.addLayout(text, 1)
-        head.addWidget(swap, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.controls, 0, Qt.AlignmentFlag.AlignTop)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -336,3 +354,43 @@ class SplitView(QWidget):
     def set_pages(self, left: str, right: str) -> None:
         self.panes[0].set_page(left)
         self.panes[1].set_page(right)
+
+    def set_orientation(self, orientation) -> None:
+        """Arrange the panes left/right (horizontal) or top/bottom (vertical)."""
+        if isinstance(orientation, str):
+            orientation = (
+                Qt.Orientation.Vertical
+                if orientation.lower() in ("vertical", "stacked", "top", "bottom")
+                else Qt.Orientation.Horizontal
+            )
+        self.splitter.setOrientation(orientation)
+        data = (
+            "vertical"
+            if orientation == Qt.Orientation.Vertical
+            else "horizontal"
+        )
+        index = self.orientation_combo.findData(data)
+        if index >= 0 and self.orientation_combo.currentIndex() != index:
+            self.orientation_combo.blockSignals(True)
+            self.orientation_combo.setCurrentIndex(index)
+            self.orientation_combo.blockSignals(False)
+
+    def orientation(self) -> Qt.Orientation:
+        return self.splitter.orientation()
+
+    def _orientation_changed(self, _index: int) -> None:
+        data = self.orientation_combo.currentData()
+        self.set_orientation(str(data or "horizontal"))
+
+    def move_pane(self, pane_index: int, position: str) -> None:
+        """Place a pane at left/right/top/bottom of the other one."""
+        if pane_index not in (0, 1):
+            return
+        position = str(position or "").lower()
+        vertical = position in ("top", "bottom", "above", "below")
+        self.set_orientation(
+            Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal
+        )
+        first = position in ("left", "top", "above")
+        if (pane_index == 0 and not first) or (pane_index == 1 and first):
+            self.swap()

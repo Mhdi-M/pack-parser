@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import channels as channel_data
+from .widgets import ElidingLabel, OverflowBar
 
 #: Keep the table snappy on frames with large object arrays.  The per-channel
 #: cap matters most: without it a single object channel can consume the whole
@@ -67,16 +68,19 @@ class CanPanel(QWidget):
         )
         self.btn_csv.clicked.connect(self.save_csv)
 
-        self.info = QLabel("open a pack to see decoded CAN values")
+        self.info = ElidingLabel("open a pack to see decoded CAN values")
         self.info.setObjectName("muted")
         self.info.setToolTip("Frame number and number of decoded channel rows.")
+
+        self.can_controls = OverflowBar(spacing=6)
+        self.can_controls.addWidget(self.btn_csv, priority=40)
+        self.can_controls.addWidget(self.info, priority=10)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(6)
         bar.addWidget(self.filter, 1)
-        bar.addWidget(self.btn_csv)
-        bar.addWidget(self.info)
+        bar.addWidget(self.can_controls, 0)
 
         self.ego = QLabel("")
         self.ego.setWordWrap(True)

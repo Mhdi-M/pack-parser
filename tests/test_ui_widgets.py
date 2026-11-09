@@ -7,23 +7,39 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QPushButton
 
+    from packparser.paths import guide_path
     from packparser.ui.app import MainWindow
     from packparser.ui.note_panel import NotePanel
+    from packparser.ui.split_view import SplitView
     from packparser.ui.timeline import TimelineStrip
-    from packparser.ui.widgets import BusyOverlay, CollapsibleBox, SwitchButton
+    from packparser.ui.widgets import (
+        BusyOverlay,
+        CollapsibleBox,
+        ElidingLabel,
+        OverflowBar,
+        SwitchButton,
+    )
 except ImportError:  # pragma: no cover - optional dependency
     QApplication = None
+    Qt = None
+    QPushButton = None
+    guide_path = None
     MainWindow = None
     NotePanel = None
+    SplitView = None
     TimelineStrip = None
     BusyOverlay = None
     CollapsibleBox = None
+    ElidingLabel = None
+    OverflowBar = None
     SwitchButton = None
 
 
@@ -138,6 +154,17 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(0, window.news_panel.count())
         window.close()
 
+    def test_guide_action_opens_the_bundled_text_file(self):
+        window = MainWindow()
+        self.assertIsNotNone(window.act_guide)
+        guide = guide_path()
+        self.assertTrue(guide.exists(), guide)
+        with patch("packparser.ui.app.QDesktopServices.openUrl", return_value=True) as open_url:
+            window.open_guide()
+        self.assertTrue(open_url.called)
+        self.assertIn("guide.txt", str(open_url.call_args.args[0].toLocalFile()))
+        window.close()
+
     def test_workbench_dock_moves_floats_and_minimizes(self):
         window = MainWindow()
         window.stack.setCurrentIndex(1)
@@ -201,12 +228,12 @@ class WidgetTests(unittest.TestCase):
 
         window._maximize_panel("bottom")
         self.app.processEvents()
-        self.assertFalse(window.split.isVisible())
+        self.assertFalse(window.stack.isVisible())
         self.assertGreater(window.bottom.maximumHeight(), 1000)
 
         window._restore_layout()
         self.app.processEvents()
-        self.assertTrue(window.split.isVisible())
+        self.assertTrue(window.stack.isVisible())
         # The bottom bar is freely resizable now; only the minimum is fixed.
         self.assertGreater(window.bottom.maximumHeight(), 1000)
         self.assertEqual(170, window.bottom.minimumHeight())
@@ -215,6 +242,130 @@ class WidgetTests(unittest.TestCase):
         self.assertFalse(window.bottom.tabBar().isTabVisible(4))
         window._set_tab_visible("bottom", 4, True)
         self.assertTrue(window.bottom.tabBar().isTabVisible(4))
+        window.close()
+
+    def test_sections_are_real_docks_and_can_move_anywhere(self):
+        window = MainWindow()
+        window.stack.setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.left_dock.isVisible())
+        self.assertTrue(window.agent_dock.isVisible())
+        self.assertEqual(
+            Qt.DockWidgetArea.AllDockWidgetAreas,
+            window.left_dock.allowedAreas(),
+        )
+        self.assertTrue(
+            window.dockOptions() & type(window).DockOption.AllowTabbedDocks
+        )
+
+        window._move_panel("left", "right")
+        self.app.processEvents()
+        self.assertEqual(
+            "RightDockWidgetArea",
+            window.dockWidgetArea(window.left_dock).name,
+        )
+        window._move_panel("agent", "top")
+        self.app.processEvents()
+        self.assertEqual(
+            "TopDockWidgetArea",
+            window.dockWidgetArea(window.agent_dock).name,
+        )
+        window._move_panel("agent", "float")
+        self.app.processEvents()
+        self.assertTrue(window.agent_dock.isFloating())
+        window._move_panel("agent", "tabify:left")
+        self.app.processEvents()
+        self.assertFalse(window.agent_dock.isFloating())
+        self.assertIn(
+            window.agent_dock,
+            window.tabifiedDockWidgets(window.left_dock),
+        )
+        window.close()
+
+    def test_split_view_supports_any_pane_arrangement(self):
+        view = SplitView()
+        view.set_pages("camera", "plots")
+        view.set_orientation("vertical")
+        self.assertEqual(Qt.Orientation.Vertical, view.orientation())
+        self.assertEqual("vertical", view.orientation_combo.currentData())
+        view.move_pane(0, "bottom")
+        self.assertEqual("plots", view.panes[0].page())
+        self.assertEqual("camera", view.panes[1].page())
+        view.move_pane(1, "left")
+        self.assertEqual(Qt.Orientation.Horizontal, view.orientation())
+        self.assertEqual("camera", view.panes[0].page())
+        self.assertEqual("plots", view.panes[1].page())
+
+    def test_narrow_labels_elide_and_controls_move_to_overflow(self):
+        label = ElidingLabel("a very long section title that cannot fit")
+        label.resize(70, 26)
+        label.show()
+        self.app.processEvents()
+        self.assertIn("…", label.text())
+        self.assertEqual(
+            "a very long section title that cannot fit", label.fullText()
+        )
+
+        bar = OverflowBar()
+        for text in ("Zoom in", "Zoom out", "Fit", "Reset", "Load MF4"):
+            bar.addWidget(QPushButton(text), priority=10)
+        bar.resize(120, 42)
+        bar.show()
+        self.app.processEvents()
+        self.app.processEvents()
+        self.assertTrue(bar.overflow_button().isVisible())
+        self.assertTrue(bar.hidden_widgets())
+        self.assertTrue(bar.overflow_button().menu().actions())
+        bar.resize(900, 42)
+        self.app.processEvents()
+        self.app.processEvents()
+        self.assertFalse(bar.hidden_widgets())
+
+    def test_start_screen_hides_docks_and_viewer_restores_them(self):
+        window = MainWindow()
+        window.show()
+        self.app.processEvents()
+        self.assertFalse(window.left_dock.isVisible())
+        self.assertFalse(window.agent_dock.isVisible())
+        self.assertFalse(window.bottom_dock.isVisible())
+
+        window.stack.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertTrue(window.left_dock.isVisible())
+        self.assertTrue(window.agent_dock.isVisible())
+        self.assertTrue(window.bottom_dock.isVisible())
+
+        # A panel hidden by the user stays hidden when coming back from the
+        # start screen; the start screen itself must not overwrite that choice.
+        window._set_panel_visible("bottom", False)
+        window.stack.setCurrentIndex(0)
+        self.app.processEvents()
+        window.stack.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertFalse(window.bottom_dock.isVisible())
+        self.assertTrue(window.left_dock.isVisible())
+        window.close()
+
+    def test_every_tab_strip_can_reorder_without_losing_buttons(self):
+        window = MainWindow()
+        for tabs in (window.bottom, window.viewer.tabs, window.left.tabs):
+            self.assertTrue(tabs.isMovable())
+            self.assertEqual(
+                Qt.TextElideMode.ElideRight,
+                tabs.tabBar().elideMode(),
+            )
+            self.assertTrue(tabs.tabBar().usesScrollButtons())
+        # Tab visibility actions follow the widget, not its original index.
+        news = window.news_panel
+        window._set_tab_visible("bottom", news, False)
+        self.assertFalse(window.bottom.tabBar().isTabVisible(
+            window.bottom.indexOf(news)
+        ))
+        window._set_tab_visible("bottom", news, True)
+        self.assertTrue(window.bottom.tabBar().isTabVisible(
+            window.bottom.indexOf(news)
+        ))
         window.close()
 
 

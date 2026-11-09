@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .widgets import ElidingLabel, OverflowBar
+
 DEFAULT_SIGNALS = (
     "sm_req_ego_motion.velocity.x.value",
     "sm_req_ego_motion.acceleration.x.value",
@@ -88,7 +90,7 @@ class JoinPanel(QWidget):
         self.rows.setRange(20, 5000)
         self.rows.setValue(400)
         self.rows.setToolTip("Maximum number of rows to build")
-        self.lbl_count = QLabel("0 selected")
+        self.lbl_count = ElidingLabel("0 selected")
         self.lbl_count.setObjectName("muted")
 
         left = QWidget()
@@ -97,25 +99,28 @@ class JoinPanel(QWidget):
         left_lay.setSpacing(5)
         left_lay.addWidget(self.filter)
         left_lay.addWidget(self.signal_list, 1)
+        self.left_controls = OverflowBar(spacing=6)
+        self.left_controls.addWidget(self.lbl_count, priority=30)
+        self.left_controls.addWidget(self.btn_clear, priority=40)
         left_bar = QHBoxLayout()
-        left_bar.addWidget(self.lbl_count)
-        left_bar.addStretch(1)
-        left_bar.addWidget(self.btn_clear)
+        left_bar.addWidget(self.left_controls, 1)
         left_lay.addLayout(left_bar)
 
         right = QWidget()
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(5)
+        self.right_controls = OverflowBar(spacing=6)
+        self.right_controls.addWidget(QLabel("pack channel"), priority=20)
+        self.right_controls.addWidget(self.channel, priority=40)
+        self.right_controls.addWidget(self.field, priority=30)
+        self.right_controls.addWidget(QLabel("rows"), priority=20)
+        self.right_controls.addWidget(self.rows, priority=30)
+        self.right_controls.addWidget(self.btn_build, priority=50)
+        self.right_controls.addWidget(self.btn_csv, priority=45)
         right_bar = QHBoxLayout()
-        right_bar.addWidget(QLabel("pack channel"))
-        right_bar.addWidget(self.channel)
-        right_bar.addWidget(self.field)
-        right_bar.addWidget(QLabel("rows"))
-        right_bar.addWidget(self.rows)
+        right_bar.addWidget(self.right_controls, 0)
         right_bar.addStretch(1)
-        right_bar.addWidget(self.btn_build)
-        right_bar.addWidget(self.btn_csv)
         right_lay.addLayout(right_bar)
         self.table = QTableWidget(0, 0)
         self.table.setAlternatingRowColors(True)

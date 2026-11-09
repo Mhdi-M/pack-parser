@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..plot_data import PACK_METRICS, decimate, finite_series, pack_metric_series
 from . import theme
-from .widgets import install_full_text_tooltips
+from .widgets import ElidingLabel, OverflowBar, install_full_text_tooltips
 
 #: Keep the canvas readable; more curves turn into unreadable slivers.
 MAX_PLOTS = 6
@@ -511,7 +511,7 @@ class PlotsPanel(QWidget):
         self.list.itemChanged.connect(self._item_changed)
         install_full_text_tooltips(self.list)
 
-        self.status = QLabel("open a pack to plot its metrics")
+        self.status = ElidingLabel("open a pack to plot its metrics")
         self.status.setObjectName("muted")
         self.btn_clear = QPushButton("Clear selection")
         self.btn_clear.setObjectName("toolbar")
@@ -547,12 +547,11 @@ class PlotsPanel(QWidget):
         left_lay.addWidget(self.source)
         left_lay.addWidget(self.filter)
         left_lay.addWidget(self.list, 1)
-        hint = QLabel(
+        hint = ElidingLabel(
             "Tick up to 6 signals. Wheel zooms, double-click resets, click or drag "
             "seeks. AEB/FCW/LDW windows are shaded on the shared time axis."
         )
         hint.setObjectName("muted")
-        hint.setWordWrap(True)
         left_lay.addWidget(hint)
         self.left.setMinimumWidth(270)
         self.left.setMaximumWidth(560)
@@ -573,13 +572,15 @@ class PlotsPanel(QWidget):
         bar.setSpacing(8)
         title = QLabel("Signal plots")
         title.setObjectName("sectionTitle")
+        self.plot_controls = OverflowBar(spacing=6)
+        self.plot_controls.addWidget(self.btn_picker, priority=20)
+        self.plot_controls.addWidget(self.btn_clear, priority=20)
+        self.plot_controls.addWidget(self.btn_reset, priority=20)
+        self.plot_controls.addWidget(self.btn_png, priority=10)
+        self.plot_controls.addWidget(self.btn_max, priority=10)
         bar.addWidget(title)
         bar.addWidget(self.status, 1)
-        bar.addWidget(self.btn_picker)
-        bar.addWidget(self.btn_clear)
-        bar.addWidget(self.btn_reset)
-        bar.addWidget(self.btn_png)
-        bar.addWidget(self.btn_max)
+        bar.addWidget(self.plot_controls, 0)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)

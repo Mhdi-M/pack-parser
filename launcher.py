@@ -69,6 +69,18 @@ def _selftest(argv: list[str]) -> int:
     except Exception as exc:  # noqa: BLE001
         ok = False
         lines.append(f"code link + stop distance failed: {type(exc).__name__}: {exc}")
+    try:
+        from packparser.paths import guide_path
+
+        guide = guide_path()
+        if guide.exists():
+            lines.append(f"guide ok: {guide.name} ({guide.stat().st_size} bytes)")
+        else:
+            ok = False
+            lines.append(f"guide failed: missing {guide}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"guide failed: {type(exc).__name__}: {exc}")
     pack_target = next((a for a in argv[1:] if a.lower().endswith(".pack")), None)
     if pack_target and Path(pack_target).exists():
         try:

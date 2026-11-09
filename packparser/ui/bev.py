@@ -20,11 +20,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
 from . import theme
-from .widgets import install_full_text_tooltips
+from .widgets import ElidingLabel, OverflowBar, install_full_text_tooltips
 
 #: Distinct, colour-blind-friendly class colours.  The legend inside each scene
 #: uses the same mapping, so a colour always has a readable name next to it.
@@ -211,9 +212,10 @@ class EventBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QHBoxLayout(self)
+        lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(0)
+        self.row = OverflowBar(spacing=6)
         self.buttons: dict[str, QPushButton] = {}
         for kind in ("AEB", "FCW", "LDW"):
             btn = QPushButton(kind)
@@ -221,13 +223,14 @@ class EventBar(QWidget):
             btn.setMinimumWidth(64)
             btn.setToolTip(f"Jump to the first {kind} occurrence in the pack")
             btn.clicked.connect(lambda _=False, k=kind: self.jumpRequested.emit(k))
-            lay.addWidget(btn)
+            # Event buttons are the reason this row exists: keep them visible
+            # much longer than the long source/status label.
+            self.row.addWidget(btn, priority=40)
             self.buttons[kind] = btn
-        self.lbl = QLabel("no MF4")
+        self.lbl = ElidingLabel("no MF4")
         self.lbl.setObjectName("muted")
-        lay.addSpacing(8)
-        lay.addWidget(self.lbl)
-        lay.addStretch(1)
+        self.row.addWidget(self.lbl, priority=0)
+        lay.addWidget(self.row)
         self._last_state: dict | None = None
         self.set_state({}, {})
 

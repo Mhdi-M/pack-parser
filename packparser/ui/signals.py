@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .widgets import install_full_text_tooltips
+from .widgets import ElidingLabel, OverflowBar, install_full_text_tooltips
 
 
 def _fmt(value) -> str:
@@ -279,20 +279,23 @@ class SignalsPanel(QWidget):
             "currently shown (after the filter) is written."
         )
         self.btn_csv.clicked.connect(self.save_csv)
-        self.lbl = QLabel("load an MF4 to see its signals")
+        self.lbl = ElidingLabel("load an MF4 to see its signals")
         self.lbl.setObjectName("muted")
+
+        self.signal_controls = OverflowBar(spacing=6)
+        self.signal_controls.addWidget(self.nonzero, priority=40)
+        self.signal_controls.addWidget(self.fav_only, priority=30)
+        self.signal_controls.addWidget(self.btn_fav, priority=30)
+        self.signal_controls.addWidget(self.btn_stats, priority=30)
+        self.signal_controls.addWidget(self.btn_cross, priority=30)
+        self.signal_controls.addWidget(self.btn_plot, priority=45)
+        self.signal_controls.addWidget(self.btn_csv, priority=35)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(self.filter, 1)
-        bar.addWidget(self.nonzero)
-        bar.addWidget(self.fav_only)
-        bar.addWidget(self.btn_fav)
-        bar.addWidget(self.btn_stats)
-        bar.addWidget(self.btn_cross)
-        bar.addWidget(self.btn_plot)
-        bar.addWidget(self.btn_csv)
-        bar.addWidget(self.lbl)
+        bar.addWidget(self.signal_controls, 0)
+        bar.addWidget(self.lbl, 0)
 
         self.table = QTableView()
         self.table.setModel(self.model)

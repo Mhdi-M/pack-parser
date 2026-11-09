@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from ..mf4 import Event, MdfRecording
 from ..pack import Pack
-from .widgets import CollapsibleBox, install_full_text_tooltips
+from .widgets import CollapsibleBox, ElidingLabel, OverflowBar, install_full_text_tooltips
 
 
 class EventsPanel(QWidget):
@@ -297,7 +297,7 @@ class EventsPanel(QWidget):
         head.addWidget(self.lbl_file)
         head.addStretch(1)
 
-        self.sync_status = QLabel("Sync: not checked")
+        self.sync_status = ElidingLabel("Sync: not checked")
         self.sync_status.setObjectName("syncStatus")
         self.sync_status.setToolTip(
             "Run “Auto-align clocks” to compare shared motion signals and event "
@@ -311,25 +311,25 @@ class EventsPanel(QWidget):
         self.btn_sync_details.setEnabled(False)
         self.btn_sync_details.clicked.connect(self._show_sync_details)
 
-        sync = QHBoxLayout()
-        sync.setSpacing(6)
-        sync.addStretch(1)
-        sync.addWidget(QLabel("Sync:"))
-        sync.addWidget(self.sync_status)
-        sync.addWidget(self.btn_sync_details)
-        sync.addWidget(btn_center)
-        sync.addWidget(self.btn_auto_align)
         offset_label = QLabel("offset")
         offset_label.setToolTip(
             "MF4 time of pack frame 0 (mf4_time = offset + pack_time); may be negative"
         )
-        sync.addWidget(offset_label)
-        sync.addWidget(self.spin_offset)
-        sync.addSpacing(8)
-        sync.addWidget(QLabel("frame time:"))
-        sync.addWidget(self.spin_align)
-        sync.addWidget(btn_align)
-        sync.addStretch(1)
+        frame_label = QLabel("frame time:")
+        self.sync_bar = OverflowBar(spacing=6)
+        self.sync_bar.addWidget(QLabel("Sync:"), priority=40)
+        self.sync_bar.addWidget(self.sync_status, priority=30)
+        self.sync_bar.addWidget(self.btn_sync_details, priority=50)
+        self.sync_bar.addWidget(btn_center, priority=50)
+        self.sync_bar.addWidget(self.btn_auto_align, priority=50)
+        self.sync_bar.addWidget(offset_label, priority=20)
+        self.sync_bar.addWidget(self.spin_offset, priority=40)
+        self.sync_bar.addWidget(frame_label, priority=20)
+        self.sync_bar.addWidget(self.spin_align, priority=40)
+        self.sync_bar.addWidget(btn_align, priority=50)
+        sync = QHBoxLayout()
+        sync.setSpacing(6)
+        sync.addWidget(self.sync_bar, 1)
 
         self.sync_warning = QLabel("")
         self.sync_warning.setObjectName("muted")

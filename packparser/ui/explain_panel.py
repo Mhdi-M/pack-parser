@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..explain import explain_event
 from ..session import review_for, review_key, save_reviews
+from .widgets import OverflowBar
 
 KIND_COLOURS = {"AEB": "#ff5d52", "FCW": "#e3b341", "LDW": "#4f9cf9"}
 
@@ -76,19 +77,23 @@ class ExplainPanel(QWidget):
             "<p style='color:#9aa2ad'>Select an event to see why it was flagged.</p>"
         )
 
+        self.top_controls = OverflowBar(spacing=8)
+        self.top_controls.addWidget(self.combo, priority=50)
+        self.top_controls.addWidget(self.btn_show, priority=40)
+        self.top_controls.addWidget(self.btn_report, priority=30)
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addStretch(1)
-        top.addWidget(self.combo)
-        top.addWidget(self.btn_show)
-        top.addWidget(self.btn_report)
+        top.addWidget(self.top_controls, 0)
         top.addStretch(1)
 
+        self.bottom_controls = OverflowBar(spacing=8)
+        self.bottom_controls.addWidget(self.reviewed, priority=30)
+        self.bottom_controls.addWidget(self.btn_save, priority=50)
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        bottom.addWidget(self.reviewed)
+        bottom.addWidget(self.bottom_controls, 0)
         bottom.addWidget(self.note, 1)
-        bottom.addWidget(self.btn_save)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 4, 8, 4)

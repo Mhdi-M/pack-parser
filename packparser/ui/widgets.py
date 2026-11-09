@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -13,22 +13,280 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QTextEdit,
+    QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from . import theme
+
+
+class ElidingLabel(QLabel):
+    """A one-line label that shows an ellipsis instead of clipping or growing.
+
+    Section headers are often squeezed by the splitter handles.  A normal QLabel
+    either keeps its full size (and pushes the neighbouring buttons out of the
+    section) or clips the last word with no hint that more text exists.  This
+    label always keeps its full text in a tooltip and paints an ellipsis when the
+    available width is too small.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full_text = ""
+        self._elide_mode = Qt.TextElideMode.ElideRight
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(18)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self._full_text = str(text or "")
+        super().setText(self._full_text)
+        self._update_elision()
+
+    def fullText(self) -> str:  # noqa: N802 - mirror Qt naming
+        return self._full_text
+
+    def set_elide_mode(self, mode: Qt.TextElideMode) -> None:
+        self._elide_mode = mode
+        self._update_elision()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        hint = super().sizeHint()
+        return QSize(min(hint.width(), 640), hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        hint = super().minimumSizeHint()
+        return QSize(18, hint.height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._update_elision()
+
+    def _update_elision(self) -> None:
+        if self.textFormat() == Qt.TextFormat.RichText:
+            return
+        width = max(0, self.contentsRect().width())
+        if width <= 0:
+            return
+        elided = self.fontMetrics().elidedText(
+            self._full_text, self._elide_mode, width
+        )
+        if elided != super().text():
+            super().setText(elided)
+        if elided != self._full_text:
+            self.setToolTip(self._full_text)
+
+
+class OverflowBar(QWidget):
+    """A horizontal row that moves controls that no longer fit into a "…" menu.
+
+    Qt layouts shrink buttons until their text is clipped, which looks like one
+    control is painted on top of another when the viewer is narrow.  Instead of
+    clipping, this row keeps the most important controls visible and puts the
+    rest (buttons, switches, combo boxes, labels) into a compact overflow menu.
+    """
+
+    def __init__(self, parent=None, spacing: int = 8):
+        super().__init__(parent)
+        self._items: list[tuple[QWidget, int]] = []
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(max(0, spacing))
+        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.setMinimumWidth(0)
+        self._more = QToolButton()
+        self._more.setText("…")
+        self._more.setToolTip("More controls")
+        self._more.setAccessibleName("More controls")
+        self._more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._menu = QMenu(self._more)
+        self._more.setMenu(self._menu)
+        self._more.hide()
+        self._layout.addWidget(self._more)
+        self._relayout_pending = False
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    # -- construction -------------------------------------------------------
+
+    def addWidget(self, widget: QWidget, priority: int = 0) -> None:  # noqa: N802
+        """Add a control; lower priority values move into the menu first."""
+        if widget is None or widget is self._more:
+            return
+        self._items.append((widget, int(priority)))
+        self._layout.insertWidget(max(0, self._layout.count() - 1), widget, 0)
+
+    def add_layout(self, layout, priority: int = 0) -> None:
+        """Add a small layout as controls; each child is added individually."""
+        if layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                self.addWidget(widget, priority)
+            elif item.layout() is not None:
+                self.add_layout(item.layout(), priority)
+
+    def overflow_button(self) -> QToolButton:
+        return self._more
+
+    def hidden_widgets(self) -> list[QWidget]:
+        return [widget for widget, _priority in self._items if widget.isHidden()]
+
+    def clear(self) -> None:
+        for widget, _priority in self._items:
+            self._layout.removeWidget(widget)
+            widget.setParent(None)
+            widget.deleteLater()
+        self._items.clear()
+        self._menu.clear()
+        self._more.hide()
+
+    # -- layout -------------------------------------------------------------
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        if not self._items:
+            return QSize(0, super().sizeHint().height())
+        width = 0
+        for widget, _priority in self._items:
+            width += max(0, widget.sizeHint().width())
+        width += max(0, len(self._items) - 1) * self._layout.spacing()
+        height = max(
+            [widget.sizeHint().height() for widget, _ in self._items]
+            + [self._more.sizeHint().height(), super().sizeHint().height()]
+        )
+        return QSize(width, height)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return QSize(
+            self._more.sizeHint().width(),
+            max(self._more.sizeHint().height(), super().minimumSizeHint().height()),
+        )
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._schedule_relayout()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._schedule_relayout()
+
+    def event(self, event) -> bool:
+        if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Show):
+            self._schedule_relayout()
+        return super().event(event)
+
+    def _schedule_relayout(self) -> None:
+        if self._relayout_pending:
+            return
+        self._relayout_pending = True
+        QTimer.singleShot(0, self._relayout)
+
+    def _relayout(self) -> None:
+        self._relayout_pending = False
+        if not self._items or not self.isVisible():
+            return
+        available = max(0, self.contentsRect().width())
+        if available <= 0:
+            return
+        spacing = self._layout.spacing()
+        margin = self._layout.contentsMargins()
+        available -= margin.left() + margin.right()
+        more_width = self._more.sizeHint().width()
+
+        widths = {widget: max(0, widget.sizeHint().width())
+                  for widget, _priority in self._items}
+        wanted = sum(widths.values()) + max(0, len(self._items) - 1) * spacing
+        if wanted <= available:
+            for widget, _priority in self._items:
+                widget.show()
+            self._more.hide()
+            self._rebuild_menu()
+            return
+
+        # Keep the highest-priority controls.  Ties are resolved in layout
+        # order: controls towards the right are the first to move into "…".
+        order = sorted(
+            enumerate(self._items),
+            key=lambda pair: (pair[1][1], -pair[0]),
+        )
+        hidden: set[QWidget] = set()
+        used = 0
+        keep = set()
+        budget = max(0, available - more_width - spacing)
+        for index, (widget, _priority) in order:
+            cost = widths[widget] + (spacing if keep else 0)
+            if used + cost <= budget:
+                keep.add(widget)
+                used += cost
+            else:
+                hidden.add(widget)
+        for widget, _priority in self._items:
+            widget.setVisible(widget in keep)
+        self._more.setVisible(bool(hidden))
+        self._rebuild_menu()
+
+    def _rebuild_menu(self) -> None:
+        self._menu.clear()
+        hidden = [widget for widget, _priority in self._items if widget.isHidden()]
+        for widget in hidden:
+            if isinstance(widget, QComboBox):
+                submenu = self._menu.addMenu(self._combo_title(widget))
+                for index in range(widget.count()):
+                    action = submenu.addAction(widget.itemText(index))
+                    action.setCheckable(True)
+                    action.setChecked(index == widget.currentIndex())
+                    action.setEnabled(widget.isEnabled())
+                    action.triggered.connect(
+                        lambda _checked=False, w=widget, i=index: w.setCurrentIndex(i)
+                    )
+                continue
+            if isinstance(widget, QAbstractButton):
+                text = widget.text().strip() or widget.toolTip() or "Control"
+                action = self._menu.addAction(text)
+                action.setEnabled(widget.isEnabled())
+                if widget.isCheckable():
+                    action.setCheckable(True)
+                    action.setChecked(widget.isChecked())
+                    action.triggered.connect(
+                        lambda checked=False, w=widget: w.setChecked(bool(checked))
+                    )
+                else:
+                    action.triggered.connect(widget.click)
+                continue
+            if isinstance(widget, QLabel):
+                text = widget.text().strip()
+                action = self._menu.addAction(text or widget.toolTip() or "—")
+                action.setEnabled(False)
+                continue
+            action = self._menu.addAction(widget.toolTip() or "Control")
+            action.setEnabled(False)
+
+    @staticmethod
+    def _combo_title(combo: QComboBox) -> str:
+        if combo.accessibleName():
+            return combo.accessibleName()
+        label = combo.toolTip().split(".", 1)[0].strip()
+        if label:
+            return label
+        return f"{combo.count()} choices"
 
 
 class FullTextToolTip(QObject):
@@ -144,9 +402,8 @@ class CollapsibleBox(QFrame):
         self.title_label = QLabel(title)
         self.title_label.setObjectName("boxTitle")
         text_col.addWidget(self.title_label)
-        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label = ElidingLabel(subtitle)
         self.subtitle_label.setObjectName("muted")
-        self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setVisible(bool(subtitle))
         text_col.addWidget(self.subtitle_label)
         head.addLayout(text_col, 1)
@@ -486,9 +743,8 @@ class NewsPanel(QWidget):
         head.setSpacing(9)
         title = QLabel("News")
         title.setObjectName("sectionTitle")
-        hint = QLabel("Warnings, errors and notices stay here until you clear them.")
+        hint = ElidingLabel("Warnings, errors and notices stay here until you clear them.")
         hint.setObjectName("muted")
-        hint.setWordWrap(True)
         self.btn_clear = QPushButton("Clear all")
         self.btn_clear.setObjectName("toolbar")
         self.btn_clear.setToolTip("Remove every message from the news box")
