@@ -1,6 +1,6 @@
 # pack-parser
 
-Read, inspect, visualize and export Matrix Client `.pack` recordings — together
+Read, inspect, visualize and export Matrix Client `.pack` recordings ΓÇö together
 with ASAM MDF4 (`.mf4`) measurements from the same vehicle.
 
 The Matrix Client (`matrix-client-v3.exe`) stores its recordings as `.pack` files.
@@ -15,6 +15,112 @@ The shipped application and packaged build target Windows only.
 
 ## Status
 
+v0.11.0 (unreleased) is a professional rework of the window, the clock
+synchronisation, saving and agent access. No feature was removed.
+
+* **Window.** One flat, consistent style (13 px text, 30 px controls, one accent
+  colour, light and dark). The default view is just the camera, its scene
+  views and the timeline. The toolbar reads left to right: **Open pack**,
+  **Load MF4**, the **sync chip**, the panels (**Browser**, **MF4 & Sync**,
+  **Agent**, **Workbench**), **Save data…**, theme and **Guide**. Menus are
+  File / View / Data / Tools / Help. The status bar shows the frame, pack time,
+  MF4 time and both files. The red "no agents" light is gone.
+* **Synchronisation that works for every file pair.** The pack file name
+  carries the wall-clock start (`ADAS_YYYYMMDD-HHMMSS_mmm_N.pack`) and the MF4
+  header carries its own; their difference is a prior accurate to ±1 s. The
+  offset is then measured by matching the ego **speed magnitude** around that
+  prior at 10 ms resolution. On the five reference recordings the residual is
+  0.19–0.41 km/h and the optimum is unique; a pack and an MF4 from different
+  runs are reported as **"Pack and MF4 do not match"** instead of being forced
+  together. See [Pack ↔ MF4 synchronisation](#pack--mf4-synchronisation).
+* **Data validity.** Validation now flags frames where the pack speed changes
+  sign while moving (the pack's R/D direction was observed to be wrong at the
+  start of one recording). Event-to-frame mapping uses the real frame
+  timestamps; the old `time × fps` mapping was up to ~0.9 s late.
+* **Saving.** New groups **Synced timeline** (pack and MF4 per frame on both
+  clocks plus wall-clock), **Recording summary** (validity, sync evidence,
+  events, stop distance) and **Pack signals as MF4** (opens in asammdf on the
+  MF4 time base). New presets *Analysis tables*, *asammdf* and *Complete
+  archive*; an optional label names the folder. Every manifest and README
+  records the sync method, quality and warnings.
+* **Camera boxes on the vehicles.** The preview JPEG is 464 px wide but the
+  `image` channel reports a 456 px image with a 464 px stride: the last 8
+  columns are padding. The preview is the 1824-px perception crop scaled by
+  exactly 1/4. Boxes, lanes and projections now use that uniform scale on the
+  valid 456 × 234 region (previously stretched to 464 px, ~3 px too far right).
+  Measured on 10 packs: box edges land on the image edges (median shift 0 px),
+  and box sizes match the camera calibration (rect width / (f·W/X) median 1.03).
+* **Agents from anywhere.** On this PC no token is needed; with network access
+  switched on (Tools → Agent access) other computers connect with the access
+  token. The same port speaks JSON lines and HTTP (`GET /help`, `GET /state`,
+  `POST /call`, `Authorization: Bearer <token>`).
+* **Visual guide and new icon.** Help → Guide is a sectioned guide with steps,
+  tips, notes and an annotated screenshot; the icon and start-screen cover show
+  ADAS perception review instead of a plain camera.
+* **Recording validation tool.** `py -3.12 tools/validate_recordings.py` checks
+  every pack + MF4 pair (parser, sync evidence, boxes, every save preset) and
+  rewrites `PACK_MF4_SYNC_REPORT.txt`.
+* **Speed badge validated, gear fixed.** The badge shows the odometry speed of
+  the frame on screen (odometry and image timestamps are identical on every
+  frame). Against the MF4 over 4,885 synchronised frames: median difference
+  0.064 km/h, p95 0.40 km/h, p99 1.0 km/h. The gear letter now comes from
+  `Odometry.gear` (`GearPosition`, 4 = DRIVE) instead of the speed sign, which
+  was wrong for whole segments of two recordings (a 10 km/h "R" in Drive).
+* **Analysis panel.** *Events & delays* (FCW lead, CAN delay, brake onset
+  delay, deceleration, speed reduction, TTC, min gap, camera-flag lag, verdict
+  with optional criteria), *Lanes & LDW* (distance to line, LDW warning lead
+  and TLC, crossings without LDW, lane quality), *Compare runs* (metric table,
+  speed traces and cameras aligned at the AEB decision) and *Batch dashboard*
+  (one row per run, cards, CSV/HTML export), all computed in `packparser/kpi.py`.
+* **Second sync clue: standstill.** The moments the vehicle stops or moves off
+  are found in both recordings and must line up within 0.5 s; this confirms
+  the speed offset (7 of 9 runs, stop/start mean within ±0.04 s) and anchors
+  it when no file-clock prior exists and the speed is ambiguous.
+* **Batch event extraction.** In the batch dashboard tick any packs and MF4s;
+  *Extract events* saves the frame of every AEB / FCW / LDW as a PNG and writes
+  `events.csv`, `events.json` and an `index.html` results page, also shown in
+  a results window (double-click opens the recording at that frame).
+* **Faster and lighter.** NumPy's OpenBLAS reserved ~490 MB (one buffer per
+  CPU thread) as soon as an MF4 was opened; it now uses two threads
+  (`OPENBLAS_NUM_THREADS=2`, same speed), so opening an MF4 adds ~100 MB
+  instead of ~550 MB. The stylesheet now lives on the main window instead of
+  the whole application, so a light/dark switch takes ~0.7-1.0 s instead of
+  3.5-5 s (hidden panels are restyled when they are shown).
+* **MF4 ground-truth overlay.** "MF4 truth" (off by default) projects the MF4
+  fusion objects into the camera as dashed boxes.
+* **Agents.** A documented app API (`help` lists 71 methods) reaches
+  everything the window can do — open files, sync, navigate, views, panels,
+  selection, saving — over IPC and the MCP tools `app_help` / `app_call`.
+
+v0.10.6 (unreleased) focuses the app on the recording itself. The camera is
+permanent: **Objects**, **BEV**, **3D**, **Pack info** and **Odometry** sit across
+its top, while **CAN** and **Message** open from the upper **Toolbars** menu and
+**Logs** stays in the Workbench. **Channels** and **Frames** live only inside the
+**Sections** box, the Split page stays gone, and the compact **Workbench** is
+docked on the right by default. **Sections**, **Agent & Code** and **Sync with
+MF4** stay closed until their toolbar is ticked. **Save data** stacks its two
+decisions vertically (what to save, then which frames), and the expandable
+section headers are smaller when open. The frame scrubber is taller, the
+frame counter sits directly beside its spin box, and the **Speed** selector is
+next to its label. The **Guide** button is back in the top toolbar and the
+**Help** menu (F1) and opens a searchable user guide. A **Dark/Light** theme
+selector sits beside the top-right agent light and persists the choice between
+runs. Every toolbar can still float, dock,
+tabify, minimize or maximize. Save data writes a new
+`<pack>_<date>_<time>` folder under the repository `saved_data` (override with
+`PACK_PARSER_EXPORT_DIR`), and each folder carries a README, a manifest and
+sorted CSV files with fixed six-decimal time columns. A local IPC server
+(JSON lines, single green/red agent light at the top right) lets outside agents
+read the live session and run the same actions as the agent panel; MCP exposes
+it as `app_state`, `app_query` and `app_action`. Pack validation now checks
+container bounds, JPEG markers, protobuf payloads, frame pairing and timestamp
+monotonicity from **Tools → Validate pack…**.
+
+v0.10.3 kept the camera permanent, moved all MF4 tools to **Sync with MF4**,
+combined the frame box and timeline scrubber, added live IPC access for outside
+agents, and made Save data write timestamped folders with README/manifest and
+sorted CSVs.
+
 v0.10.2 makes the camera overlay use the detector's own image-space lane
 contours when the recording carries them (the homography is now a fallback), so
 the near-field line no longer bends away from the road. A per-frame camera
@@ -26,8 +132,7 @@ authoritative for R/D/N, position and travel direction, while MF4 motion can
 supply speed magnitude, acceleration and yaw. Its map is drawn in recording
 coordinates (X right, Y up) with separate full and recent traces, start/current
 markers, a metric grid, a scale bar and compact speed, path-length,
-from-start and heading cards. A top-level **Guide** entry after **Tools** opens
-the bundled `guide.txt`. Save data adds **Review bundle**,
+from-start and heading cards. Save data adds **Review bundle**,
 **MF4 bundle** and **Objects only** presets plus an estimated output size before
 writing. Full MF4 signal export now reads all channels in one `asammdf.select`
 pass and completes in seconds instead of minutes. A cross-check harness
@@ -35,31 +140,30 @@ pass and completes in seconds instead of minutes. A cross-check harness
 Client export when a scriptable decoder is available; the current GUI-only
 client is reported as blocked instead of assuming a comparison. This revision
 also makes the bottom workbench a movable/floatable dock, routes every warning
-into a scrollable **News** tab, adds 0.25×–4× timestamp-based playback and a
-draggable speed badge, and cuts split-view frame work to the visible pane only
+into a scrollable **Logs** tab, adds 0.25├ùΓÇô4├ù timestamp-based playback and a
+draggable speed badge, and only-visible-tab refresh for smooth secondary views
 (see [`notes/performance.md`](notes/performance.md)).
 
 v0.10.1 focuses on a marketing-quality viewer and verifiable data. Every bar and
-tab can be hidden, reopened, minimized or maximized from the **Bars** menu, the
-corner **Bars** button or a right-click on any tab. The left column, the agent and
+tab can be hidden, reopened, minimized or maximized from the **Toolbars** menu, the
+corner **Toolbars** button or a right-click on any tab. The left column, the agent and
 the bottom Save data / Events / Explain / Code / Note workbench are real docks:
 drag a title bar to float it, move it to any edge, tabify it with another dock or
 drop it beside the viewer, and drag any edge to resize it. Tabs can be reordered
 by dragging. There is a new **Odometry** page (path, signed speed with R/D/N
-gear, acceleration) and a **Split** page that places any two panels side by side
-or stacked, with either pane first. Camera, BEV
+gear, acceleration). Camera, BEV
 and 3D show coloured lane overlays, collision-free object labels and explicit
 zoom controls; the live speed badge can be dragged anywhere on the camera and
-double-clicked to reset. Playback has 0.25×–4× speed choices and follows the
-pack frame timestamps at 1×. Information, warnings and errors stay in the
-scrollable **News** tab, so they never paint over the camera, tables or other
-sections. Sections that become too narrow elide their text with `…` and move
-controls that no longer fit into a `…` overflow menu instead of overlapping.
+double-clicked to reset. Playback has 0.25├ùΓÇô4├ù speed choices and follows the
+pack frame timestamps at 1├ù. Information, warnings and errors stay in the
+scrollable **Logs** tab, so they never paint over the camera, tables or other
+sections. Sections that become too narrow elide their text with `ΓÇª` and move
+controls that no longer fit into a `ΓÇª` overflow menu instead of overlapping.
 The Save data page exports camera, messages, objects, lanes, odometry,
 decoded channels, pack events, plot timelines and optional MF4
 signals/geometry/events, each with a readable option and a manifest. **Compare**
-now compares all available data in five tabs — **Packs**, **MF4**, **3D / BEV**,
-**Code** and **Data** — including a second MF4 recording, a side-by-side A/B
+now compares all available data in five tabs ΓÇö **Packs**, **MF4**, **3D / BEV**,
+**Code** and **Data** ΓÇö including a second MF4 recording, a side-by-side A/B
 scene and two versions of the connected code without asking for the GitLab token
 again. **Plots** now plots MF4 channels on the same shared axis as pack metrics,
 filters the signal list by source, shades AEB/FCW/LDW windows, and can collapse
@@ -91,7 +195,7 @@ v0.8.1 separates the timeline from the frame controls. The camera toolbar now
 holds only camera tools, while **Timeline** and **Frame** have their own labelled
 boxes with independent **Speed ON/OFF** and **Events ON/OFF** switches, a frame
 number spin box with up/down arrows, and a dedicated scrubber. Section boxes in
-Save data, Events and Code open and close from their own **▲ Hide / ▼ Show**
+Save data, Events and Code open and close from their own **Γû▓ Hide / Γû╝ Show**
 switch, so titles, buttons and drawings no longer overlap or trigger each other.
 The all-objects action is one **Boxes ON/OFF** switch.
 
@@ -112,42 +216,45 @@ wheel, click/drag to seek and export the view as PNG. It also ships the portable
 core modules, UI, code link, agent and MCP paths without any private recording.
 
 v0.7.0 added a reviewer workflow on top of the decoder: a speed/event timeline
-above the frame slider, automatic pack↔MF4 clock alignment, event review notes,
+above the frame slider, automatic packΓåöMF4 clock alignment, event review notes,
 self-contained HTML reports, safe derived signals, two-pack compare, a joined
 pack/CAN/MF4 table, stable track ages and motion trails, a "why flagged?" panel,
 shareable session files and a cached pack index that makes reopening the
 reference pack drop from ~3.8 s to ~0.1 s. The CAN tab, selected-row CSV export,
 MF4-authoritative event windows, corrected 3D view and private agent key from
-0.6.2 are unchanged — see [Agent connection](#agent-connection).
+0.6.2 are unchanged ΓÇö see [Agent connection](#agent-connection).
 
 | data | status |
 | --- | --- |
-| camera images (JPEG) | **decoded** — exact bytes, every frame (464×234 preview) |
-| recording header (channels) | **decoded** — 32 channel names in the reference pack |
-| protobuf schema | **recovered** — 222 descriptors / 1660 messages extracted from `internalprotoviewer/ProtoViewer.exe`, bundled as `packparser/schemas/schema.json` |
-| frame protobuf messages | **decoded with names** — schema-driven, no `protobuf` runtime dependency |
-| bounding boxes (`vehicle_result`, `ped_result`) | **decoded** — pixel rectangle, pixel width×height, eight image-space corners, ego-frame position/size/yaw |
-| lanes (`lane_result`) | **decoded** — cubic `c0..c3` coefficients sampled for the BEV and 3D views |
-| ego motion (`odometry`) | **decoded** — speed (m/s), yaw, x/y, acceleration |
-| AEB / FCW events (`aeb_flag`) | **decoded** — per-frame vision flags; in the reference pack AEB on 72 frames, FCW on 26 |
-| frame timing | **decoded** — `4.4` ms clock, 25 fps |
-| decoded channel values | **CAN tab** — every channel payload flattened to `channel / field / value` per frame, filterable, CSV for selected rows |
-| LDW events | **MF4 only** — `sm_req_lateral_decision.ldw_trigger_side` (zero in both reference recordings); no pack LDW decision channel |
-| per-frame opaque block (~37 KB) | **not decoded** — reported, exportable as `.bin`, not needed |
-| MF4 signals | **decoded** via `asammdf` — 5240 channels in the reference recording |
-| MF4 bounding boxes / ego / lanes | **decoded** — used only when a pack frame has no boxes |
-| MF4 events | **decoded from safety-decision signals only** — AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side`; 200 ms minimum, 500 ms gap, ≥2 samples |
+| camera images (JPEG) | **decoded** ΓÇö exact bytes, every frame (464├ù234 preview) |
+| recording header (channels) | **decoded** ΓÇö 32 channel names in the reference pack |
+| protobuf schema | **recovered** ΓÇö 222 descriptors / 1660 messages extracted from `internalprotoviewer/ProtoViewer.exe`, bundled as `packparser/schemas/schema.json` |
+| frame protobuf messages | **decoded with names** ΓÇö schema-driven, no `protobuf` runtime dependency |
+| bounding boxes (`vehicle_result`, `ped_result`) | **decoded** ΓÇö pixel rectangle, pixel width├ùheight, eight image-space corners, ego-frame position/size/yaw |
+| lanes (`lane_result`) | **decoded** ΓÇö cubic `c0..c3` coefficients sampled for the BEV and 3D views |
+| ego motion (`odometry`) | **decoded** ΓÇö speed (m/s), yaw, x/y, acceleration |
+| AEB / FCW events (`aeb_flag`) | **decoded** ΓÇö per-frame vision flags; in the reference pack AEB on 72 frames, FCW on 26 |
+| frame timing | **decoded** ΓÇö `4.4` ms clock, 25 fps |
+| decoded channel values | **CAN tab** ΓÇö every channel payload flattened to `channel / field / value` per frame, filterable, CSV for selected rows |
+| LDW events | **MF4 only** ΓÇö `sm_req_lateral_decision.ldw_trigger_side` (zero in both reference recordings); no pack LDW decision channel |
+| per-frame opaque block (~37 KB) | **not decoded** ΓÇö reported, exportable as `.bin`, not needed |
+| MF4 signals | **decoded** via `asammdf` ΓÇö 5240 channels in the reference recording |
+| MF4 bounding boxes / ego / lanes | **decoded** ΓÇö used only when a pack frame has no boxes |
+| MF4 events | **decoded from safety-decision signals only** ΓÇö AEB `aeb_aeb_act`, FCW `warning_decision`, LDW `ldw_trigger_side`; 200 ms minimum, 500 ms gap, ΓëÑ2 samples |
 
 ## Install
 
 ### Use a clone without Python
 
-Every clone contains the current one-file Windows build at the repository root:
-double-click **`Pack Parser.exe`**. It needs no Python, no `pip` and no network
-connection; the recovered schema and the MF4 reader are bundled. Recordings are
-not committed (they are large and often private), so open your own `.pack` and
-optional `.MF4` from the start screen. The committed binary is rebuilt for each
-release; see [Build the double-click app](#build-the-double-click-app).
+The one-file Windows build, **`Pack Parser.exe`**, is not stored in git (it is
+~113 MB and every rebuild would grow the history by that much). Download it from
+the project's **GitLab Releases** page, or build it in a minute with
+`py -3.12 -m PyInstaller --noconfirm pack-parser.spec` (see
+[Build the double-click app](#build-the-double-click-app)); copy
+`dist\Pack Parser.exe` anywhere and double-click it. It needs no Python, no `pip`
+and no network connection; the recovered schema and the MF4 reader are bundled.
+Recordings are not committed (they are large and often private), so open your
+own `.pack` and optional `.MF4` from the start screen.
 
 ### Run from source
 
@@ -174,7 +281,7 @@ joined table use it.
 
 Installed as a normal Windows program (double-click):
 
-* **Desktop / Start Menu** — shortcut **Pack Parser** (per-user install in
+* **Desktop / Start Menu** ΓÇö shortcut **Pack Parser** (per-user install in
   `%LOCALAPPDATA%\Programs\Pack Parser\`), 3D analysis-camera icon;
 * or from a checkout:
 
@@ -191,10 +298,10 @@ py -3.12 -m PyInstaller --noconfirm pack-parser.spec
 # -> dist\Pack Parser.exe  (one file, no console, ~110 MB)
 ```
 
-The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json`),
-`guide.txt` and asammdf, so pack decoding, the **Guide** action and MF4 files work
-in the frozen build. A build of the current version is committed at the
-repository root as `Pack Parser.exe`, so the app can be used without Python.
+The spec bundles the icon, the recovered schema (`packparser/schemas/schema.json`)
+and asammdf, so pack decoding and MF4 files work in the frozen build. A build of
+the current version is committed at the repository root as `Pack Parser.exe`, so
+the app can be used without Python.
 Only that current root build is tracked; `build/`, `dist/`, older executables and
 other generated artifacts are ignored (see `.gitignore`).
 
@@ -205,7 +312,7 @@ Verify a build without a console:
 Get-Content "$env:TEMP\pack-parser-selftest.txt"     # RESULT: PASS
 ```
 
-Measure the packaged viewer loop (camera, BEV and both split combinations) and
+Measure the packaged viewer loop (camera, BEV and the secondary views) and
 write a log with JSON rows:
 
 ```powershell
@@ -217,15 +324,16 @@ The current comparison is in [`notes/performance.md`](notes/performance.md), wit
 the raw baseline, source and packaged logs beside it.
 
 `tools\make_icon.py` draws the 3D analysis-camera icon with QPainter
-(multi-resolution `.ico`, 16–256 px) and Pillow writes the Windows icon
+(multi-resolution `.ico`, 16ΓÇô256 px) and Pillow writes the Windows icon
 container. The lens contains a tracked vehicle, coordinate axes and scan
 brackets in the app's navy/teal/orange product palette.
 
-* **Start screen** — pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
-* **Left** — three tabs: channels advertised by the recording, the frame list, and
+* **Start screen** ΓÇö pick a `.pack` file, a folder of packs, drag & drop, or a recent file.
+* **Left** ΓÇö three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
-* **Center** — thirteen tabs:
-  * **Camera** — zoom/pan and fit; the pack's boxes are drawn over the preview
+* **Center** — a permanent **Camera** with scene views across its top and a
+  **Toolbars** menu for CAN and Message, while Logs stays in the Workbench:
+  * **Camera** ΓÇö zoom/pan and fit; the pack's boxes are drawn over the preview
     with their pixel size (`74x63 px`); the source rectangle is used when present
     and a 3D wireframe is only the fallback, so one object never gets two offset
     boxes. Click a box to select it. Lane boundaries use the detector's
@@ -235,87 +343,84 @@ brackets in the app's navy/teal/orange product palette.
     live speed badge shows the magnitude plus R/D/N on a movable dashed guide;
     drag the badge horizontally/vertically, or double-click it to reset. Labels
     avoid overlapping each other. The **Labels** switch chooses all labels, the
-    nearest eight, or only the selected object across Camera, BEV, 3D and Split;
+    nearest eight, or only the selected object across Camera, BEV and 3D;
     **Ego** chooses pack odometry or MF4 motion (pack gear/direction remains
-    authoritative). The **Boxes ON/OFF** switch above the tabs shows or hides
-    every box. Below
-    the tabs, **Timeline** shows the ego-speed curve, AEB/FCW/LDW lanes (white
-    outline = reviewed), translucent vertical event bands and playhead; click or
-    drag it to seek, or use its independent **Speed ON/OFF** and **Events ON/OFF**
-    switches. If the clock offset puts an event outside the pack window, a
-    coloured edge marker and a warning keep it visible instead of silently
-    hiding it. **Frame** is a separate box with a frame number spin box (up/down
-    arrows), previous/next, play, a 0.25×–4× playback-speed selector and the
-    scrubber, so frame seeking never competes with the timeline;
-  * **CAN** — every decoded pack channel for this frame (speed, yaw, yaw rate,
+    authoritative). The **Boxes ON/OFF** switch beside the scene views shows or
+    hides every box. The compact **Timeline** shows the ego-speed curve filled
+    with a gradient, AEB/FCW/LDW lanes (white outline = reviewed), event bands,
+    grid, time ruler, hover guide, frame/time badge and a glowing playhead; click
+    or drag it to seek, or use its independent **Curve ON/OFF** and
+    **Events ON/OFF** switches. If the clock offset puts an event outside the
+    pack window, a coloured edge marker and a warning keep it visible instead of
+    silently hiding it. **Frame** is a separate box with a frame number spin box
+    (up/down arrows), previous/next, play, the frame counter right beside the
+    spin box, and a **Speed** selector next to its label (0.25├ùΓÇô4├ù), so frame
+    seeking never competes with the timeline;
+  * **CAN** ΓÇö every decoded pack channel for this frame (speed, yaw, yaw rate,
     odometry, objects, lanes, flags) as `channel / field / value`; filter, select
-    rows and **Save CSV…** (with nothing selected, every shown row is written);
-  * **Objects** — boxes decoded from the pack at the current frame (id, class,
-    confidence, label, source channel, size in cm, pixel width×height, distance,
+    rows and **Save CSVΓÇª** (with nothing selected, every shown row is written);
+  * **Objects** ΓÇö boxes decoded from the pack at the current frame (id, class,
+    confidence, label, source channel, size in cm, pixel width├ùheight, distance,
     heading, speed, **track age**). Click a row or a box to select it; untick
-    **show** to hide it; the **Boxes ON/OFF** switch above shows or hides all;
-  * **BEV** — top view: lane boundaries from `lane_result`, ego speed from
+    **show** to hide it; the **Boxes ON/OFF** switch beside the scene views shows or hides all;
+  * **BEV** ΓÇö top view: lane boundaries from `lane_result`, ego speed from
     `odometry`, boxes with sizes and distance, click-to-select, and short
     motion trails for tracked objects;
-  * **3D** — perspective view: ego, lane ribbon, the real rotated box footprints,
+  * **3D** ΓÇö perspective view: ego, lane ribbon, the real rotated box footprints,
     every lane side, track trails, size in cm and distance;
-  * **Signals** — MF4 only (disabled without an MF4): every channel, CAN-parser
+  * **Signals** ΓÇö MF4 only (disabled without an MF4): every channel, CAN-parser
     style, with its value at the current time, a filter, "only non-zero",
-    **favourites** (starred in settings), **Stats…** and **Crossings…** (double-click
+    **favourites** (starred in settings), **StatsΓÇª** and **CrossingsΓÇª** (double-click
     a crossing to jump there), **Plot** for the selected rows, plus CSV save of
     the selected rows;
-  * **Message** — generic protobuf tree;
+  * **Message** ΓÇö generic protobuf tree;
   * **Pack** - overview of the recording, including **stop distance (cm)** from
     the ego origin to the nearest edge of the nearest forward target at the
     relevant ego stop after motion, the target centre distance, stop frame/time
     and a likely-contact flag. It uses only pack odometry and object channels;
-  * **Compare** — five inner tabs. **Packs** opens a second pack and shows a
+  * **Compare** ΓÇö five inner tabs. **Packs** opens a second pack and shows a
     metric table (frames, duration, fps, speed, yaw, object counts, pack events),
-    A−B deltas, an overlaid speed plot with event bands and CSV. **MF4** compares
+    AΓêÆB deltas, an overlaid speed plot with event bands and CSV. **MF4** compares
     a second recording: duration, channel coverage, common/only channels and
     AEB/FCW/LDW event counts, plus an A/B plot of any shared channel. **3D / BEV**
     shows the two packs side by side at the same relative time, with distinct A/B
     colour palettes, class legends and a shared slider. **Code** compares the
     connected project against another branch, tag or commit using the same token
     and shows the trigger/inhibit evidence side by side. **Data** lists exactly
-    which pack, MF4 and code versions are present and marks missing data with —
+    which pack, MF4 and code versions are present and marks missing data with ΓÇö
     instead of treating it as zero;
-  * **Join** — one row per frame: pack speed/yaw, an optional decoded pack channel
+  * **Join** ΓÇö one row per frame: pack speed/yaw, an optional decoded pack channel
     and any ticked MF4 signals, sampled at `offset + pack time`; CSV export and
     current-frame highlight. The MF4 list is filterable and remembers nothing
     except the chosen state;
-  * **Plots** — tick up to six sources: pack speed, yaw, yaw rate, object count,
+  * **Plots** ΓÇö tick up to six sources: pack speed, yaw, yaw rate, object count,
     or any MF4 channel from the loaded measurement. The **source filter** limits
     the list to **All sources**, **Pack metrics** or **MF4 channels**. Each signal
     gets its own autoscaled stacked panel on a shared time axis, with grid lines,
     a colour chip and the full signal name; **AEB / FCW / LDW** windows are shaded
     on that same axis so a trigger can be checked against the shared signals. The
     playhead follows the **Frame** scrubber, **wheel** zooms around the cursor,
-    **double-click** resets, **click/drag** seeks, and **Save PNG…** exports the
+    **double-click** resets, **click/drag** seeks, and **Save PNGΓÇª** exports the
     current view. **Hide signal list** collapses the picker; **Maximize plot**
     hides the timeline and frame panels and gives the plots the whole viewer;
     leaving the tab restores them. Pack metrics work without an MF4; the MF4 list
     is filterable and loads channels lazily. The **Plot** button in the Signals
     tab sends its selected rows here.
-  * **Odometry** — the recording pose plotted as a map with **X right** and
+  * **Odometry** ΓÇö the recording pose plotted as a map with **X right** and
     **Y up**, full and recent traces split at gaps/resets, start/current markers,
     metric grid, scale bar and compact cards for speed with **R/D/N**, total path
     length, from-start displacement and heading. The caption shows frame, time,
     current X/Y, longitudinal acceleration and motion source. **Ego source** can
     stay on pack odometry or use MF4 motion for speed/acceleration/yaw; pack
     gear, direction and position remain authoritative.
-  * **Split** — any two panels in any arrangement (camera + plots, camera + CAN,
-    BEV + 3D, and the rest). Choose **Side by side** or **Stacked**, then use
-    **Swap panes** to put either pane on the left, right, top or bottom. Each pane
-    keeps its own zoom.
 
-Above the tabs: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
+Above the views: **AEB / FCW / LDW** indicator buttons. With an MF4 loaded they
 follow its safety-decision signals (`aeb_aeb_act`, `warning_decision`,
 `ldw_trigger_side`); without one they fall back to the pack's `aeb_flag` channel.
-Clicking one jumps to its first active frame. They are indicators only — the app
+Clicking one jumps to its first active frame. They are indicators only ΓÇö the app
 cannot actuate a car. **Play/Pause** (Space) and frame stepping are in the
 separate **Frame** panel below the tabs.
-* **Right** — the agent panel. Enter **your own** OpenAI-compatible API address
+* **Right** ΓÇö the agent panel. Enter **your own** OpenAI-compatible API address
   and key, add your **name**, and press **Connect**. No address or key is built
   into the app, so every person connects their own endpoint and nothing is shared
   through the repository. The optional **DeepSeek example** fills the public
@@ -329,44 +434,44 @@ separate **Frame** panel below the tabs.
   calculate statistics; write reports, CSV, JPEG and event folders. A remembered
   key (only when **Remember key on this PC** is ticked) connects automatically at
   startup.
-* **Workbench** — a dockable bottom panel with six tabs. Drag its title bar to
+* **Workbench** ΓÇö a dockable panel with six tabs, on the right by default. Drag its title bar to
   float it or move it to the left, right, top or bottom; drag an edge to resize
   it. Dock it on the left or right to drag its splitter handle and change its
-  width; **Bars → Maximize workbench** keeps that side position and fills the
-  window width, and **Bars → Minimize workbench** collapses it to a side strip.
-  **Bars → Move workbench** give the same controls without dragging. Sections are
-  open/close boxes with a clear **▲ Collapse / ▼ Expand** switch, a title whose
+  width; **Toolbars ΓåÆ Maximize workbench** keeps that side position and fills the
+  window width, and **Toolbars ΓåÆ Minimize workbench** collapses it to a side strip.
+  **Toolbars ΓåÆ Move workbench** give the same controls without dragging. Sections are
+  open/close boxes with a clear **Γû▓ Collapse / Γû╝ Expand** switch, a title whose
   tooltip repeats the full name, and a separate subtitle:
-  * **Save data** — **1 · What to save** and **2 · Which frames** are two
-    independent open/close boxes, then **Save data…**, **Open folder** and
+  * **Save data** ΓÇö **1 ┬╖ What to save** and **2 ┬╖ Which frames** are two
+    independent open/close boxes, then **Save dataΓÇª**, **Open folder** and
     **Cancel** in one centered row, with a live summary under the title.
     **Preset** picks **Review bundle**, **MF4 bundle** or **Objects only** in one
     click; the panel estimates the output size and warns before a large export.
     Full MF4 signal export reads channels in bulk and is much faster than the
     old per-channel path;
-  * **Events** — the title carries the window count, **Load MF4…** shows the
+  * **Events** ΓÇö the title carries the window count, **Load MF4ΓÇª** shows the
     attached file on one line, **Show: AEB / FCW / LDW** with **Detect events**
-    lists the windows (centered columns, double-click to jump, **◀ Previous
-    event / Next event ▶** step through them), a **Pack evidence** column, a
+    lists the windows (centered columns, double-click to jump, **ΓùÇ Previous
+    event / Next event Γû╢** step through them), a **Pack evidence** column, a
     **Reviewed** tick and **Note** column. The **Sync:** row holds the clock
     offset (negative values allowed), **Auto-align clocks**, **Center on events**
-    and align controls, plus a colour-coded confidence and **Sync details…**
+    and align controls, plus a colour-coded confidence and **Sync detailsΓÇª**
     dialog listing the method, shared-signal correlations, offset range and
-    warnings. **Pack evidence** says **pack flag ×N** when the pack itself has the
-    same-kind flag inside the window, and **MF4 only** when it does not — LDW has
+    warnings. **Pack evidence** says **pack flag ├ùN** when the pack itself has the
+    same-kind flag inside the window, and **MF4 only** when it does not ΓÇö LDW has
     no pack flag, so its position always depends on the synchronised clock. The
     **Export options** open/close box holds before/after padding, the signal
     choice and progress. Reviews are stored in `<pack>.review.json` next to the
     recording;
-  * **Explain** — **Why flagged?**: choose a window to see the decision signal,
+  * **Explain** ΓÇö **Why flagged?**: choose a window to see the decision signal,
     active samples, ego speed, nearest object and lane margins in plain language,
     plus the stop distance when the pack reaches zero speed. With a code link it
     also shows the conclusion card, the trigger/inhibit source references and the
     MF4 values of the signals those references were matched to. Tick **reviewed**,
     write a note and **Save review**, jump to its frame, or export the **HTML
     report**;
-  * **Code** — connect code read-only from the **Local folder** tab (paste a path
-    and press Enter, or **Browse…**) or from the **GitLab** tab (your server,
+  * **Code** ΓÇö connect code read-only from the **Local folder** tab (paste a path
+    and press Enter, or **BrowseΓÇª**) or from the **GitLab** tab (your server,
     personal access token, optional project search, then **Load**). The GitLab
     tab's **Open GitLab login** button opens `https://gitlab.sw-motion.cn` in the
     browser and **Create token** opens its personal-access-token page; browser
@@ -377,32 +482,28 @@ separate **Frame** panel below the tabs.
     cloning a repository. Search the code, or press **AEB / FCW / LDW** to inspect
     trigger/inhibit references, nearby source lines, the numeric conditions in
     code and the MF4 signals they map to. The result starts with a plain
-    conclusion — triggered, inhibited, mixed, or **not enough data to
-    conclude** — followed by the reasons and the missing data. The same evidence
+    conclusion ΓÇö triggered, inhibited, mixed, or **not enough data to
+    conclude** ΓÇö followed by the reasons and the missing data. The same evidence
     feeds Explain and the agent. The GitLab token stays in memory and is never
     saved by Pack Parser;
-  * **Note** — a free-form editor. Write any text, enter a path or use
-    **Browse…**, then **Save**; **Load** reads an existing note back.
+  * **Note** ΓÇö a free-form editor. Write any text, enter a path or use
+    **BrowseΓÇª**, then **Save**; **Load** reads an existing note back.
     **Insert data paths** appends the current pack, MF4 and code versions. The
     default path is `<pack>.notes.md` beside the recording;
-  * **News** — a scrollable log for every information, success, warning and
+  * **Logs** ΓÇö a scrollable log for every information, success, warning and
     error message. Large-export and clock-sync warnings also land here instead
     of painting over the camera, tables or section titles. The tab shows an
     unread count; opening it marks the messages read, and **Clear all** removes
     them.
 
-* **Panels** — the left column, viewer, agent and workbench can be rearranged
+* **Panels** ΓÇö the left column, viewer, agent and workbench can be rearranged
   freely. Drag any dock title bar to move it to another edge, float it, tabify it
   with another dock or drop it beside the viewer; the viewer stays central. Tabs
   in every bar can be dragged into a new order. Dock positions, sizes and the
-  workbench height are remembered between sessions, and minimum widths keep
+  workbench width are remembered between sessions, and minimum widths keep
   every section usable down to 1180x740. When a section is narrower than its
-  content, labels show `…` and controls that no longer fit move into a `…` menu,
-  so text and buttons never overlap. **Guide** in the menu bar (after **Tools**)
-  opens the bundled `guide.txt`. The **Bars** menu (also available as a corner
-  button on each tab bar) hides and reopens any panel or tab, minimizes or
-  maximizes the bottom bar, moves the left, agent or workbench panel, and
-  restores the previous layout; right-clicking any tab offers the same actions.
+  content, labels show `ΓÇª` and controls that no longer fit move into a `ΓÇª` menu,
+  so text and buttons never overlap. The **Toolbars** menu (also available as a corner button on each tab bar) hides and reopens any panel or tab, minimizes or maximizes the bottom bar, moves the left, agent or workbench panel, and restores the previous layout; right-clicking any tab offers the same actions. The top toolbar carries the persisted **Dark/Light** theme selector.
 
 The pack scan is cached in the per-user cache directory, keyed by absolute path,
 size and modification time. The first open of the 82 MB reference pack takes
@@ -412,12 +513,12 @@ code comparison, a rotating blue/white **SWM** card stays on screen until the
 work finishes. Set `PACK_PARSER_NO_INDEX=1` to bypass the cache or
 `PACK_PARSER_CACHE_DIR` to relocate it.
 
-* **Sessions** — **File → Save view/session…** (Ctrl+Shift+S) writes a plain JSON
+* **Sessions** ΓÇö **File ΓåÆ Save view/sessionΓÇª** (Ctrl+Shift+S) writes a plain JSON
   file with the pack, MF4, offset, frame, visible tabs, compare pack, favourites
-  and event kinds; **File → Open view/session…** (Ctrl+Shift+O) restores it on
+  and event kinds; **File ΓåÆ Open view/sessionΓÇª** (Ctrl+Shift+O) restores it on
   another machine. No credentials are ever written. The app always starts on the
   start screen: the last pack is offered in the recent list, but it is not opened
-  automatically. Use **Open view/session…** to restore a saved view explicitly.
+  automatically. Use **Open view/sessionΓÇª** to restore a saved view explicitly.
 
 ### Agent connection
 
@@ -457,55 +558,55 @@ hint: 401 (key rejected), 402 (balance), 403 (permission), 404 (wrong base, try
 `/v1`), 429 (rate limit), DNS/TLS/timeout. `PROXY_URL` / `HTTPS_PROXY` are used
 automatically. If a model rejects function calling, the panel retries as plain chat.
 Nothing is stored unless **Remember key on this PC** is ticked; the opt-in saves
-the key and address in that Windows user's `QSettings` only — never in the repo —
+the key and address in that Windows user's `QSettings` only ΓÇö never in the repo ΓÇö
 for the next session, and unticking it deletes them. The name and model are kept
 as preferences. After a successful probe the dot is green and the header reads
 `Hello <name>@SWMotion`, with the model and endpoint on the line below. Responses
 that are HTML (a web page instead of API JSON) are rejected, so a web page cannot
 be mistaken for a working API.
 
-The agent drives the app through tools — ask for the action instead of doing the
+The agent drives the app through tools ΓÇö ask for the action instead of doing the
 clicks yourself:
 
 | ask | tool |
 | --- | --- |
-| “go to the frame where AEB activates” | `goto_frame(event="AEB")` |
-| “go to the frame where the speed is 20 km/h” | `goto_frame(where={"speed_kph": 20})` |
-| “go to the frame where the distance is 3 m” | `goto_frame(where={"distance_m": 3})`; when the pack never reaches 3 m it jumps to the closest frame and reports the real distance |
-| “switch to 3D”, “play”, “hide that car” | `app_action(...)` |
-| “open D:\recordings\x.pack” | `open_path(...)` / `list_packs(...)` |
-| “what was the maximum speed, and when?” | `pack_stats(metric="speed_kph")` / `signal_stats(...)` |
-| “save a report” | `save_text(...)`, `export`, `export_events`, `export_can`, `save_frame`, `export_html_report(...)` |
-| “show me every speed and yaw value in this frame” | `can_values(...)` |
-| “align the clocks” | `auto_align(apply=true)` |
-| “compute speed in mph from this channel” | `derived_signal(expression=..., variables=...)` |
-| “where does the signal cross 50?” | `signal_crossings(...)` |
-| “why was this AEB flagged?” | `explain_event(...)` |
-| “compare these two packs” | `compare_packs(path_a, path_b)` |
-| “join these MF4 signals onto pack frames” | `join_signals(signals=[...])` |
-| “mark this event reviewed” | `review_event(...)` |
-| “how long has object 12 been visible?” | `track_history(uid=12)` |
-| “run this folder through event detection” | `batch_detect(folder=..., out_csv=...)` |
-| “save/restore this view” | `save_view(path)`, `load_view(path)` |
-| “why did Fcw not trigger — what inhibits it?” | `code_explain(kind="FCW", start=..., end=...)` |
-| “distance when the car stopped” | `stop_distance()` |
+| ΓÇ£go to the frame where AEB activatesΓÇ¥ | `goto_frame(event="AEB")` |
+| ΓÇ£go to the frame where the speed is 20 km/hΓÇ¥ | `goto_frame(where={"speed_kph": 20})` |
+| ΓÇ£go to the frame where the distance is 3 mΓÇ¥ | `goto_frame(where={"distance_m": 3})`; when the pack never reaches 3 m it jumps to the closest frame and reports the real distance |
+| ΓÇ£switch to 3DΓÇ¥, ΓÇ£playΓÇ¥, ΓÇ£hide that carΓÇ¥ | `app_action(...)` |
+| ΓÇ£open D:\recordings\x.packΓÇ¥ | `open_path(...)` / `list_packs(...)` |
+| ΓÇ£what was the maximum speed, and when?ΓÇ¥ | `pack_stats(metric="speed_kph")` / `signal_stats(...)` |
+| ΓÇ£save a reportΓÇ¥ | `save_text(...)`, `export`, `export_events`, `export_can`, `save_frame`, `export_html_report(...)` |
+| ΓÇ£show me every speed and yaw value in this frameΓÇ¥ | `can_values(...)` |
+| ΓÇ£align the clocksΓÇ¥ | `auto_align(apply=true)` |
+| ΓÇ£compute speed in mph from this channelΓÇ¥ | `derived_signal(expression=..., variables=...)` |
+| ΓÇ£where does the signal cross 50?ΓÇ¥ | `signal_crossings(...)` |
+| ΓÇ£why was this AEB flagged?ΓÇ¥ | `explain_event(...)` |
+| ΓÇ£compare these two packsΓÇ¥ | `compare_packs(path_a, path_b)` |
+| ΓÇ£join these MF4 signals onto pack framesΓÇ¥ | `join_signals(signals=[...])` |
+| ΓÇ£mark this event reviewedΓÇ¥ | `review_event(...)` |
+| ΓÇ£how long has object 12 been visible?ΓÇ¥ | `track_history(uid=12)` |
+| ΓÇ£run this folder through event detectionΓÇ¥ | `batch_detect(folder=..., out_csv=...)` |
+| ΓÇ£save/restore this viewΓÇ¥ | `save_view(path)`, `load_view(path)` |
+| ΓÇ£why did Fcw not trigger ΓÇö what inhibits it?ΓÇ¥ | `code_explain(kind="FCW", start=..., end=...)` |
+| ΓÇ£distance when the car stoppedΓÇ¥ | `stop_distance()` |
 
-`where` keys: `speed_kph` / `speed_mps` (± tolerance),
-`speed_kph_min` / `speed_kph_max`, `distance_m` (± tolerance),
+`where` keys: `speed_kph` / `speed_mps` (┬▒ tolerance),
+`speed_kph_min` / `speed_kph_max`, `distance_m` (┬▒ tolerance),
 `distance_m_min` / `distance_m_max`, `object_id`, `class`, `object_count_min`,
 `aeb` / `fcw` / `ldw`, or any `channel` + `field` + `op` + `value`.
 
 Event searches (`event="AEB"` etc.) use the **MF4-detected windows** when an MF4
-is loaded — the same windows the Events tab and the toolbar indicators show, so
+is loaded ΓÇö the same windows the Events tab and the toolbar indicators show, so
 all three always agree. Without an MF4 they use the pack's own flags. Every event
 result reports `"source": "mf4"` or `"source": "pack"`; the two can differ by
 design (e.g. the vision `aeb_flag` starts later than the CAN AEB signal). Only
-the safety-decision signals count as triggers — camera status words such as
+the safety-decision signals count as triggers ΓÇö camera status words such as
 `cam2_st_fcwstatus` sit at a level for the whole recording and would otherwise
 paint almost every frame as an event. A run must last at least 200 ms, contain at
 least two samples and be separated from the next by at least 500 ms.
 `find_frames` also returns `total` (all matches), `count` (the requested page)
-and `truncated`, so “how many frames match?” stays answerable even when the list
+and `truncated`, so ΓÇ£how many frames match?ΓÇ¥ stays answerable even when the list
 is paged.
 
 ### Project code link
@@ -516,7 +617,7 @@ its own resizable pane, so the form and the results never overlap.
 
 **Local folder** uses the git checkout already on this PC:
 
-* paste the repository root and press **Enter**, or use **Browse…**;
+* paste the repository root and press **Enter**, or use **BrowseΓÇª**;
 * **Code version** lists the working tree (untracked files included), local
   branches, tags, remotes and recent commits; paste a branch, tag or commit hash
   if the one you need is not listed;
@@ -566,39 +667,71 @@ so the mapping is heuristic and is presented as evidence, not as a hidden rule.
 
 ### Events and the two clocks
 
-Pack and MF4 do not share a clock: the pack carries a board-relative ms counter,
-the MF4 carries its own timestamps. The app therefore uses one number, **“MF4 time
-at frame 0”**:
+Pack and MF4 do not share a clock: the pack carries a boot-relative counter,
+the MF4 carries its own timestamps. The app uses one number, the **offset**:
 
 ```
-mf4_time = offset + pack_time        (pack_time from frame field 4.4, milliseconds)
+mf4_time = offset + pack_time
 ```
 
-* On load the app runs the same multi-signal alignment automatically; if it
-  cannot confirm a result it falls back to a starting guess that puts the first
-  detected event in the middle of the pack.
-* **Auto-align clocks** (Ctrl+Shift+A) cross-correlates several shared profiles
-  — ego speed, yaw rate, longitudinal and lateral acceleration — and refines the
-  result at 50 ms resolution. When pack-native and MF4 events of the same kind
-  exist they reinforce (or contradict) the motion result. If the motion profiles
-  are too flat the offset comes from event timing, with a warning.
-* The offset may be negative: `mf4_time = offset + pack_time`. The spin box, the
-  timeline and the aligned frame column all accept the full overlapping range,
-  so an MF4 file that starts before the pack is still usable.
-* A weak result is labelled **weak** or **unconfirmed**. **Sync details…** lists
-  the method, shared-signal correlations, allowed range, event checks and every
-  warning. A pack event that turns on later than the MF4 event is reported as a
-  timing difference; the shared-signal offset is not silently replaced by the
-  event timestamp.
-* Nudge the spin box, press **Center on events**, or use **Align to frame**: show
-  the frame whose scene you recognise, type its MF4 time, press Align.
-* The event table shows which pack frame each event maps to, whether the pack has
-  the same-kind flag (**pack evidence**), and whether a reviewer ticked it. An
-  event that exists only in the MF4 is marked **MF4 only** — the position comes
-  from the synchronised clock, not from pack evidence. Double-click jumps there.
-* **Events → Export HTML report…** (`Ctrl+Shift+E`) writes one self-contained file:
-  the "why flagged" explanation, decision-signal evidence, object table, review
-  note and up to two embedded camera frames per event.
+#### Pack ↔ MF4 synchronisation
+
+The offset is different for every pair of files, so it is measured, never
+assumed (`packparser/sync.py`):
+
+1. **File clocks (prior).** The pack file name holds the wall-clock start
+   (`ADAS_20260910-110103_209_0.pack` → 11:01:03.209) and the MF4 header holds
+   its start (stored in whole seconds). Their difference is accurate to ±1 s and
+   tells whether the two recordings overlap at all.
+2. **Speed match.** The ego speed *magnitude* (pack odometry vs MF4
+   `velocity.x`) is compared around the prior at 10 ms resolution; the
+   RMSE minimum is refined with a parabola. The speed sign is not used because
+   the pack's direction can be wrong. Acceleration (lags ~0.25 s in the pack)
+   and pack AEB/FCW flags (start 0.5–1.5 s after the MF4 decisions) are not
+   used to place the offset.
+   A global scan over every overlapping offset runs too. When it finds a match
+   that is clearly better (residual < 60 %), unique (≥ 3× better than any other
+   offset) and sharp, the speed evidence wins over the file clocks and the
+   clock disagreement is reported — on the AEB-FP 40 km/h run the PC and
+   logger clocks were 4.6 s apart (prior 2.557 s, measured 7.162 s, residual
+   0.14 km/h).
+3. **Standstill check.** Moments the vehicle comes to rest or moves off
+   (speed crossing 0.5 km/h, with hysteresis) are matched between pack and MF4.
+   The MF4 reaches 0 km/h 0.06–0.26 s after the pack and leaves 0 km/h about
+   0.1 s before it (wheel odometry reads 0 below a few km/h), so the mean of
+   the stop and start residuals is the unbiased check (±0.04 s on the
+   reference runs). More than 0.5 s disagreement downgrades the result; with
+   no file-clock prior and an ambiguous speed match the transitions pick the
+   offset.
+4. **Quality gate.** *good* (residual ≤ 1.5 km/h, sharp unique optimum),
+   *fair*, *clock-only* (vehicle not moving) or *poor*. Without a file-clock
+   prior (renamed files) a global search is accepted only when the optimum is
+   unique. When the clocks say the files do not overlap and no strong unique
+   speed match exists, the result is **mismatch**.
+
+Reference results:
+
+| Recording | File-clock prior | Measured offset | Residual | Result |
+| --- | --- | --- | --- | --- |
+| 2026-09-06 18-00-08 (20 km/h) | +227.48 s | — | — | mismatch: the pack starts 4 min after the 24 s MF4 ends |
+| 2026-09-06 18-10-53 (20 km/h) | +2.25 s | +2.350 s | 0.41 km/h | good |
+| 2026-08-01 CCRM 30/20 km/h | +3.05 s | +3.044 s | 0.19 km/h | good |
+| 2026-08-05 CCRS 20 km/h | +5.21 s | +5.493 s | 0.23 km/h | good |
+| 2026-09-10 CCRS 40 km/h | +37.21 s | +36.996 s | 0.24 km/h | good |
+
+The **sync chip** in the toolbar shows the state (green *Synced*, amber
+*check / manual*, red *do not match*); click it for the controls. **Data →
+Synchronise** re-measures; the offset spin box, **Center on events** and
+**Align to frame** still allow a manual offset, which the chip and every
+export then label as manual.
+
+* The event table maps each MF4 event to the pack frame with the nearest real
+  timestamp, says whether the pack has the same-kind flag (**pack evidence**)
+  and whether a reviewer ticked it. **MF4 only** marks events the pack has no
+  flag for. Double-click jumps there.
+* **File → Export HTML event report…** (`Ctrl+Shift+E`) writes one
+  self-contained file with the explanation, decision-signal evidence, object
+  table, review note and camera frames per event.
 
 Event export creates one folder per event:
 
@@ -607,12 +740,12 @@ Event export creates one folder per event:
   frames/frame_00156.jpg ...        camera frames around the event
   signals.csv                       every signal value at the event moment (or the ticked ones)
   objects.csv                       box id, class, label, length, width, position, corners
-  frames.csv                        frame index ↔ MF4 time ↔ pack time ↔ file
+  frames.csv                        frame index Γåö MF4 time Γåö pack time Γåö file
   event.json                        kind, source signal, start/end, counts
 events_manifest.json                summary of the whole run
 ```
 
-Reading all 5240 signals takes ≈ 25 s the first time; the progress bar reports the
+Reading all 5240 signals takes Γëê 25 s the first time; the progress bar reports the
 event loop.
 
 ### Smoke-test a clone
@@ -696,15 +829,62 @@ Workflow tools: `auto_align`, `derived_signal`, `export_html_report`,
 `stop_distance`, `compare_packs`, `review_event`. The read-only source link adds
 `code_open`, `code_versions`, `code_search`, `code_read` and `code_explain`.
 
-Typical flow: `pack_open` → `pack_info` → `pack_objects` / `pack_channel` at a
-frame → `get_image` for the camera preview. With an MF4: `mf4_open` →
-`mf4_events` → `mf4_objects` (at an event time) → `get_image` at the mapped
-frame → `mf4_export_events`.
+### Live app API
+
+The running window serves a documented API over a loopback JSON-lines socket
+(port in `%LOCALAPPDATA%\pack-parser\ipc.json`). `help` lists every method
+with its parameters; nothing the window can do is missing:
+
+```powershell
+py -3.12 -m packparser.ipc help
+py -3.12 -m packparser.ipc app.open '{"path": "D:/Pack MF4s files/run"}'
+py -3.12 -m packparser.ipc mf4.open '{"path": "D:/Pack MF4s files/run/Recorder.MF4"}'
+py -3.12 -m packparser.ipc sync.status
+py -3.12 -m packparser.ipc frame.synced '{"frame": 680}'
+py -3.12 -m packparser.ipc export.run '{"preset": "review", "label": "CCRS 40"}'
+py -3.12 -m packparser.ipc export.status
+```
+
+| Area | Methods |
+| --- | --- |
+| Discovery | `ping`, `help`, `methods`, `state` |
+| Files | `app.open`, `pack.open`, `mf4.open`, `session.save`, `session.load`, `compare.open`, `app.home` |
+| Pack data | `pack.summary`, `pack.channels`, `pack.frames`, `pack.validate`, `pack.series`, `pack.flags`, `pack.stop_distance` |
+| Frame data | `frame.get`, `frame.objects`, `frame.lanes`, `frame.ego`, `frame.events`, `frame.message`, `frame.channels`, `frame.image`, `frame.synced` |
+| MF4 | `mf4.info`, `mf4.signals`, `mf4.values`, `mf4.series`, `mf4.objects`, `mf4.events`, `events.list`, `events.detect` |
+| Sync | `sync.status`, `sync.auto`, `sync.set_offset`, `sync.align_frame` |
+| Navigation | `frame.set`, `time.set`, `event.goto`, `playback.play`, `playback.pause` |
+| View | `view.show`, `panel.show`, `mf4.page`, `plots.show`, `objects.select`, `objects.visibility`, `labels.mode`, `ego.source`, `theme.set` |
+| Saving | `export.presets`, `export.estimate`, `export.run`, `export.status`, `export.cancel`, `report.html` |
+| Analysis | `analysis.events`, `analysis.lanes`, `analysis.summary`, `analysis.compare`, `analysis.compare_status`, `analysis.batch`, `analysis.batch_status`, `view.ground_truth`, `app.open_run` |
+
+**Remote access.** Tick *Allow access from other computers* in Tools → Agent
+access (or start the app with `PACK_PARSER_IPC_HOST=0.0.0.0`). Remote callers
+must send the access token shown there:
+
+```bash
+curl -H "Authorization: Bearer <token>" http://<pc-address>:5160/state
+curl -X POST -H "Authorization: Bearer <token>" \
+     -d '{"method": "frame.set", "params": {"frame": 120}}' http://<pc-address>:5160/call
+py -3.12 -m packparser.ipc --host <pc-address> --token <token> help
+```
+
+JSON-lines clients add `"token": "<token>"` to each request or call `auth` once.
+**New token** invalidates the old one. Loopback callers never need a token.
+
+Loading and saving are asynchronous: poll `state.busy` and `export.status`.
+Methods never open a dialog; paths are parameters. Over MCP the same API is
+`app_help` and `app_call` (plus `app_state`, `app_query`, `app_action`).
+
+Typical flow: `pack_open` ΓåÆ `pack_info` ΓåÆ `pack_objects` / `pack_channel` at a
+frame ΓåÆ `get_image` for the camera preview. With an MF4: `mf4_open` ΓåÆ
+`mf4_events` ΓåÆ `mf4_objects` (at an event time) ΓåÆ `get_image` at the mapped
+frame ΓåÆ `mf4_export_events`.
 
 ## MF4 details
 
 The reference recording (`Recorder_2026-09-08_08-40-37.MF4`) is MDF 4.10,
-88.05 s, 828 samples at ≈ 9.4 Hz, 5240 channels, produced by the same ADAS stack
+88.05 s, 828 samples at Γëê 9.4 Hz, 5240 channels, produced by the same ADAS stack
 as the pack.
 
 Bounding boxes come from `fusion_pro_object_list.objects._N_.*`:
@@ -723,21 +903,21 @@ the observed geometry and marked as such in the UI:
 
 | class | median size | label |
 | --- | --- | --- |
-| 1 | 4.2–5.25 m × 1.8–2.1 m | `car` |
-| 4 | 3.8 m × 1.8 m | `large-veh` |
-| 5 | 1.4–1.55 m × 0.46 m | `ped/bike` |
+| 1 | 4.2ΓÇô5.25 m ├ù 1.8ΓÇô2.1 m | `car` |
+| 4 | 3.8 m ├ù 1.8 m | `large-veh` |
+| 5 | 1.4ΓÇô1.55 m ├ù 0.46 m | `ped/bike` |
 | 3 | no geometry | `unknown` |
 
 Ego motion and lanes:
 
 | quantity | signal | notes |
 | --- | --- | --- |
-| ego speed | `sm_req_ego_motion.velocity.x.value` | m/s (4.97 → 17.9 km/h) |
-| ego accel | `sm_req_ego_motion.acceleration.x.value`, fallback `sm_req_can_in_chassis.lng_accel_val` | m/s² |
+| ego speed | `sm_req_ego_motion.velocity.x.value` | m/s (4.97 ΓåÆ 17.9 km/h) |
+| ego accel | `sm_req_ego_motion.acceleration.x.value`, fallback `sm_req_can_in_chassis.lng_accel_val` | m/s┬▓ |
 | lane boundaries | `sm_req_ldw_lane_model.left_boundary.*` / `right_boundary.*` | `poly_line.c0..c3`, confidence, long_start/end |
 | fallback lanes | `fusion_req_j3_lane.lka_left_lane_b.*` / `lka_right_lane_b.*` | `lane_model_c0..c3` |
 
-Lane polynomial: `y(x) = c0 + c1·x + c2·x² + c3·x³`, `x` = metres ahead,
+Lane polynomial: `y(x) = c0 + c1┬╖x + c2┬╖x┬▓ + c3┬╖x┬│`, `x` = metres ahead,
 `y` = metres left. Boundaries with confidence < 20, an all-zero polynomial or a
 range shorter than 5 m are skipped. LD margin = `|c0| - 0.9 m` (ego half width).
 
@@ -753,7 +933,7 @@ Camera status words (`cam2_st_fcwstatus`, `cam2_st_ldwstatus`) and
 `camera_ldw_lamp` are level/state fields, not per-event triggers; they sit at a
 level for the whole recording and are deliberately not used for detection.
 
-In the reference recording: FCW 27.25–29.25 s, AEB 28.10–30.70 s, no LDW.
+In the reference recording: FCW 27.25ΓÇô29.25 s, AEB 28.10ΓÇô30.70 s, no LDW.
 
 ## What a pack looks like
 
@@ -782,12 +962,12 @@ entry    := { 1: channel name (ASCII), 3: { 1: timestamp, 2: payload bytes, ... 
 
 * Every image payload starts with `FF D8 FF` and ends with `FF D9`, and the
   length field matches the JPEG exactly for all 314 images.
-* All 314 images are **464×234** — the pack stores camera previews, not
+* All 314 images are **464├ù234** ΓÇö the pack stores camera previews, not
   full-resolution stills.
 * Box pixel coordinates live in the *perception* image space, which
-  `runtime_env.crop_area` reports as **1824×940**; the overlay normalizes by that
+  `runtime_env.crop_area` reports as **1824├ù940**; the overlay normalizes by that
   size before drawing on the preview. Pixel sizes are reported in that space.
-* Messages are plain protobuf wire format — the pack is **not encrypted**.
+* Messages are plain protobuf wire format ΓÇö the pack is **not encrypted**.
 * The recording header advertises 32 channels: `camera_runtime`, `camera_default`,
   `image`, `vehicle_result`, `ped_result`, `cam_freespace`, `contour_endpts`,
   `online_calib`, `runtime`, `isp_param`, `can`, `odometry`, `object_sign`,
@@ -796,7 +976,7 @@ entry    := { 1: channel name (ASCII), 3: { 1: timestamp, 2: payload bytes, ... 
   `skeleton_raw`, `resize_roi`, `real3d`, `crop_roi`, `lane_parsing`,
   `adas_function_info`, `aeb_flag`, `ihbc`, `runtime_env`, `multi_cam_state`,
   `contours_msg`.
-* `4.4` is the frame clock in **milliseconds** (40 ms steps → 25 fps). Only
+* `4.4` is the frame clock in **milliseconds** (40 ms steps ΓåÆ 25 fps). Only
   differences are meaningful: the epoch is the board's, not wall time.
 * `vehicle_result` / `ped_result` are `ObstacleProto.Obstacles`; each obstacle has
   `id`, `type`, `conf`, `img_info.rect` (pixels), `img_info.box` (eight corners),
@@ -812,6 +992,16 @@ contains float arrays but does not validate as protobuf.
 
 Details and the experiments behind this are in [`notes/container.md`](notes/container.md).
 
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [`docs/pack-management.md`](docs/pack-management.md) | file lifecycle: collection, naming, MF4 pairing, storage, scan cache, exports, sidecars, integrity, batch sweeps, retention, privacy |
+| [`docs/working-with-packs.md`](docs/working-with-packs.md) | hands-on use: desktop app, CLI, Python API, MCP, recipes, large-pack behaviour, common mistakes |
+| [`notes/container.md`](notes/container.md) | recovered container grammar and open questions |
+| [`notes/mf4.md`](notes/mf4.md) | MF4 channels, event sources, clock alignment |
+| [`guide.txt`](guide.txt) | in-app user guide (Help → F1) |
+
 ## Repository layout
 
 ```
@@ -819,7 +1009,7 @@ packparser/
   container.py     record scanner (JPEG / protobuf / opaqueness), progress + cancel
   proto.py         generic protobuf wire-format decoder (validate + parse)
   schema.py        schema-driven decoder: names, types, repeated/packed fields
-  schemas/         schema.json — 222 recovered descriptors / 1660 messages
+  schemas/         schema.json ΓÇö 222 recovered descriptors / 1660 messages
   pack.py          Pack facade: frames, channels, images, timing, search,
                    pack-native objects/lanes/ego/events
   channels.py      channel name -> message type, payload decode, lane/ego/event adapters
@@ -841,7 +1031,6 @@ packparser/
   resources/       application icon (3D analysis camera with a tracked car)
   ui/              PySide6 app (start screen, viewer, BEV, MF4 panel, plots,
                    events, code link, explain, agent)
-guide.txt          user guide: install, use, plots, code link, API setup
 launcher.py        entry point of the packaged app (+ --selftest, --bench)
 Pack Parser.exe    committed one-file Windows build of the current version
 pack-parser.spec   PyInstaller recipe for "Pack Parser.exe"
@@ -849,6 +1038,7 @@ tools/make_icon.py draws packparser/resources/pack-parser.ico
 tools/matrix_client_crosscheck.py  compare a pack with a Matrix JSON export
 tools/smoke.py     portable pack/MF4/core/UI/code/agent/MCP smoke checks
 tests/             unit tests + tests against the reference pack when present
+docs/              pack management and working-with-packs guides
 notes/container.md recovered container grammar and open questions
 ```
 

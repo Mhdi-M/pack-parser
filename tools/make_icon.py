@@ -1,17 +1,29 @@
-"""Generate the application icon: a 3D analysis camera with a tracked vehicle.
+"""Generate the application icon and the start-screen cover.
+
+The artwork shows what the app is for — ADAS vehicle-test review:
+
+* a road in perspective with detected lane lines,
+* a target vehicle inside a perception bounding box with a distance tag,
+* sensor arcs from the ego vehicle,
+* a speed / brake trace with an AEB marker (pack + MF4 signal analysis).
+
+Small icon sizes (<= 32 px) use a simplified drawing so they stay legible.
 
 Run:  py -3.12 tools/make_icon.py
-Writes packparser/resources/pack-parser.ico (16-256 px) and a preview PNG.
+Writes packparser/resources/pack-parser.ico (16-256 px), pack-parser.png
+(256 px) and pack-parser-cover.png (1600 x 900).
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QPointF, QRectF, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QFont,
     QGuiApplication,
     QImage,
     QLinearGradient,
@@ -21,238 +33,321 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 
+ROOT = Path(__file__).resolve().parent.parent
+RES = ROOT / "packparser" / "resources"
 SIZES = [16, 24, 32, 48, 64, 128, 256]
-OUT = Path(__file__).resolve().parent.parent / "packparser" / "resources" / "pack-parser.ico"
+
+NAVY_0 = QColor("#0b1626")
+NAVY_1 = QColor("#132a45")
+ROAD = QColor("#1d2b3d")
+LANE = QColor("#f2c94c")
+LANE_W = QColor("#dfe8f2")
+BOX = QColor("#38e08a")
+ACCENT = QColor("#4c8dff")
+AEB = QColor("#ff5b5b")
+TEXT = QColor("#eaf2ff")
 
 
-def draw(size: int) -> QImage:
+def _road(p: QPainter, horizon: float, left: float, right: float, top_l: float,
+          top_r: float, bottom: float) -> None:
+    road = QPainterPath()
+    road.moveTo(left, bottom)
+    road.lineTo(top_l, horizon)
+    road.lineTo(top_r, horizon)
+    road.lineTo(right, bottom)
+    road.closeSubpath()
+    grad = QLinearGradient(0, horizon, 0, bottom)
+    grad.setColorAt(0.0, QColor("#24364c"))
+    grad.setColorAt(1.0, ROAD)
+    p.fillPath(road, grad)
+
+
+def _vehicle(p: QPainter, cx: float, base: float, w: float, h: float) -> None:
+    """Rear view of a car: body, window, lights, tyres."""
+    body = QPainterPath()
+    body.addRoundedRect(QRectF(cx - w / 2, base - h * 0.62, w, h * 0.62), w * 0.08, w * 0.08)
+    cabin = QPainterPath()
+    cabin.addRoundedRect(QRectF(cx - w * 0.36, base - h, w * 0.72, h * 0.46), w * 0.1, w * 0.1)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.fillPath(cabin, QColor("#c9d6e6"))
+    p.fillPath(body, QColor("#eef3f9"))
+    window = QPainterPath()
+    window.addRoundedRect(QRectF(cx - w * 0.3, base - h * 0.94, w * 0.6, h * 0.3), w * 0.06, w * 0.06)
+    p.fillPath(window, QColor("#2b3f57"))
+    p.setBrush(AEB)
+    p.drawRoundedRect(QRectF(cx - w * 0.46, base - h * 0.5, w * 0.16, h * 0.1), 2, 2)
+    p.drawRoundedRect(QRectF(cx + w * 0.30, base - h * 0.5, w * 0.16, h * 0.1), 2, 2)
+    p.setBrush(QColor("#0d1520"))
+    p.drawRoundedRect(QRectF(cx - w * 0.44, base - h * 0.06, w * 0.18, h * 0.12), 2, 2)
+    p.drawRoundedRect(QRectF(cx + w * 0.26, base - h * 0.06, w * 0.18, h * 0.12), 2, 2)
+    p.setBrush(QColor("#9fb3c8"))
+    p.drawRect(QRectF(cx - w * 0.14, base - h * 0.34, w * 0.28, h * 0.1))
+
+
+def _corner_box(p: QPainter, rect: QRectF, colour: QColor, width: float) -> None:
+    """Detection box drawn with emphasised corners, like a perception overlay."""
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    faint = QColor(colour)
+    faint.setAlpha(110)
+    p.setPen(QPen(faint, width * 0.5))
+    p.drawRect(rect)
+    p.setPen(QPen(colour, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    k = min(rect.width(), rect.height()) * 0.28
+    for x, y, dx, dy in (
+        (rect.left(), rect.top(), 1, 1), (rect.right(), rect.top(), -1, 1),
+        (rect.left(), rect.bottom(), 1, -1), (rect.right(), rect.bottom(), -1, -1),
+    ):
+        p.drawLine(QPointF(x, y), QPointF(x + dx * k, y))
+        p.drawLine(QPointF(x, y), QPointF(x, y + dy * k))
+
+
+def _trace(p: QPainter, rect: QRectF, width: float, aeb_x: float) -> None:
+    """Speed trace that brakes hard at the AEB marker."""
+    path = QPainterPath()
+    steps = 60
+    for i in range(steps + 1):
+        t = i / steps
+        if t < aeb_x:
+            v = 0.72 + 0.05 * math.sin(t * 9.0)
+        else:
+            v = 0.72 * max(0.0, 1.0 - ((t - aeb_x) / (1.0 - aeb_x)) ** 0.7) + 0.06
+        x = rect.left() + t * rect.width()
+        y = rect.bottom() - v * rect.height()
+        if i == 0:
+            path.moveTo(x, y)
+        else:
+            path.lineTo(x, y)
+    band = QColor(AEB)
+    band.setAlpha(60)
+    ax = rect.left() + aeb_x * rect.width()
+    p.fillRect(QRectF(ax, rect.top(), rect.width() * 0.18, rect.height()), band)
+    p.setPen(QPen(AEB, width * 0.8))
+    p.drawLine(QPointF(ax, rect.top()), QPointF(ax, rect.bottom()))
+    p.setPen(QPen(ACCENT, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                  Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+
+
+def draw_icon(size: int) -> QImage:
     img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.scale(size / 256.0, size / 256.0)
-    detailed = size >= 64
+    simple = size <= 32
 
-    # -- product tile ------------------------------------------------------
     tile = QPainterPath()
-    tile.addRoundedRect(QRectF(8, 8, 240, 240), 54, 54)
-    tile_gradient = QLinearGradient(10, 10, 246, 246)
-    tile_gradient.setColorAt(0.0, QColor("#102538"))
-    tile_gradient.setColorAt(0.55, QColor("#0a1724"))
-    tile_gradient.setColorAt(1.0, QColor("#071019"))
-    p.fillPath(tile, QBrush(tile_gradient))
-    p.setPen(QPen(QColor("#2b536b"), 2.0))
+    tile.addRoundedRect(QRectF(6, 6, 244, 244), 52, 52)
+    grad = QLinearGradient(0, 6, 0, 250)
+    grad.setColorAt(0.0, NAVY_1)
+    grad.setColorAt(1.0, NAVY_0)
+    p.fillPath(tile, grad)
+    p.setClipPath(tile)
+
+    glow = QRadialGradient(128, 96, 120)
+    glow.setColorAt(0.0, QColor(76, 141, 255, 70))
+    glow.setColorAt(1.0, QColor(76, 141, 255, 0))
+    p.fillRect(QRectF(0, 0, 256, 256), glow)
+
+    horizon = 92 if not simple else 70
+    bottom = 196 if not simple else 250
+    _road(p, horizon, -10, 266, 114, 142, bottom)
+
+    lane_w = 7 if not simple else 14
+    p.setPen(QPen(LANE, lane_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(30, bottom), QPointF(116, horizon + 2))
+    p.setPen(QPen(LANE_W, lane_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(226, bottom), QPointF(140, horizon + 2))
+
+    if not simple:
+        # sensor arcs from the ego (bottom centre)
+        for radius, alpha in ((70, 120), (104, 80), (138, 45)):
+            colour = QColor(ACCENT)
+            colour.setAlpha(alpha)
+            p.setPen(QPen(colour, 3.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(128 - radius, 210 - radius, radius * 2, radius * 2),
+                      55 * 16, 70 * 16)
+
+    car_cx, car_base = 128, (146 if not simple else 176)
+    car_w, car_h = (66, 50) if not simple else (120, 86)
+    _vehicle(p, car_cx, car_base, car_w, car_h)
+    pad = 8 if not simple else 12
+    _corner_box(
+        p, QRectF(car_cx - car_w / 2 - pad, car_base - car_h - pad,
+                  car_w + 2 * pad, car_h + 2 * pad),
+        BOX, 5.0 if not simple else 12.0,
+    )
+
+    if not simple:
+        # distance tag on the box
+        tag = QRectF(car_cx + car_w / 2 - 4, car_base - car_h - pad - 24, 58, 20)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(BOX)
+        p.drawRoundedRect(tag, 6, 6)
+        font = QFont("Segoe UI", 11)
+        font.setBold(True)
+        font.setPixelSize(14)
+        p.setFont(font)
+        p.setPen(QColor("#06261a"))
+        p.drawText(tag, Qt.AlignmentFlag.AlignCenter, "20.4 m")
+
+        # signal panel at the bottom
+        panel = QRectF(20, 200, 216, 40)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(8, 16, 28, 215))
+        p.drawRoundedRect(panel, 9, 9)
+        _trace(p, panel.adjusted(8, 6, -8, -6), 4.0, 0.62)
+
+    p.setClipping(False)
+    p.setPen(QPen(QColor(255, 255, 255, 34), 2))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(tile)
-
-    inner = QPainterPath()
-    inner.addRoundedRect(QRectF(16, 16, 224, 224), 48, 48)
-    p.setPen(QPen(QColor(109, 214, 242, 38), 1.2))
-    p.drawPath(inner)
-
-    # -- camera shadow and body -------------------------------------------
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 92))
-    p.drawEllipse(QRectF(34, 196, 188, 42))
-
-    # side extrusion gives the body a solid, product-like depth
-    side = QPainterPath()
-    side.addRoundedRect(QRectF(30, 91, 205, 132), 25, 25)
-    p.setBrush(QColor("#07131e"))
-    p.drawPath(side)
-
-    body = QPainterPath()
-    body.addRoundedRect(QRectF(24, 81, 202, 126), 25, 25)
-    body_gradient = QLinearGradient(24, 81, 226, 207)
-    body_gradient.setColorAt(0.0, QColor("#31566d"))
-    body_gradient.setColorAt(0.44, QColor("#1d3c50"))
-    body_gradient.setColorAt(1.0, QColor("#0d1f2d"))
-    p.fillPath(body, QBrush(body_gradient))
-
-    # top highlight and bottom bevel
-    p.setPen(QPen(QColor(167, 225, 241, 72), 1.4))
-    p.drawLine(QPointF(49, 86), QPointF(201, 86))
-    p.setPen(QPen(QColor(0, 0, 0, 120), 2.0))
-    p.drawLine(QPointF(48, 200), QPointF(202, 200))
-
-    # viewfinder / top plate
-    hump = QPainterPath()
-    hump.addRoundedRect(QRectF(78, 51, 96, 39), 15, 15)
-    hump_gradient = QLinearGradient(0, 51, 0, 90)
-    hump_gradient.setColorAt(0.0, QColor("#40697e"))
-    hump_gradient.setColorAt(1.0, QColor("#142c3b"))
-    p.fillPath(hump, QBrush(hump_gradient))
-    p.setPen(QPen(QColor(139, 212, 231, 60), 1.2))
-    p.drawLine(QPointF(93, 57), QPointF(159, 57))
-
-    # shutter / record detail
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#163245"))
-    p.drawRoundedRect(QRectF(184, 61, 30, 17), 6, 6)
-    p.setBrush(QColor("#ff8a3d"))
-    p.drawEllipse(QPointF(207, 69.5), 4.2, 4.2)
-    p.setBrush(QColor(255, 138, 61, 55))
-    p.drawEllipse(QPointF(207, 69.5), 8.0, 8.0)
-
-    # -- lens --------------------------------------------------------------
-    cx, cy = 128.0, 146.0
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#07141d"))
-    p.drawEllipse(QPointF(cx, cy), 82, 82)
-
-    ring = QLinearGradient(cx - 72, cy - 72, cx + 72, cy + 72)
-    ring.setColorAt(0.0, QColor("#b4dce8"))
-    ring.setColorAt(0.22, QColor("#4e7d95"))
-    ring.setColorAt(0.55, QColor("#18394d"))
-    ring.setColorAt(1.0, QColor("#071923"))
-    p.setBrush(QBrush(ring))
-    p.drawEllipse(QPointF(cx, cy), 73, 73)
-
-    p.setBrush(QColor("#0a1c27"))
-    p.drawEllipse(QPointF(cx, cy), 64, 64)
-    p.setPen(QPen(QColor(179, 231, 245, 55), 1.1))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(QPointF(cx, cy), 67, 67)
-
-    glass = QRadialGradient(cx - 17, cy - 19, 66)
-    if detailed:
-        glass.setColorAt(0.0, QColor("#8aebff"))
-        glass.setColorAt(0.35, QColor("#24b3d5"))
-        glass.setColorAt(0.72, QColor("#0b5f82"))
-        glass.setColorAt(1.0, QColor("#041b2a"))
-    else:
-        # Small taskbar sizes need a darker lens behind the white car; the
-        # analysis grid would turn into noise at 16-48 px.
-        glass.setColorAt(0.0, QColor("#67d8ef"))
-        glass.setColorAt(0.38, QColor("#1484a5"))
-        glass.setColorAt(0.78, QColor("#073b52"))
-        glass.setColorAt(1.0, QColor("#041b2a"))
-    glass_path = QPainterPath()
-    glass_path.addEllipse(QPointF(cx, cy), 58, 58)
-    p.setBrush(QBrush(glass))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawPath(glass_path)
-
-    # analysis grid and coordinate axes inside the glass
-    p.save()
-    p.setClipPath(glass_path)
-    if detailed:
-        p.setPen(QPen(QColor(165, 239, 255, 30), 1.0))
-        for dx in (-38, -19, 0, 19, 38):
-            p.drawLine(QPointF(cx + dx, cy - 52), QPointF(cx + dx, cy + 52))
-        for dy in (-38, -19, 0, 19, 38):
-            p.drawLine(QPointF(cx - 52, cy + dy), QPointF(cx + 52, cy + dy))
-        p.setPen(QPen(QColor(255, 138, 61, 145), 2.0))
-        p.drawLine(QPointF(cx - 48, cy + 42), QPointF(cx - 25, cy + 42))
-        p.drawLine(QPointF(cx - 48, cy + 42), QPointF(cx - 48, cy + 19))
-        p.drawLine(QPointF(cx - 25, cy + 42), QPointF(cx - 30, cy + 38))
-        p.drawLine(QPointF(cx - 25, cy + 42), QPointF(cx - 30, cy + 46))
-        p.setPen(QPen(QColor(109, 225, 255, 155), 2.0))
-        p.drawLine(QPointF(cx - 48, cy + 42), QPointF(cx - 48, cy + 19))
-        p.drawLine(QPointF(cx - 48, cy + 19), QPointF(cx - 52, cy + 24))
-        p.drawLine(QPointF(cx - 48, cy + 19), QPointF(cx - 44, cy + 24))
-
-    # -- tracked car -------------------------------------------------------
-    p.translate(cx + 2, cy + 2)
-    p.scale(1.02 if detailed else 1.16, 1.02 if detailed else 1.16)
-
-    # scan brackets
-    if detailed:
-        p.setPen(QPen(QColor(138, 235, 255, 185), 2.0))
-        for sx, sy in ((-50, -34), (50, -34), (-50, 35), (50, 35)):
-            x_dir = 1 if sx < 0 else -1
-            y_dir = 1 if sy < 0 else -1
-            p.drawLine(QPointF(sx, sy), QPointF(sx + 12 * x_dir, sy))
-            p.drawLine(QPointF(sx, sy), QPointF(sx, sy + 10 * y_dir))
-
-    if not detailed:
-        # A dark pool keeps the white car readable against the small lens.
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(2, 18, 30, 175))
-        p.drawEllipse(QPointF(0, 2), 48, 34)
-    # car shadow
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 80))
-    p.drawEllipse(QPointF(0, 24), 34, 7)
-    # body
-    car = QPainterPath()
-    car.addRoundedRect(QRectF(-34, -7, 68, 22), 9, 9)
-    p.setBrush(QColor("#f4fbff"))
-    p.setPen(QPen(QColor("#8cdff2"), 1.2))
-    p.drawPath(car)
-    cabin = QPainterPath()
-    cabin.moveTo(-20, -6)
-    cabin.lineTo(-11, -24)
-    cabin.quadTo(-9, -27, -4, -27)
-    cabin.lineTo(11, -27)
-    cabin.quadTo(16, -27, 19, -22)
-    cabin.lineTo(25, -6)
-    cabin.closeSubpath()
-    p.fillPath(cabin, QBrush(QColor("#eaf9ff")))
-    p.setPen(QPen(QColor("#8cdff2"), 1.0))
-    p.drawPath(cabin)
-    # windows and lights
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#0d7b9d"))
-    p.drawRoundedRect(QRectF(-13, -21, 10, 10), 2, 2)
-    p.drawRoundedRect(QRectF(2, -21, 10, 10), 2, 2)
-    p.setBrush(QColor("#ff8a3d"))
-    p.drawRoundedRect(QRectF(27, -2, 5, 5), 2, 2)
-    # wheels
-    p.setBrush(QColor("#07131d"))
-    p.drawEllipse(QPointF(-19, 16), 8.5, 8.5)
-    p.drawEllipse(QPointF(19, 16), 8.5, 8.5)
-    p.setBrush(QColor("#a8c4d2"))
-    p.drawEllipse(QPointF(-19, 16), 3.2, 3.2)
-    p.drawEllipse(QPointF(19, 16), 3.2, 3.2)
-    p.restore()
-
-    # glass reflection
-    if detailed:
-        p.setBrush(QColor(255, 255, 255, 46))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(cx - 24, cy - 25), 23, 13)
-
-    # rim highlight
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(190, 240, 252, 95), 2.0))
-    p.drawEllipse(QPointF(cx, cy), 80, 80)
-
     p.end()
     return img
 
 
-def _to_pil(image: QImage):
-    import io
+def draw_cover(width: int = 1600, height: int = 900) -> QImage:
+    img = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    grad = QLinearGradient(0, 0, width, height)
+    grad.setColorAt(0.0, QColor("#0f2238"))
+    grad.setColorAt(1.0, QColor("#070d17"))
+    p.fillRect(QRectF(0, 0, width, height), grad)
 
-    from PIL import Image
+    # grid
+    p.setPen(QPen(QColor(76, 141, 255, 22), 1))
+    for x in range(0, width, 40):
+        p.drawLine(x, 0, x, height)
+    for y in range(0, height, 40):
+        p.drawLine(0, y, width, y)
 
-    buf = QBuffer()
-    buf.open(QBuffer.OpenModeFlag.WriteOnly)
-    image.save(buf, "PNG")
-    pil = Image.open(io.BytesIO(bytes(buf.data())))
-    buf.close()
-    return pil
+    # camera frame mock-up (right)
+    frame = QRectF(width * 0.47, height * 0.12, width * 0.47, height * 0.52)
+    p.setPen(QPen(QColor("#2c4466"), 2))
+    p.setBrush(QColor("#0d1a2b"))
+    p.drawRoundedRect(frame, 14, 14)
+    p.save()
+    clip = QPainterPath()
+    clip.addRoundedRect(frame, 14, 14)
+    p.setClipPath(clip)
+    sky = QLinearGradient(0, frame.top(), 0, frame.center().y())
+    sky.setColorAt(0.0, QColor("#2b4a6b"))
+    sky.setColorAt(1.0, QColor("#5d7b95"))
+    p.fillRect(QRectF(frame.left(), frame.top(), frame.width(), frame.height() * 0.42), sky)
+    hz = frame.top() + frame.height() * 0.42
+    _road(p, hz, frame.left() - 40, frame.right() + 40,
+          frame.center().x() - 30, frame.center().x() + 30, frame.bottom())
+    p.fillRect(QRectF(frame.left(), hz - 2, frame.width(), 4), QColor("#3e5670"))
+    p.setPen(QPen(LANE, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(frame.left() + 70, frame.bottom()), QPointF(frame.center().x() - 26, hz + 4))
+    p.setPen(QPen(LANE_W, 6, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(frame.right() - 70, frame.bottom()), QPointF(frame.center().x() + 26, hz + 4))
+    cx, base = frame.center().x() + 10, hz + frame.height() * 0.30
+    _vehicle(p, cx, base, 150, 112)
+    _corner_box(p, QRectF(cx - 90, base - 128, 180, 144), BOX, 4)
+    _vehicle(p, frame.left() + 150, hz + 60, 54, 40)
+    _corner_box(p, QRectF(frame.left() + 115, hz + 12, 70, 56), ACCENT, 3)
+    font = QFont("Segoe UI")
+    font.setPixelSize(17)
+    font.setBold(True)
+    p.setFont(font)
+    for rect, colour, text in (
+        (QRectF(cx - 90, base - 166, 220, 30), BOX, "Vehicle #569 · 20.4 m"),
+        (QRectF(frame.left() + 16, frame.top() + 16, 210, 30), QColor("#0b1626"), "39.0 km/h  [D]"),
+    ):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(colour)
+        p.drawRoundedRect(rect, 7, 7)
+        p.setPen(QColor("#06261a") if colour == BOX else TEXT)
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    p.restore()
+
+    # signal panel under the frame
+    panel = QRectF(frame.left(), frame.bottom() + 24, frame.width(), height * 0.2)
+    p.setPen(QPen(QColor("#2c4466"), 2))
+    p.setBrush(QColor("#0d1a2b"))
+    p.drawRoundedRect(panel, 14, 14)
+    _trace(p, panel.adjusted(22, 20, -22, -26), 4.0, 0.64)
+    font.setPixelSize(15)
+    font.setBold(False)
+    p.setFont(font)
+    p.setPen(QColor("#8fa6c2"))
+    p.drawText(panel.adjusted(22, 4, -22, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+               "ego speed · pack + MF4 synchronised")
+    p.setPen(AEB)
+    p.drawText(panel.adjusted(0, 4, -24, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+               "AEB")
+
+    # left: icon, title, tagline, bullet points
+    icon = draw_icon(256).scaled(168, 168, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+    p.drawImage(QPointF(width * 0.06, height * 0.13), icon)
+    title = QFont("Segoe UI")
+    title.setPixelSize(78)
+    title.setBold(True)
+    p.setFont(title)
+    p.setPen(TEXT)
+    p.drawText(QPointF(width * 0.06, height * 0.47), "Pack Parser")
+    sub = QFont("Segoe UI")
+    sub.setPixelSize(28)
+    p.setFont(sub)
+    p.setPen(QColor("#9fc0ea"))
+    p.drawText(QPointF(width * 0.06, height * 0.53), "ADAS recording review & analysis")
+    body = QFont("Segoe UI")
+    body.setPixelSize(22)
+    p.setFont(body)
+    y = height * 0.62
+    for line in (
+        "Matrix .pack camera, objects, lanes, ego motion",
+        "ASAM MDF4 signals synchronised from evidence",
+        "AEB / FCW / LDW events mapped to frames",
+        "Validated exports for reports and asammdf",
+    ):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(BOX)
+        p.drawEllipse(QPointF(width * 0.06 + 7, y - 7), 6, 6)
+        p.setPen(QColor("#d5e3f5"))
+        p.drawText(QPointF(width * 0.06 + 26, y), line)
+        y += 40
+    p.end()
+    return img
+
+
+def _png_bytes(image: QImage) -> bytes:
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(data)
+
+
+def write_ico(path: Path, images: list[QImage]) -> None:
+    """Multi-resolution .ico with PNG-compressed entries."""
+    import struct
+
+    blobs = [_png_bytes(img) for img in images]
+    header = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    entries = b""
+    for img, blob in zip(images, blobs):
+        w = img.width() if img.width() < 256 else 0
+        h = img.height() if img.height() < 256 else 0
+        entries += struct.pack("<BBBBHHII", w, h, 0, 0, 1, 32, len(blob), offset)
+        offset += len(blob)
+    path.write_bytes(header + entries + b"".join(blobs))
 
 
 def main() -> None:
-    app = QGuiApplication([])
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    images = [draw(s) for s in SIZES]
-    preview = OUT.with_suffix(".png")
-    images[-1].save(str(preview))
-    # Pillow writes a proper multi-resolution Windows icon.  Pass each native
-    # rendering rather than downscaling the 256 px image so 16-48 px keep the
-    # simpler, higher-contrast small-size artwork.
-    pil_images = [_to_pil(image) for image in images]
-    pil_images[-1].save(
-        str(OUT),
-        format="ICO",
-        sizes=[(s, s) for s in SIZES],
-        append_images=pil_images[:-1],
-    )
-    print(f"wrote {OUT} ({OUT.stat().st_size} bytes) and {preview}")
-    del app
+    app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
+    RES.mkdir(parents=True, exist_ok=True)
+    images = [draw_icon(size) for size in SIZES]
+    write_ico(RES / "pack-parser.ico", images)
+    images[-1].save(str(RES / "pack-parser.png"))
+    draw_cover().save(str(RES / "pack-parser-cover.png"))
+    print("wrote", RES / "pack-parser.ico", RES / "pack-parser.png", RES / "pack-parser-cover.png")
 
 
 if __name__ == "__main__":

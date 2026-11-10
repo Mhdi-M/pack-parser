@@ -19,26 +19,54 @@ def cache_dir() -> Path:
     return base / "pack-parser"
 
 
+def repo_root() -> Path:
+    """Directory that holds the source tree, or the folder beside the exe."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def default_export_root() -> Path:
+    """Default destination for saved data (the repository folder).
+
+    Every save creates its own ``<pack>_<date>_<time>`` folder inside it, so
+    nothing is ever overwritten and the data sits next to the project.
+    ``PACK_PARSER_EXPORT_DIR`` overrides the location for shared machines.
+    """
+    override = os.environ.get("PACK_PARSER_EXPORT_DIR")
+    root = Path(override).expanduser() if override else repo_root() / "saved_data"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return root
+
+
+def ipc_discovery_path() -> Path:
+    """Where the running app advertises its IPC port to agents."""
+    return cache_dir() / "ipc.json"
+
+
+def guide_path() -> Path:
+    """Locate ``guide.txt`` in the source tree, beside the exe or in a build."""
+    candidates = [repo_root() / "guide.txt"]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "guide.txt")
+    candidates.append(Path(__file__).resolve().parent.parent / "guide.txt")
+    for path in candidates:
+        if path.exists():
+            return path
+    return candidates[0]
+
+
 def resource_path(name: str) -> Path:
     if getattr(sys, "frozen", False):
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "packparser"
     else:
         base = Path(__file__).resolve().parent
     return base / "resources" / name
-
-
-def guide_path() -> Path:
-    """Locate guide.txt in the source tree, beside the exe, or inside a build."""
-    if getattr(sys, "frozen", False):
-        bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-        candidates = [bundle / "guide.txt", Path(sys.executable).parent / "guide.txt"]
-    else:
-        root = Path(__file__).resolve().parent.parent
-        candidates = [root / "guide.txt", Path.cwd() / "guide.txt"]
-    for path in candidates:
-        if path.exists():
-            return path
-    return candidates[0]
 
 
 def app_icon():

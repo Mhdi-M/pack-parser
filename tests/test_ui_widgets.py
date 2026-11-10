@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,10 +14,8 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QPushButton
 
-    from packparser.paths import guide_path
     from packparser.ui.app import MainWindow
     from packparser.ui.note_panel import NotePanel
-    from packparser.ui.split_view import SplitView
     from packparser.ui.timeline import TimelineStrip
     from packparser.ui.widgets import (
         BusyOverlay,
@@ -31,10 +28,8 @@ except ImportError:  # pragma: no cover - optional dependency
     QApplication = None
     Qt = None
     QPushButton = None
-    guide_path = None
     MainWindow = None
     NotePanel = None
-    SplitView = None
     TimelineStrip = None
     BusyOverlay = None
     CollapsibleBox = None
@@ -143,32 +138,130 @@ class WidgetTests(unittest.TestCase):
         window.show()
         self.app.processEvents()
         window.news_panel.show_message(
-            "warning", "Test warning", "This must stay inside the News tab"
+            "warning", "Test warning", "This must stay inside the Logs tab"
         )
         self.assertEqual(1, window.news_panel.count())
-        self.assertEqual("News (1)", window.bottom.tabText(5))
+        index = window.bottom.indexOf(window.news_panel)
+        self.assertEqual("Logs (1)", window.bottom.tabText(index))
         window.bottom.setCurrentWidget(window.news_panel)
         self.app.processEvents()
-        self.assertEqual("News", window.bottom.tabText(5))
+        self.assertEqual("Logs", window.bottom.tabText(index))
         window.news_panel.clear_all()
         self.assertEqual(0, window.news_panel.count())
         window.close()
 
-    def test_guide_action_opens_the_bundled_text_file(self):
+    def test_app_api_documents_and_runs_every_method(self):
         window = MainWindow()
-        self.assertIsNotNone(window.act_guide)
-        guide = guide_path()
-        self.assertTrue(guide.exists(), guide)
-        with patch("packparser.ui.app.QDesktopServices.openUrl", return_value=True) as open_url:
-            window.open_guide()
-        self.assertTrue(open_url.called)
-        self.assertIn("guide.txt", str(open_url.call_args.args[0].toLocalFile()))
+        api = window.api
+        catalogue = api.call("help")
+        names = {entry["method"] for entry in catalogue}
+        for method in ("state", "app.open", "mf4.open", "sync.auto", "sync.status",
+                       "frame.set", "frame.synced", "view.show", "panel.show",
+                       "export.presets", "export.run", "export.status"):
+            self.assertIn(method, names)
+        self.assertTrue(all(entry["description"] for entry in catalogue))
+        state = api.call("state")
+        self.assertEqual("start", state["screen"])
+        self.assertIn("busy", state)
+        self.assertEqual("no-mf4", state["sync"]["state"])
+        with self.assertRaises(ValueError):
+            api.call("no.such.method")
+        with self.assertRaises(ValueError):
+            api.call("frame.objects")  # no pack open
+        presets = api.call("export.presets")
+        self.assertIn("review", [entry["id"] for entry in presets["presets"]])
+        window.close()
+
+    def test_guide_button_is_visible_and_opens_the_guide(self):
+        window = MainWindow()
+        self.assertTrue(hasattr(window, "act_guide"))
+        labels = [
+            action.text() for action in window.main_toolbar.actions()
+            if action.text()
+        ]
+        self.assertIn("Guide", labels)
+        menu_labels = []
+        for action in window.menuBar().actions():
+            if action.menu() is not None:
+                menu_labels.extend(a.text() for a in action.menu().actions())
+        self.assertIn("Guide", menu_labels)
+        window.show_guide()
+        self.app.processEvents()
+        self.assertIsNotNone(window.guide_dialog)
+        self.assertIn("PACK PARSER", window.guide_dialog.text.upper())
+        self.assertTrue(window.guide_dialog.contents.count() > 3)
+        window.guide_dialog.close()
+        window.close()
+
+    def test_camera_views_and_toolbars_menu_replace_the_corner_box(self):
+        window = MainWindow()
+        viewer = window.viewer
+        # Scene views across the top of the camera.
+        for page in (viewer.objects, viewer.bev, viewer.scene3d,
+                     viewer.overview, viewer.odometry):
+            self.assertIn(page, viewer.view_buttons)
+            self.assertTrue(
+                viewer.camera_views.isAncestorOf(viewer.view_buttons[page])
+            )
+        # The separate CAN/Message/Logs camera box is gone.
+        self.assertFalse(hasattr(viewer, "toolbar_bar"))
+        self.assertFalse(hasattr(viewer, "btn_logs"))
+        self.assertFalse(hasattr(viewer, "view_toolbar"))
+        # CAN and Message are checkable entries in the View menu.
+        toolbars_menu = next(
+            action.menu()
+            for action in window.menuBar().actions()
+            if action.text().replace("&", "") == "View"
+        )
+        for page in (viewer.can_panel, viewer.tree):
+            action = window._tab_actions[("viewer", page)]
+            self.assertTrue(action.isCheckable())
+            self.assertIn(action, toolbars_menu.actions())
+
+        window.stack.setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        can_action = window._tab_actions[("viewer", viewer.can_panel)]
+        can_action.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(viewer.view_pane.isVisible())
+        self.assertIs(viewer.tabs.currentWidget(), viewer.can_panel)
+        can_action.setChecked(False)
+        self.app.processEvents()
+        self.assertFalse(viewer.view_pane.isVisible())
+
+        # The taller scrubbing timeline is enforced by the viewer.
+        self.assertGreaterEqual(viewer.timeline.minimumHeight(), 120)
+
+        # The theme is one toggle in the toolbar, before the Guide.
+        actions = window.main_toolbar.actions()
+        self.assertLess(actions.index(window.act_theme), actions.index(window.act_guide))
+        before = window.theme_mode
+        window.toggle_theme()
+        self.assertNotEqual(before, window.theme_mode)
+        window.set_theme(before)
+
+        # No agent connection light anywhere: agents are optional.
+        self.assertFalse(hasattr(window, "ipc_light"))
+        self.assertFalse(hasattr(window, "ipc_light_top"))
+        # The sync chip reports the state of the pack/MF4 clocks.
+        self.assertIn("MF4", window.sync_chip.text())
+        # Save data stacks the data groups above the frame choice.
+        panel = window.export_panel
+        self.assertIs(panel.step1_box.parent(), panel.step2_box.parent())
+        layout = panel.step1_box.parent().layout()
+        self.assertLess(
+            layout.indexOf(panel.step1_box), layout.indexOf(panel.step2_box)
+        )
         window.close()
 
     def test_workbench_dock_moves_floats_and_minimizes(self):
         window = MainWindow()
         window.stack.setCurrentIndex(1)
         window.show()
+        self.app.processEvents()
+        # The Workbench is closed by default; open it like the toolbar does.
+        window._set_panel_visible("bottom", True)
         self.app.processEvents()
         self.assertTrue(window.bottom_dock.isVisible())
         window._move_bottom("left")
@@ -269,6 +362,9 @@ class WidgetTests(unittest.TestCase):
         window.stack.setCurrentIndex(1)
         window.show()
         self.app.processEvents()
+        # The Workbench is closed by default; open it like the toolbar does.
+        window._set_panel_visible("bottom", True)
+        self.app.processEvents()
         self.assertTrue(window.bottom.isVisible())
 
         window._set_panel_visible("bottom", False)
@@ -276,10 +372,21 @@ class WidgetTests(unittest.TestCase):
         self.assertFalse(window._panel_actions["bottom"].isChecked())
         window._set_panel_visible("bottom", True)
         self.assertTrue(window.bottom.isVisible())
+        self.assertEqual(
+            "RightDockWidgetArea",
+            window.dockWidgetArea(window.bottom_dock).name,
+        )
 
         window._minimize_bottom()
         self.app.processEvents()
-        self.assertLessEqual(window.bottom.maximumHeight(), 60)
+        area = window.dockWidgetArea(window.bottom_dock)
+        if area in (
+            Qt.DockWidgetArea.LeftDockWidgetArea,
+            Qt.DockWidgetArea.RightDockWidgetArea,
+        ):
+            self.assertLessEqual(window.bottom.maximumWidth(), 80)
+        else:
+            self.assertLessEqual(window.bottom.maximumHeight(), 60)
 
         window._maximize_panel("bottom")
         self.app.processEvents()
@@ -293,16 +400,21 @@ class WidgetTests(unittest.TestCase):
         self.assertGreater(window.bottom.maximumHeight(), 1000)
         self.assertEqual(170, window.bottom.minimumHeight())
 
-        window._set_tab_visible("bottom", 4, False)
-        self.assertFalse(window.bottom.tabBar().isTabVisible(4))
-        window._set_tab_visible("bottom", 4, True)
-        self.assertTrue(window.bottom.tabBar().isTabVisible(4))
+        window._set_tab_visible("bottom", 2, False)
+        self.assertFalse(window.bottom.tabBar().isTabVisible(2))
+        window._set_tab_visible("bottom", 2, True)
+        self.assertTrue(window.bottom.tabBar().isTabVisible(2))
         window.close()
 
     def test_sections_are_real_docks_and_can_move_anywhere(self):
         window = MainWindow()
         window.stack.setCurrentIndex(1)
         window.show()
+        self.app.processEvents()
+        self.assertFalse(window.left_dock.isVisible())
+        self.assertFalse(window.agent_dock.isVisible())
+        window._set_panel_visible("left", True)
+        window._set_panel_visible("agent", True)
         self.app.processEvents()
         self.assertTrue(window.left_dock.isVisible())
         self.assertTrue(window.agent_dock.isVisible())
@@ -338,20 +450,6 @@ class WidgetTests(unittest.TestCase):
         )
         window.close()
 
-    def test_split_view_supports_any_pane_arrangement(self):
-        view = SplitView()
-        view.set_pages("camera", "plots")
-        view.set_orientation("vertical")
-        self.assertEqual(Qt.Orientation.Vertical, view.orientation())
-        self.assertEqual("vertical", view.orientation_combo.currentData())
-        view.move_pane(0, "bottom")
-        self.assertEqual("plots", view.panes[0].page())
-        self.assertEqual("camera", view.panes[1].page())
-        view.move_pane(1, "left")
-        self.assertEqual(Qt.Orientation.Horizontal, view.orientation())
-        self.assertEqual("camera", view.panes[0].page())
-        self.assertEqual("plots", view.panes[1].page())
-
     def test_narrow_labels_elide_and_controls_move_to_overflow(self):
         label = ElidingLabel("a very long section title that cannot fit")
         label.resize(70, 26)
@@ -377,19 +475,26 @@ class WidgetTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(bar.hidden_widgets())
 
-    def test_start_screen_hides_docks_and_viewer_restores_them(self):
+    def test_start_screen_hides_docks_and_viewer_keeps_only_the_workbench(self):
         window = MainWindow()
         window.show()
         self.app.processEvents()
         self.assertFalse(window.left_dock.isVisible())
         self.assertFalse(window.agent_dock.isVisible())
+        self.assertFalse(window.mf4_dock.isVisible())
         self.assertFalse(window.bottom_dock.isVisible())
 
         window.stack.setCurrentIndex(1)
         self.app.processEvents()
-        self.assertTrue(window.left_dock.isVisible())
-        self.assertTrue(window.agent_dock.isVisible())
+        # Default view: camera + timeline only; every panel opens on demand.
+        self.assertFalse(window.left_dock.isVisible())
+        self.assertFalse(window.agent_dock.isVisible())
+        self.assertFalse(window.mf4_dock.isVisible())
+        self.assertFalse(window.bottom_dock.isVisible())
+        window.open_save_data()
+        self.app.processEvents()
         self.assertTrue(window.bottom_dock.isVisible())
+        self.assertIs(window.bottom.currentWidget(), window.export_panel)
 
         # A panel hidden by the user stays hidden when coming back from the
         # start screen; the start screen itself must not overwrite that choice.
@@ -399,7 +504,7 @@ class WidgetTests(unittest.TestCase):
         window.stack.setCurrentIndex(1)
         self.app.processEvents()
         self.assertFalse(window.bottom_dock.isVisible())
-        self.assertTrue(window.left_dock.isVisible())
+        self.assertFalse(window.left_dock.isVisible())
         window.close()
 
     def test_every_tab_strip_can_reorder_without_losing_buttons(self):

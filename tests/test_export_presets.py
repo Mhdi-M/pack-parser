@@ -19,6 +19,20 @@ class ExportPresetTests(unittest.TestCase):
         self.assertEqual(["objects"], preset_channels("objects"))
         self.assertEqual([], preset_channels("custom"))
 
+    def test_new_presets_include_sync_and_summary(self):
+        from packparser.export import CHANNELS, preset_info
+
+        for group in ("synced", "summary", "mdf"):
+            self.assertIn(group, CHANNELS)
+        self.assertIn("synced", preset_channels("review"))
+        self.assertIn("summary", preset_channels("analysis"))
+        self.assertIn("mdf", preset_channels("asammdf"))
+        complete = set(preset_channels("complete"))
+        self.assertTrue({"camera", "synced", "summary", "mdf"} <= complete)
+        ids = [entry["id"] for entry in preset_info()]
+        self.assertEqual("custom", ids[0])
+        self.assertTrue(all(entry["description"] for entry in preset_info()))
+
     def test_size_estimate_samples_without_writing(self):
         image = SimpleNamespace(length=1000)
         message = SimpleNamespace(length=500)

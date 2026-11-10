@@ -114,5 +114,36 @@ class DataQualityTests(unittest.TestCase):
         self.assertAlmostEqual(500.0, v, places=6)
 
 
+class OdometryGearTests(unittest.TestCase):
+    """The lever position (Odometry.gear) decides the direction, not the sign."""
+
+    def _ego(self, speed, gear):
+        from unittest.mock import patch
+
+        from packparser import channels
+
+        sample = channels.ChannelSample("odometry", b"x") if hasattr(channels, "ChannelSample") else None
+        with patch.object(channels, "decode_payload",
+                          lambda name, payload, *a: {"speed": speed, "gear": gear}):
+            return channels.ego_from_channels({"odometry": sample})
+
+    def test_negative_speed_in_drive_is_forward(self):
+        ego = self._ego(-2.95, 4)  # GEAR_POSITION_DRIVE
+        self.assertEqual("D", ego["gear"])
+        self.assertEqual("forward", ego["direction"])
+        self.assertAlmostEqual(2.95 * 3.6, ego["speed_kph"], places=3)
+        self.assertTrue(ego["sign_corrected"])
+
+    def test_reverse_gear_is_reverse(self):
+        ego = self._ego(1.5, 2)  # GEAR_POSITION_REVERSE
+        self.assertEqual("R", ego["gear"])
+        self.assertLess(ego["speed_kph"], 0)
+
+    def test_missing_gear_falls_back_to_the_sign(self):
+        ego = self._ego(-1.0, None)
+        self.assertEqual("R", ego["gear"])
+        self.assertEqual("speed sign", ego["gear_source"])
+
+
 if __name__ == "__main__":
     unittest.main()

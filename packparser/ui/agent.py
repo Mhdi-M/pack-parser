@@ -299,7 +299,7 @@ You can drive the app, and you must do it yourself instead of describing the cli
   (for example “the closest distance in this pack is 4.19 m, frame 270”).
 - find_frames returns every match with the measured value and frame time; then use
   goto_frame(index=…). It also accepts event=… and where={…}.
-- app_action: camera/can/objects/bev/3d/signals/message/pack/odometry/split, play, pause, toggle_play,
+- app_action: camera/can/objects/bev/3d/signals/message/pack/odometry, play, pause, toggle_play,
   select_object/hide_object/show_object with value=<uid from objects_at>,
   show_all_boxes, hide_all_boxes, home, open_export, open_events, open_explain,
   open_code, load_mf4,
@@ -735,7 +735,7 @@ TOOLS = [
                         "type": "string",
                         "enum": [
                             "camera", "objects", "bev", "3d", "signals", "message", "pack",
-                            "odometry", "split",
+                            "odometry",
                             "left_channels", "left_frames", "left_mf4",
                             "play", "pause", "toggle_play", "select_object",
                             "clear_selection", "hide_object", "show_object",
@@ -1704,12 +1704,13 @@ class AgentContext:
                         "frame": self.current_frame,
                         "events": len(windows[kind]),
                     })
-                fps = pack.fps() or 25.0
+                from ..align import frame_at_time
+
                 frames = [
-                    int(round((event.start - self.offset) * fps))
+                    frame_at_time(pack, event.start - self.offset)
                     for event in windows[kind]
                 ]
-                frames = [f for f in frames if 0 <= f < len(pack.frames)]
+                frames = [f for f in frames if f is not None]
                 if not frames:
                     return f"no {kind} event maps into this pack"
                 self.current_frame = frames[0]
@@ -2646,9 +2647,9 @@ class AgentPanel(QWidget):
 
         self.input = QPlainTextEdit()
         self.input.setPlaceholderText(
-            "Ask anything: the pack, the MF4, or “go to the frame where AEB activates”…  (Ctrl+Enter)"
+            "Ask anything about the pack or the MF4…  (Enter sends, Shift+Enter adds a line)"
         )
-        self.input.setFixedHeight(64)
+        self.input.setFixedHeight(58)
         self.input.installEventFilter(self)
 
         self.btn_send = QPushButton("Send")
@@ -2690,9 +2691,9 @@ class AgentPanel(QWidget):
 
     def eventFilter(self, obj, event):  # noqa: N802
         if obj is self.input and event.type() == event.Type.KeyPress:
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
-                event.modifiers() & Qt.KeyboardModifier.ControlModifier
-            ):
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    return False  # Shift+Enter inserts a new line
                 self.send()
                 return True
         return super().eventFilter(obj, event)

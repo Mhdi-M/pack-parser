@@ -10,11 +10,14 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
-        ("packparser/resources/pack-parser.ico", "packparser/resources"),
-        ("packparser/schemas/schema.json", "packparser/schemas"),
         ("guide.txt", "."),
+        ("packparser/resources/pack-parser.ico", "packparser/resources"),
+        ("packparser/resources/pack-parser.png", "packparser/resources"),
+        ("packparser/resources/pack-parser-cover.png", "packparser/resources"),
+        ("packparser/resources/guide", "packparser/resources/guide"),
+        ("packparser/schemas/schema.json", "packparser/schemas"),
     ],
-    hiddenimports=[],
+    hiddenimports=["packparser.sync", "packparser.export_extras", "packparser.kpi", "packparser.event_extract", "packparser.ui.app_api", "packparser.ui.analysis_panel", "packparser.ui.guide_content"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[

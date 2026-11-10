@@ -33,7 +33,16 @@ CHANNELS: dict[str, str] = {
     "mf4_signals": "Every MF4 signal sample in the pack window (CSV)",
     "mf4_geometry": "MF4 objects and lanes at each frame time (CSV)",
     "mf4_events": "Detected MF4 AEB / FCW / LDW windows (CSV)",
+    "synced": "Synchronised pack + MF4 timeline, one row per frame (CSV)",
+    "summary": "Recording summary: validity, sync quality, events (JSON + Markdown)",
+    "mdf": "Pack signals as an MF4 file on the MF4 time base, for asammdf",
 }
+
+#: Groups written by default when the caller does not choose (API/CLI).
+DEFAULT_CHANNELS = (
+    "camera", "messages", "objects", "lanes", "ego", "channels", "events",
+    "plots", "raw",
+)
 
 #: Directory names inside the chosen export folder.
 DIRS = {
@@ -49,9 +58,14 @@ DIRS = {
     "mf4_signals": "mf4_signals",
     "mf4_geometry": "mf4_geometry",
     "mf4_events": "mf4_events",
+    "synced": "synced",
+    "summary": "summary",
+    "mdf": "mdf",
 }
 
-FRAME_FIELDS = ["frame", "time_s", "offset", "tag"]
+FRAME_FIELDS = [
+    "frame", "time_s", "offset", "tag", "camera", "message", "channels", "raw",
+]
 
 OBJECT_FIELDS = [
     "frame", "time_s", "channel", "object_id", "uid", "class", "label",
@@ -91,30 +105,76 @@ EXPORT_PRESETS: tuple[dict, ...] = (
     {
         "id": "custom",
         "label": "Custom selection",
+        "description": "Tick exactly the groups you need.",
         "channels": (),
     },
     {
         "id": "review",
         "label": "Review bundle",
+        "description": "Images, objects, lanes, ego, events, synced timeline and "
+                       "summary: everything needed to review a test run.",
         "channels": (
             "camera", "objects", "lanes", "ego", "events", "plots",
-            "mf4_geometry", "mf4_events",
+            "synced", "summary", "mf4_geometry", "mf4_events",
         ),
+    },
+    {
+        "id": "analysis",
+        "label": "Analysis tables (CSV)",
+        "description": "Every per-frame table plus the synced timeline and "
+                       "summary; no images.",
+        "channels": (
+            "objects", "lanes", "ego", "events", "plots", "synced", "summary",
+            "mf4_events",
+        ),
+    },
+    {
+        "id": "asammdf",
+        "label": "asammdf (MF4 file)",
+        "description": "Pack signals as an MF4 file on the MF4 time base, with "
+                       "the synced timeline and summary.",
+        "channels": ("mdf", "synced", "summary", "mf4_events"),
     },
     {
         "id": "mf4",
         "label": "MF4 bundle",
+        "description": "Pack tables with every MF4 signal sample in the pack window.",
         "channels": (
-            "objects", "lanes", "ego", "events", "plots",
+            "objects", "lanes", "ego", "events", "plots", "synced", "summary",
+            "mf4_signals", "mf4_geometry", "mf4_events",
+        ),
+    },
+    {
+        "id": "complete",
+        "label": "Complete archive",
+        "description": "Everything readable: images, messages, decoded channels, "
+                       "all tables, MF4 data, MDF file and summary.",
+        "channels": (
+            "camera", "messages", "objects", "lanes", "ego", "channels",
+            "events", "plots", "synced", "summary", "mdf",
             "mf4_signals", "mf4_geometry", "mf4_events",
         ),
     },
     {
         "id": "objects",
         "label": "Objects only",
+        "description": "Only the object table.",
         "channels": ("objects",),
     },
 )
+
+
+def preset_info() -> list[dict]:
+    """Presets with label, description and groups (for UIs and agents)."""
+    return [
+        {
+            "id": entry["id"],
+            "label": entry["label"],
+            "description": entry.get("description", ""),
+            "channels": list(entry["channels"]),
+        }
+        for entry in EXPORT_PRESETS
+    ]
 
 
 def available_channels() -> list[dict]:
@@ -198,6 +258,12 @@ def estimate_export_size(
 
     if "mf4_events" in selected:
         groups["mf4_events"] = 16 * 1024
+    if "synced" in selected:
+        groups["synced"] = int(frame_count * 210.0)
+    if "summary" in selected:
+        groups["summary"] = 24 * 1024
+    if "mdf" in selected:
+        groups["mdf"] = int(frame_count * 16 * 8 + 64 * 1024)
 
     if mf4 is not None and "mf4_geometry" in selected and abs_times:
         valid = [t for t in abs_times if t is not None]
@@ -253,7 +319,9 @@ def _select_frames(pack: Pack, frames) -> list[int]:
     ):
         start, stop = frames
         return list(range(max(0, start), min(len(pack.frames), stop)))
-    return [int(x) for x in frames if 0 <= int(x) < len(pack.frames)]
+    # Explicit lists are sorted and de-duplicated so every CSV is in frame
+    # order, no matter which order the caller asked for.
+    return sorted({int(x) for x in frames if 0 <= int(x) < len(pack.frames)})
 
 
 def _num(value, digits: int = 6):
@@ -264,6 +332,17 @@ def _num(value, digits: int = 6):
     if number != number or number in (float("inf"), float("-inf")):
         return ""
     return round(number, digits)
+
+
+def _time(value):
+    """Fixed six-decimal seconds so time columns line up in every CSV."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if number != number or number in (float("inf"), float("-inf")):
+        return ""
+    return f"{number:.6f}"
 
 
 def _scalar(value):
@@ -310,6 +389,211 @@ def _add_file(out: Path, written: dict, path: Path) -> None:
     written["bytes"] += path.stat().st_size if path.exists() else 0
 
 
+#: Human wording for every column the exporter writes.  The README and the
+#: manifest both use it, so a column can never be renamed in one place only.
+COLUMN_HELP: dict[str, tuple[str, str]] = {
+    "frame": ("0-based frame number in the pack", ""),
+    "time_s": ("Pack time from the first frame", "s"),
+    "offset": ("Byte offset of the frame record in the .pack", "bytes"),
+    "tag": ("Pack record tag (image tag for the frame)", ""),
+    "channel": ("Pack channel that produced the object", ""),
+    "object_id": ("Object id inside its channel", ""),
+    "uid": ("Stable object uid used for tracking", ""),
+    "class": ("Object class id", ""),
+    "label": ("Object class name", ""),
+    "type_id": ("Raw detector type id", ""),
+    "type_name": ("Raw detector type name", ""),
+    "confidence": ("Detector confidence 0..1", ""),
+    "x_m": ("Longitudinal position (forward positive)", "m"),
+    "y_m": ("Lateral position (left positive)", "m"),
+    "distance_m": ("Range from the camera/ego origin", "m"),
+    "length_m": ("Object length", "m"),
+    "width_m": ("Object width", "m"),
+    "height_m": ("Object height", "m"),
+    "heading_rad": ("Object heading", "rad"),
+    "speed_mps": ("Object or ego speed", "m/s"),
+    "speed_kph": ("Object or ego speed", "km/h"),
+    "pixel_x": ("Bounding-box left in camera pixels", "px"),
+    "pixel_y": ("Bounding-box top in camera pixels", "px"),
+    "pixel_w": ("Bounding-box width in camera pixels", "px"),
+    "pixel_h": ("Bounding-box height in camera pixels", "px"),
+    "lane_index": ("0-based lane order in this frame", ""),
+    "id": ("Lane id reported by the pack", ""),
+    "side": ("Lane side (left/right/centre)", ""),
+    "point_index": ("0-based point order along the lane", ""),
+    "speed_abs_mps": ("Unsigned ego speed", "m/s"),
+    "speed_abs_kph": ("Unsigned ego speed", "km/h"),
+    "gear": ("Gear: R, D or N", ""),
+    "direction": ("Ego direction reported by the pack", ""),
+    "yaw": ("Ego yaw", "rad"),
+    "yaw_rate": ("Ego yaw rate", "rad/s"),
+    "ax_mps2": ("Longitudinal acceleration", "m/s^2"),
+    "ay_mps2": ("Lateral acceleration", "m/s^2"),
+    "AEB": ("Automatic emergency braking flag (0/1)", ""),
+    "FCW": ("Forward collision warning flag (0/1)", ""),
+    "LDW": ("Lane departure warning flag (0/1)", ""),
+    "active": ("Active pack events joined with '|' (or count in plots.csv)", ""),
+    "objects": ("Number of objects in the frame", "count"),
+    "lanes": ("Number of lane boundaries in the frame", "count"),
+    "mf4_time_s": ("MF4 time = pack time + offset_s", "s"),
+    "frame_time_s": ("Pack time of the nearest frame for this sample", "s"),
+    "kind": ("Row kind: object, lane or event kind", ""),
+    "point_x_m": ("Lane point longitudinal position", "m"),
+    "point_y_m": ("Lane point lateral position", "m"),
+    "signal": ("MF4 channel name", ""),
+    "value": ("MF4 sample value", ""),
+    "unit": ("MF4 channel unit", ""),
+    "source": ("Signal that produced the event window", ""),
+    "start_s": ("Event window start (MF4 time)", "s"),
+    "end_s": ("Event window end (MF4 time)", "s"),
+    "duration_s": ("Event window duration", "s"),
+    "peak": ("Peak signal value in the window", ""),
+    "samples": ("Samples inside the window", "count"),
+    "frame_start": ("First pack frame inside the window", ""),
+    "frame_end": ("Last pack frame inside the window", ""),
+    "camera": ("JPEG filename under camera/", ""),
+    "message": ("JSON filename under messages/", ""),
+    "channels": ("JSON filename under channels/", ""),
+    "raw": ("BIN filename under raw/", ""),
+}
+
+#: Which fields each exported CSV contains, in file order.
+CSV_FIELDS = {
+    "index": FRAME_FIELDS,
+    "objects": OBJECT_FIELDS,
+    "lanes": LANE_FIELDS,
+    "ego": EGO_FIELDS,
+    "events": EVENT_FIELDS,
+    "plots": PLOT_FIELDS,
+    "mf4_geometry": MF4_GEOMETRY_FIELDS,
+    "mf4_events": MF4_EVENT_FIELDS,
+    "mf4_signals": ["frame", "frame_time_s", "time_s", "signal", "value", "unit"],
+}
+
+
+def _sync_record(sync: dict | None, offset: float, has_mf4: bool) -> dict:
+    """The parts of a sync result worth keeping next to the data."""
+    if not has_mf4:
+        return {"method": "none (no MF4)", "quality": None}
+    sync = dict(sync or {})
+    keep = (
+        "ok", "offset", "method", "quality", "confidence", "speed_rmse_kph",
+        "sharpness", "overlap_s", "coverage", "prior", "prior_delta_s",
+        "warnings", "reason", "mismatch", "mf4_signal",
+    )
+    record = {key: sync.get(key) for key in keep if key in sync}
+    record.setdefault("method", "manual offset")
+    if "offset" in sync:
+        try:
+            change = float(offset) - float(sync["offset"])
+        except (TypeError, ValueError):
+            change = 0.0
+        if abs(change) > 0.005:
+            record["manual_change_s"] = round(change, 3)
+    record["applied_offset_s"] = float(offset)
+    return json.loads(json.dumps(record, default=str))
+
+
+def _write_readme(
+    out: Path, manifest: dict, selected: list[str], index_written: bool = True
+) -> Path:
+    """Write a plain-English README that documents every exported column."""
+    lines = [
+        "# Saved pack data" + (f": {manifest['label']}" if manifest.get("label") else ""),
+        "",
+        f"Created: {manifest['created']}",
+        f"Pack: `{manifest['pack']}`",
+        f"MF4: `{manifest['mf4']}`" if manifest["mf4"] else "MF4: none",
+        f"Pack/MF4 clock offset: {manifest['offset_s']:+.6f} s "
+        "(MF4 time = pack time + offset)",
+        f"Frames exported: {manifest['exported_frames']}",
+        "",
+    ]
+    sync = manifest.get("sync") or {}
+    if manifest.get("mf4"):
+        lines += [
+            "## Synchronisation",
+            "",
+            f"- Method: {sync.get('method') or 'manual offset'}",
+            f"- Quality: {sync.get('quality') or 'not measured'}"
+            + (f" (confidence {sync.get('confidence')})"
+               if sync.get("confidence") is not None else ""),
+        ]
+        if sync.get("speed_rmse_kph") is not None:
+            lines.append(
+                f"- Speed residual after sync: {sync['speed_rmse_kph']} km/h "
+                f"(sharpness {sync.get('sharpness')})"
+            )
+        if sync.get("manual_change_s"):
+            lines.append(
+                f"- The offset was moved by hand by {sync['manual_change_s']:+.3f} s "
+                "after the automatic sync."
+            )
+        for warning in sync.get("warnings") or []:
+            lines.append(f"- Warning: {warning}")
+        lines.append("")
+    lines += [
+        "All times are seconds. Empty cells mean the value was not present in "
+        "the recording. Files are UTF-8, comma separated, with a header row.",
+        "",
+        "## Groups",
+        "",
+        "| Group | Folder | Meaning |",
+        "| --- | --- | --- |",
+    ]
+    for key in selected:
+        lines.append(f"| {key} | `{DIRS.get(key, '-')}/` | {CHANNELS.get(key, key)} |")
+    lines.append("")
+    lines.append("## Columns")
+    if "synced" in selected:
+        from .export_extras import SYNCED_COLUMNS
+
+        lines += ["", "### `synced/synced_timeline.csv`", "",
+                  "| Column | Meaning | Unit |", "| --- | --- | --- |"]
+        for field, meaning, unit in SYNCED_COLUMNS:
+            lines.append(f"| `{field}` | {meaning} | {unit} |")
+    for key, fields in CSV_FIELDS.items():
+        if key == "index":
+            if not index_written:
+                continue
+            path = "index.csv"
+        elif key not in selected:
+            continue
+        elif key == "mf4_signals" and not manifest["mf4"]:
+            continue
+        else:
+            path = f"{DIRS[key]}/{key}.csv"
+        lines.append("")
+        lines.append(f"### `{path}`")
+        lines.append("")
+        lines.append("| Column | Meaning | Unit |")
+        lines.append("| --- | --- | --- |")
+        for field in fields:
+            meaning, unit = COLUMN_HELP.get(field, ("", ""))
+            lines.append(f"| `{field}` | {meaning} | {unit} |")
+    lines.extend(
+        [
+            "",
+            "## Reading the data",
+            "",
+            "- Sort by `frame`; rows inside a frame keep the order reported by the pack.",
+            "- `index.csv` is one row per exported frame and links the per-frame files.",
+            "- `objects` is deduplicated (a full 3D box wins over a rear-only box).",
+            "- `plots.csv` is the compact per-frame timeline used by the viewer.",
+            "- `mf4_signals.csv` is long format: one row per sample, nearest pack frame.",
+            "- `mf4_events.csv` uses MF4 time; `frame_start`/`frame_end` map it back to frames.",
+            "- `synced/synced_timeline.csv` joins pack and MF4 per frame on both clocks.",
+            "- `summary/recording_summary.md` explains validity, sync quality and events.",
+            "- `mdf/*.mf4` opens in asammdf next to the original MF4 (same time base).",
+            "- `manifest.json` repeats the selection, offset, sync evidence and every written file.",
+            "",
+        ]
+    )
+    path = out / "README.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
 def export(
     pack: Pack,
     out_dir: str | Path,
@@ -321,6 +605,9 @@ def export(
     offset: float = 0.0,
     progress=None,
     cancelled=None,
+    sync: dict | None = None,
+    label: str = "",
+    context: dict | None = None,
 ) -> dict:
     """Write the selected data to ``out_dir`` and return the manifest.
 
@@ -330,8 +617,7 @@ def export(
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    default_channels = [key for key in CHANNELS if not key.startswith("mf4_")]
-    selected = [c for c in (channels or default_channels) if c in CHANNELS]
+    selected = [c for c in (channels or DEFAULT_CHANNELS) if c in CHANNELS]
     if not selected:
         raise ValueError(f"no known channel in {channels!r}; pick from {list(CHANNELS)}")
     if any(c.startswith("mf4_") for c in selected) and mf4 is None:
@@ -350,7 +636,12 @@ def export(
     has_mf4 = mf4 is not None
     mf4_signals = has_mf4 and "mf4_signals" in selected
     signal_names = list(mf4.signal_names()) if mf4_signals else []
-    total_work = len(frame_ids) + len(signal_names) + (1 if has_mf4 and "mf4_events" in selected else 0)
+    extra_groups = [key for key in ("synced", "summary", "mdf") if key in selected]
+    total_work = (
+        len(frame_ids) + len(signal_names)
+        + (1 if has_mf4 and "mf4_events" in selected else 0)
+        + len(extra_groups)
+    )
     done_work = 0
 
     def tick() -> None:
@@ -409,7 +700,7 @@ def export(
             t = (abs_t - offset) if abs_t is not None else None
             row = {
                 "frame": index,
-                "time_s": _num(t, 6),
+                "time_s": _time(t),
                 "offset": frame.offset,
                 "tag": frame.tag,
             }
@@ -464,7 +755,7 @@ def export(
                     size = box.pixel_size
                     rect = box.rect or (None, None, None, None)
                     writer.writerow({
-                        "frame": index, "time_s": _num(t, 6),
+                        "frame": index, "time_s": _time(t),
                         "channel": box.channel, "object_id": box.object_id,
                         "uid": box.uid, "class": box.cls, "label": box.label,
                         "type_id": box.type_id, "type_name": box.type_name,
@@ -486,7 +777,7 @@ def export(
                 for lane_index, lane in enumerate(lanes):
                     for point_index, (x, y) in enumerate(lane.get("points") or []):
                         writer.writerow({
-                            "frame": index, "time_s": _num(t, 6),
+                            "frame": index, "time_s": _time(t),
                             "lane_index": lane_index,
                             "id": lane.get("id", ""),
                             "side": lane.get("side", ""),
@@ -497,7 +788,7 @@ def export(
                         })
             if write_csv and "ego" in dirs:
                 writers["ego"].writerow({
-                    "frame": index, "time_s": _num(t, 6),
+                    "frame": index, "time_s": _time(t),
                     "speed_mps": _num(ego.get("speed_mps"), 4),
                     "speed_kph": _num(ego.get("speed_kph"), 3),
                     "speed_abs_mps": _num(ego.get("speed_abs_mps"), 4),
@@ -513,7 +804,7 @@ def export(
             if write_csv and "events" in dirs:
                 names = [name for name, value in active.items() if value]
                 writers["events"].writerow({
-                    "frame": index, "time_s": _num(t, 6),
+                    "frame": index, "time_s": _time(t),
                     "AEB": int(bool(active.get("AEB"))),
                     "FCW": int(bool(active.get("FCW"))),
                     "LDW": int(bool(active.get("LDW"))),
@@ -521,7 +812,7 @@ def export(
                 })
             if write_csv and "plots" in dirs:
                 writers["plots"].writerow({
-                    "frame": index, "time_s": _num(t, 6),
+                    "frame": index, "time_s": _time(t),
                     "speed_abs_kph": _num(ego.get("speed_abs_kph"), 3),
                     "gear": ego.get("gear", ""),
                     "objects": len(objects), "lanes": len(lanes),
@@ -534,8 +825,8 @@ def export(
                 writer = writers["mf4_geometry"]
                 for box in mf4.objects_at(abs_t):
                     writer.writerow({
-                        "frame": index, "time_s": _num(t, 6),
-                        "mf4_time_s": _num(abs_t, 6), "kind": "object",
+                        "frame": index, "time_s": _time(t),
+                        "mf4_time_s": _time(abs_t), "kind": "object",
                         "object_id": box.object_id, "class": box.cls,
                         "label": box.label,
                         "length_m": _num(box.length, 4),
@@ -548,8 +839,8 @@ def export(
                 for lane in mf4.lanes_at(abs_t):
                     for point_index, (x, y) in enumerate(lane.get("points") or []):
                         writer.writerow({
-                            "frame": index, "time_s": _num(t, 6),
-                            "mf4_time_s": _num(abs_t, 6), "kind": "lane",
+                            "frame": index, "time_s": _time(t),
+                            "mf4_time_s": _time(abs_t), "kind": "lane",
                             "side": lane.get("side", ""),
                             "confidence": _num(lane.get("confidence"), 3),
                             "point_index": point_index,
@@ -679,19 +970,68 @@ def export(
     for path in csv_paths:
         _add_file(out, written, path)
 
+    extras: dict = {}
+    if extra_groups and not was_cancelled:
+        from . import export_extras as extra
+
+        table = extra.collect_frame_table(
+            pack, frame_ids, offset, mf4 if has_mf4 else None,
+            cancelled=stop_requested,
+        )
+        if "synced" in selected and not stop_requested():
+            path = extra.write_synced_csv(dirs["synced"] / "synced_timeline.csv", table)
+            _add_file(out, written, path)
+            tick()
+        if "mdf" in selected and not stop_requested():
+            stem = "".join(
+                ch if ch.isalnum() or ch in "-_." else "_" for ch in Path(pack.path).stem
+            )
+            target = dirs["mdf"] / f"{stem}_pack_signals.mf4"
+            try:
+                extras["mdf"] = extra.write_pack_mdf(
+                    target, table, mf4=mf4 if has_mf4 else None,
+                    offset=offset, sync=sync, pack_path=str(pack.path),
+                )
+                _add_file(out, written, target)
+            except Exception as exc:  # noqa: BLE001 - report, keep the export
+                extras["mdf"] = {"error": f"{type(exc).__name__}: {exc}"}
+            tick()
+        if "summary" in selected and not stop_requested():
+            summary = extra.build_summary(
+                pack, mf4 if has_mf4 else None, offset, sync, frame_ids,
+                context=context, rows=table,
+            )
+            extras["summary"] = {
+                "validation_ok": (summary.get("validation") or {}).get("ok"),
+                "agreement": summary.get("agreement"),
+            }
+            for path in extra.write_summary(dirs["summary"], summary):
+                _add_file(out, written, path)
+            tick()
+        was_cancelled = was_cancelled or stop_requested()
+
     if was_cancelled:
         written["cancelled"] = True
     manifest = {
+        "format": "pack-parser-export/2",
+        "label": str(label or ""),
         "pack": str(pack.path),
-        "pack_size": pack.data.size,
+        "pack_size": getattr(getattr(pack, "data", None), "size", None),
         "mf4": str(mf4.path) if has_mf4 else None,
         "offset_s": offset,
+        "sync": _sync_record(sync, offset, has_mf4),
+        "context": context or {},
+        "extras": extras,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "channels": selected,
         "frame_count": len(pack.frames),
         "exported_frame_ids": frame_ids,
         "exported_frames": len(frame_ids),
         "written": written,
+        "column_help": {
+            field: {"meaning": meaning, "unit": unit}
+            for field, (meaning, unit) in COLUMN_HELP.items()
+        },
         "notes": [
             "camera: exact JPEG bytes as stored in the pack",
             "objects: deduplicated valid boxes (VehicleFull preferred over VehicleRear)",
@@ -701,11 +1041,17 @@ def export(
             "mf4_signals: every sample in the pack time window, long format",
             "mf4_geometry: fusion objects and lane points at each frame time",
             "frame time = pack time; mf4 time = pack time + offset_s",
+            "synced: pack and MF4 values per frame on both clocks plus wall clock",
+            "summary: validation, data-quality warnings, sync evidence and events",
+            "mdf: pack signals in an MF4 file on the MF4 time base (asammdf)",
+            "all CSV files are sorted by frame; time columns use 6 decimals",
+            "README.md documents every file and column in plain English",
             "cancelled: true means the export stopped at the written frame count",
         ],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
+    index_written = False
     if write_csv:
         path = out / "index.csv"
         with open(path, "w", newline="", encoding="utf-8") as fh:
@@ -719,10 +1065,15 @@ def export(
             for row in rows:
                 writer.writerow(row)
         _add_file(out, written, path)
-        # The index is written after the manifest so include its size there too.
-        manifest["written"] = written
-        (out / "manifest.json").write_text(
-            json.dumps(manifest, indent=2), encoding="utf-8"
-        )
+        index_written = True
+
+    readme = _write_readme(out, manifest, selected, index_written=index_written)
+    _add_file(out, written, readme)
+    # The README and index are written after the manifest so include their
+    # sizes there too.
+    manifest["written"] = written
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
 
     return manifest

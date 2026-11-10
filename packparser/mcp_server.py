@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -19,7 +20,7 @@ from .mf4 import MdfRecording
 from .pack import Pack, open_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "pack-parser", "version": "0.9.0"}
+SERVER_INFO = {"name": "pack-parser", "version": "0.10.4"}
 
 
 TOOLS = [
@@ -467,6 +468,65 @@ TOOLS = [
             "required": ["kind", "start", "end", "reviewed"],
         },
     },
+    {
+        "name": "app_help",
+        "description": "List every method of the running Pack Parser desktop app "
+                       "(read and action methods) with parameters. Use app_call to "
+                       "invoke one. The app must be running.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "app_call",
+        "description": "Call any method of the running desktop app, e.g. "
+                       "app.open {path}, mf4.open {path}, sync.auto, sync.status, "
+                       "frame.set {frame}, frame.synced, view.show {view}, "
+                       "panel.show {panel}, export.run {preset, frames, label}, "
+                       "export.status. Loads and saves are asynchronous: poll "
+                       "state.busy / export.status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string"},
+                "params": {"type": "object", "default": {}},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "app_state",
+        "description": "Live state of the running Pack Parser desktop app: open "
+                       "pack/MF4, frame and times, sync quality, view, panels, "
+                       "playback, busy flags and the last save.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "app_query",
+        "description": "Alias of app_call kept for older agents (read methods such "
+                       "as pack.summary, frame.objects, mf4.values, sync.status).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string"},
+                "params": {"type": "object", "default": {}},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "app_action",
+        "description": "Agent-panel actions by name (camera, objects, bev, 3d, can, "
+                       "message, pack, odometry, signals, plots, compare, join, "
+                       "events, explain, goto_frame, play, pause, open, load_mf4, "
+                       "save_data, auto_align). Prefer app_call for new agents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string"},
+                "value": {},
+            },
+            "required": ["action"],
+        },
+    },
 ]
 
 
@@ -496,7 +556,43 @@ class PackServer:
 
     # -- tools --------------------------------------------------------------
 
+    def _ipc_call(self, method: str, params: dict | None = None):
+        """Call the live desktop app (this PC, or a remote one via env vars)."""
+        from .ipc import request
+
+        try:
+            port = os.environ.get("PACK_PARSER_IPC_PORT")
+            return request(
+                method, params or {},
+                port=int(port) if port and os.environ.get("PACK_PARSER_IPC_CLIENT_HOST") else None,
+                timeout=30,
+            )
+        except ConnectionError as exc:
+            raise RuntimeError(
+                "the Pack Parser desktop app is not running or not reachable; "
+                f"start it first ({exc})"
+            ) from exc
+
     def call_tool(self, name: str, args: dict) -> dict:
+        if name == "app_help":
+            return self._text(self._ipc_call("help"))
+        if name == "app_call":
+            return self._text(
+                self._ipc_call(str(args["method"]), args.get("params") or {})
+            )
+        if name == "app_state":
+            return self._text(self._ipc_call("state"))
+        if name == "app_query":
+            return self._text(
+                self._ipc_call(str(args["method"]), args.get("params") or {})
+            )
+        if name == "app_action":
+            return self._text(
+                self._ipc_call(
+                    "action",
+                    {"action": str(args["action"]), "value": args.get("value")},
+                )
+            )
         pack = self.pack
         if name == "pack_open":
             self.pack = open_pack(args["path"])
@@ -653,9 +749,9 @@ class PackServer:
             for event in events:
                 if p is None:
                     continue
-                fps = p.fps()
-                frame = int(round((event.start - self.offset) * fps)) if fps > 0 else None
-                event.frame = frame if frame is not None and 0 <= frame < len(p.frames) else None
+                from .align import frame_at_time
+
+                event.frame = frame_at_time(p, event.start - self.offset)
             return self._text([e.to_dict() for e in events])
         if name == "mf4_export_events":
             p = self._require_pack()

@@ -294,13 +294,28 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
 
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
-    assert window.viewer.tabs.count() == 13, window.viewer.tabs.count()
-    assert window.viewer.tabs.tabText(9) == "Join"
-    assert window.viewer.tabs.tabText(10) == "Plots"
-    assert window.viewer.tabs.tabText(11) == "Odometry"
-    assert window.viewer.tabs.tabText(12) == "Split"
-    assert window.viewer.tabs.isTabEnabled(10) is False
-    print("ui: MainWindow has 13 tabs including Plots, Odometry and Split")
+    assert window.viewer.tabs.count() == 7, window.viewer.tabs.count()
+    assert window.viewer.tabs.tabText(3) == "3D"
+    assert window.viewer.tabs.tabText(5) == "Pack info"
+    assert window.viewer.tabs.tabText(6) == "Odometry"
+    assert window.viewer.view_pane.isVisible() is False
+    assert window.viewer.current_key() == "camera"
+    assert not hasattr(window.viewer, "view_toolbar")
+    assert not hasattr(window.viewer, "toolbar_bar")
+    assert not hasattr(window.viewer, "btn_logs")
+    assert window.viewer.camera_views.isAncestorOf(
+        window.viewer.view_buttons[window.viewer.bev]
+    )
+    assert window.viewer.timeline.minimumHeight() >= 120
+    for page in (window.viewer.can_panel, window.viewer.tree):
+        assert window._tab_actions[("viewer", page)].isCheckable()
+    assert window.act_guide.text() == "Guide"
+    assert not hasattr(window, "ipc_light")
+    assert not hasattr(window, "ipc_light_top")
+    assert "help" in window.api.methods and "export.run" in window.api.methods
+    assert window.export_panel.step1_box.parent() is window.export_panel.step2_box.parent()
+    assert window.mf4_workspace.tabs.count() == 6
+    print("ui: camera view bar, View menu, sync chip, app API, Save data, Guide OK")
 
     pack, mf4, _event = _fake_recording()
     panel = PlotsPanel()
@@ -336,7 +351,7 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
         assert viewer.objects.columnCount() == len(viewer.objects.COLUMNS) == 14
         viewer.set_frame(min(100, len(real.frames) - 1))
         assert viewer.timeline.times, "timeline has no frames"
-        assert viewer.timeline_box is not None and viewer.frame_box is not None
+        assert viewer.frame_box is not None and viewer.timeline is not None
         assert viewer.events_switch.text().endswith("ON")
         viewer.events_switch.setChecked(False)
         assert viewer.timeline.show_events is False
@@ -498,11 +513,195 @@ def check_mcp() -> None:
     print("mcp: tools auto_align/derived/crossings/explain/review/report OK")
 
 
+def check_geometry() -> None:
+    """Camera overlay: uniform 1/4 scale onto the valid 456 x 234 preview."""
+    from packparser.objects import boxes_from_obstacles
+    from packparser.pack import Pack
+
+    class Fake:
+        _source_size = None
+        frames = [object()]
+
+        def decode_channel(self, index, name):
+            if name == "image":
+                return {"width": 456, "height": 234, "step": 464}
+            if name == "runtime_env":
+                return {"crop_area": {"st_w": 0, "st_h": 0, "ed_w": 1824, "ed_h": 940}}
+            return None
+
+        preview_valid_size = Pack.preview_valid_size
+        source_image_size = Pack.source_image_size
+
+    fake = Fake()
+    assert fake.preview_valid_size() == (456, 234)
+    assert fake.source_image_size() == (1824.0, 936.0)
+    box = boxes_from_obstacles({"obstacle": [{
+        "id": 1, "type": 1,
+        "img_info": {"rect": {"left": 800, "top": 400, "right": 1000, "bottom": 560}},
+        "world_info": {"position": {"x": 20.0}, "length": 4, "width": 1.8, "height": 1.5},
+    }]}, "vehicle_result", source_size=fake.source_image_size())[0]
+    assert abs(box.norm_rect[0] * 456 - 200) < 1e-6
+    assert abs(box.norm_rect[3] * 234 - 140) < 1e-6
+    print("geometry: preview 456x234 of 464, source 1824x936, box = rect / 4 OK")
+
+
+def check_access() -> None:
+    """Agent access: loopback free, remote needs the token, HTTP works."""
+    import json as _json
+
+    from PySide6.QtWidgets import QApplication
+
+    from packparser.ipc import IpcServer, _Client
+
+    QApplication.instance() or QApplication([])
+    server = IpcServer(lambda method, params: {"m": method}, token="t0k", network=True)
+    assert server._call(_Client(remote=False), "state", {})[0]
+    remote = _Client(remote=True)
+    assert not server._call(remote, "state", {})[0]
+    assert server._call(remote, "state", {}, token="t0k")[0]
+
+    class Sock:
+        data = b""
+
+        def write(self, d):
+            self.data += bytes(d)
+
+        def flush(self):
+            pass
+
+        def disconnectFromHost(self):  # noqa: N802
+            pass
+
+    sock = Sock()
+    client = _Client(remote=True)
+    body = b'{"method": "state"}'
+    crlf = bytes([13, 10])
+    client.buffer = (b"POST /call HTTP/1.1" + crlf + b"Authorization: Bearer t0k" + crlf
+                     + b"Content-Length: " + str(len(body)).encode() + crlf + crlf + body)
+    server._read_http(sock, client)
+    assert sock.data.startswith(b"HTTP/1.1 200"), sock.data[:40]
+    payload = _json.loads(sock.data.split(crlf + crlf, 1)[1])
+    assert payload["result"] == {"m": "state"}
+    print("access: loopback free, remote 401 without token, HTTP POST /call with token OK")
+
+
+def check_sync_rules() -> None:
+    """Mismatch detection and speed evidence over wrong file clocks."""
+    import math
+    from datetime import datetime, timedelta, timezone
+
+    from packparser.align import auto_align
+
+    pack, mf4, _event = _fake_recording()
+    result = auto_align(pack, mf4)
+    assert result["ok"], result
+    # unrelated files: pack recorded 5 minutes after a short MF4
+    class P:
+        path = Path("ADAS_20260910-110500_000_0.pack")
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    zone = timezone(timedelta(hours=3, minutes=30))
+    mf4.start_time = datetime(2026, 9, 10, 11, 0, 0, tzinfo=zone)
+    ts = mf4._signals["sm_req_ego_motion.velocity.x.value"][0]
+    mf4._signals["sm_req_ego_motion.velocity.x.value"] = (ts, [min(60.0, 3.0 * t) / 3.6 for t in ts])
+    result = auto_align(P(pack), mf4)
+    assert result.get("mismatch") and not result["ok"], result
+    _ = math
+    print("sync: unrelated files reported as mismatch OK")
+
+
+def check_exports_extra() -> None:
+    """New save groups: synced timeline, summary and MDF."""
+    import tempfile
+
+    from packparser import export as exporter
+    from packparser.export_extras import SYNCED_FIELDS
+
+    for preset in ("review", "analysis", "asammdf", "complete"):
+        assert exporter.preset_channels(preset), preset
+    pack, mf4, _event = _fake_recording()
+    print("exports: presets review/analysis/asammdf/complete registered; synced columns",
+          len(SYNCED_FIELDS))
+    _ = (pack, mf4, tempfile)
+
+
+def check_analysis() -> None:
+    """KPI engine, ground-truth projection and the Analysis panel."""
+    import tempfile
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication
+
+    from packparser import kpi
+    from packparser.channels import ground_truth_boxes
+    from packparser.ui.analysis_panel import AnalysisPanel
+
+    QApplication.instance() or QApplication([])
+    rows = kpi.compare_summaries({"aeb_speed_kph": 40.0}, {"aeb_speed_kph": 20.0})
+    assert {r["key"]: r for r in rows}["aeb_speed_kph"]["delta"] == -20.0
+    with tempfile.TemporaryDirectory() as root:
+        run = Path(root) / "run"
+        run.mkdir()
+        (run / "a.pack").write_bytes(b"")
+        (run / "r.MF4").write_bytes(b"")
+        pairs = kpi.find_pairs(root)
+        assert len(pairs) == 1 and pairs[0][1] is not None
+        kpi.write_batch_html([{"run": "x", "verdict": "pass"}], Path(root) / "b.html")
+    # homography that maps ground (x, y) to pixels u = 900 - 100*y/x*10, v = 500 + 1000/x
+    homography = (-0.0, -1000.0, 900.0, 0.0, 0.0, 500.0 + 1000.0, 0.0, 0.0, 1.0)
+    obj = SimpleNamespace(dist_x=20.0, dist_y=0.0, width=1.8, object_id=7, label="Car #7")
+    boxes = ground_truth_boxes([obj], homography)
+    assert boxes and boxes[0]["id"] == 7, boxes
+    from packparser.event_extract import FIELDS, pair_selection, results_html
+
+    assert {"event_id", "frame", "aeb_active", "fcw_active", "ldw_active", "image"} <= set(FIELDS)
+    assert pair_selection([]) == []
+    assert "Event extraction" in results_html([], {"runs": [], "kinds": []})
+    from packparser.sync import standstill_check, standstill_edges
+    import numpy as np
+
+    t = np.arange(0, 20, 0.04)
+    v = np.where(t < 8, 30.0, np.where(t < 12, 0.0, 30.0))
+    edges = standstill_edges(t, v)
+    assert standstill_check(edges, edges, 0.0)["status"] == "confirmed"
+    panel = AnalysisPanel()
+    assert panel.tabs.count() == 4
+    assert hasattr(panel.batch_tab, "files") and hasattr(panel.batch_tab, "btn_extract")
+    panel.close()
+    print("analysis: KPIs, standstill clue, event extraction, ground truth, Analysis panel OK")
+
+
+def check_guide() -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from packparser.ui.guide_content import SECTIONS
+    from packparser.ui.guide_panel import GuideDialog
+
+    QApplication.instance() or QApplication([])
+    dialog = GuideDialog()
+    assert dialog.contents.count() == len(SECTIONS) + 1
+    for row in range(dialog.contents.count()):
+        dialog.contents.setCurrentRow(row)
+        assert dialog.browser.toPlainText().strip(), row
+    dialog.search.setText("token")
+    visible = [dialog.contents.item(i).text() for i in range(dialog.contents.count())
+               if not dialog.contents.item(i).isHidden()]
+    assert "Agent access" in visible, visible
+    dialog.close()
+    print(f"guide: {len(SECTIONS)} visual sections + full reference, search OK")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("all", "pack", "mf4", "core", "code", "ui", "agent", "mcp"),
+        choices=("all", "pack", "mf4", "core", "code", "ui", "agent", "mcp",
+                 "geometry", "access", "sync", "guide", "analysis"),
         default="all",
         help="which smoke checks to run (default: all)",
     )
@@ -524,6 +723,17 @@ def main(argv: list[str] | None = None) -> int:
             check_core()
         if args.mode in ("all", "code"):
             check_code()
+        if args.mode in ("all", "geometry"):
+            check_geometry()
+        if args.mode in ("all", "access"):
+            check_access()
+        if args.mode in ("all", "sync"):
+            check_sync_rules()
+            check_exports_extra()
+        if args.mode in ("all", "guide"):
+            check_guide()
+        if args.mode in ("all", "analysis"):
+            check_analysis()
         if args.mode in ("all", "ui"):
             try:
                 check_ui(args.pack, args.mf4)

@@ -84,6 +84,7 @@ class Pack:
     _stop_distance: dict | None = None
     _homography: dict[int, tuple[float, ...] | None] = field(default_factory=dict)
     _homography_info: dict[int, dict] = field(default_factory=dict)
+    _validation: dict | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -185,6 +186,117 @@ class Pack:
             "top_channels": [c.to_dict() for c in channels[:12]],
         }
 
+    def validation(self, deep: bool = True) -> dict:
+        """Whole-recording sanity report used by the UI, IPC and tests."""
+        if self._validation is not None and (not deep or self._validation.get("deep")):
+            return self._validation
+        report = self.data.validate(deep=deep)
+        problems = list(report.get("problems") or [])
+        warnings = list(report.get("warnings") or [])
+        if not self.frames:
+            problems.append("no camera frames could be paired")
+        unpaired = [f.index for f in self.frames if f.message is None]
+        if unpaired:
+            warnings.append(
+                f"{len(unpaired)} frame(s) have no protobuf message: "
+                f"{unpaired[:8]}"
+            )
+        reused = {}
+        for frame in self.frames:
+            if frame.message is not None:
+                reused[id(frame.message)] = reused.get(id(frame.message), 0) + 1
+        shared = sum(1 for count in reused.values() if count > 1)
+        if shared:
+            warnings.append(
+                f"{shared} protobuf message(s) are shared by more than one frame"
+            )
+        times = self.frame_times()
+        missing_times = sum(1 for value in times if value is None)
+        if missing_times:
+            warnings.append(f"{missing_times} frame(s) have no timestamp")
+        previous = None
+        backwards = 0
+        jumps = 0
+        for value in times:
+            if value is None:
+                continue
+            if previous is not None:
+                delta = value - previous
+                if delta < -1e-6:
+                    backwards += 1
+                elif delta > 2.0:
+                    jumps += 1
+            previous = value
+        if backwards:
+            problems.append(f"timestamps go backwards on {backwards} frame(s)")
+        if jumps:
+            warnings.append(f"{jumps} frame gap(s) longer than 2 s")
+        if self.frames:
+            samples = sorted({0, len(self.frames) // 2, len(self.frames) - 1})
+            decode_errors = 0
+            checked = 0
+            for index in samples:
+                for name, sample in self.channels_at(index).items():
+                    checked += 1
+                    try:
+                        channel_data.decode_payload(name, sample.payload)
+                    except Exception:  # noqa: BLE001
+                        decode_errors += 1
+            if decode_errors:
+                warnings.append(
+                    f"{decode_errors} of {checked} sampled channel payloads did "
+                    "not decode with the recovered schema"
+                )
+        direction_flips: list[dict] = []
+        sign_corrected = 0
+        if deep and self.frames:
+            for index in range(len(self.frames)):
+                try:
+                    if (self.ego_at(index) or {}).get("sign_corrected"):
+                        sign_corrected += 1
+                except Exception:  # noqa: BLE001
+                    continue
+            if sign_corrected:
+                warnings.append(
+                    f"odometry speed sign disagrees with Odometry.gear on "
+                    f"{sign_corrected} frame(s); the gear (lever position) is used, "
+                    "so the speed shown is correct and the direction follows the gear"
+                )
+        if deep and self.frames:
+            try:
+                from .sync import direction_issues
+
+                direction_flips = direction_issues(self)
+            except Exception:  # noqa: BLE001 - validation must not fail here
+                direction_flips = []
+            if direction_flips:
+                first = direction_flips[0]
+                warnings.append(
+                    f"odometry speed changes sign while moving on "
+                    f"{len(direction_flips)} frame(s) (first at {first['time_s']:.2f} s: "
+                    f"{first['from_kph']:+.1f} -> {first['to_kph']:+.1f} km/h); "
+                    "the pack R/D direction is unreliable around there"
+                )
+        report.update(
+            {
+                "ok": not problems,
+                "frames": len(self.frames),
+                "unpaired_frames": len(unpaired),
+                "frames_without_time": missing_times,
+                "backwards_timestamps": backwards,
+                "long_frame_gaps": jumps,
+                "direction_flips": direction_flips,
+                "speed_sign_corrected_frames": sign_corrected,
+                "fps": self.fps(),
+                "duration_s": self.duration(),
+                "problems": problems,
+                "warnings": warnings,
+            }
+        )
+        if deep:
+            self._validation = report
+        return report
+
     # -- frame access -------------------------------------------------------
 
     def frame(self, index: int) -> Frame:
@@ -277,12 +389,41 @@ class Pack:
         self._objects[index] = boxes
         return boxes
 
+    def preview_valid_size(self) -> tuple[int, int] | None:
+        """Width/height of the real image inside the preview JPEG.
+
+        The recorded JPEG is 464 px wide but the ``image`` channel reports a
+        456 px image with a 464 px row stride: the last 8 columns are padding,
+        not camera pixels (a hard edge at column 456 confirms it).  Overlays and
+        the display therefore use only the valid 456 x 234 region.
+        """
+        cached = getattr(self, "_preview_valid", None)
+        if cached is not None:
+            return cached or None
+        found: tuple[int, int] | None = None
+        for index in range(min(4, len(self.frames))):
+            info = self.decode_channel(index, "image") or {}
+            try:
+                width = int(info.get("width") or 0)
+                height = int(info.get("height") or 0)
+            except (TypeError, ValueError):
+                width = height = 0
+            if width > 0 and height > 0:
+                found = (width, height)
+                break
+        self._preview_valid = found or ()
+        return found
+
     def source_image_size(self) -> tuple[float, float]:
         """Pixel size of the perception image the box coordinates live in.
 
-        The recorded camera frame is only a small preview; ``runtime_env`` carries
-        the crop the perception ran on (for example 1824 x 940), and box pixels are
-        expressed in that space.
+        ``runtime_env.crop_area`` gives the perception crop (for example
+        1824 x 940).  The preview is that crop scaled by one uniform factor
+        (456 / 1824 = 1/4, square pixels), so the height that matches the 234
+        preview rows is 234 x 4 = 936.  Returning the size that corresponds to
+        the *valid* preview keeps boxes, lanes and projections on the image:
+        measured on 10 packs, box edges then land on the vehicle edges in the
+        JPEG (median offset 0 px instead of ~3 px with a 464-wide stretch).
         """
         if self._source_size is not None:
             return self._source_size
@@ -290,11 +431,15 @@ class Pack:
         for index in range(min(4, len(self.frames))):
             environment = self.decode_channel(index, "runtime_env")
             crop = (environment or {}).get("crop_area") or {}
-            width = float(crop.get("ed_w") or 0.0)
-            height = float(crop.get("ed_h") or 0.0)
+            width = float(crop.get("ed_w") or 0.0) - float(crop.get("st_w") or 0.0)
+            height = float(crop.get("ed_h") or 0.0) - float(crop.get("st_h") or 0.0)
             if width > 0 and height > 0:
                 size = (width, height)
                 break
+        valid = self.preview_valid_size()
+        if valid:
+            scale = size[0] / float(valid[0])
+            size = (size[0], round(valid[1] * scale, 3))
         self._source_size = size
         return size
 

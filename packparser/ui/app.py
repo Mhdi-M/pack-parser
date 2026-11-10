@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
 from pathlib import Path
@@ -10,6 +12,8 @@ from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QCheckBox,
     QDialog,
     QDockWidget,
     QFileDialog,
@@ -17,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -24,10 +29,13 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QTabWidget,
     QTextBrowser,
+    QToolBar,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -35,11 +43,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..align import auto_align, match_events, offset_bounds
 from ..event_export import export_events
+from ..ipc import IpcServer
 from ..mf4 import MdfRecording
 from ..pack import Pack, open_pack
-from ..paths import guide_path
 from ..report import export_html_report as write_html_report
 from ..session import (
     Session,
@@ -51,11 +60,15 @@ from ..session import (
 )
 from . import theme
 from .agent import AgentPanel
+from .analysis_panel import AnalysisPanel
+from .app_api import AppApi
 from .code_panel import CodePanel
 from .events_panel import EventsPanel
 from .explain_panel import ExplainPanel
 from .export_panel import ExportPanel
+from .guide_panel import open_guide
 from .mf4_panel import Mf4Panel
+from .mf4_workspace import Mf4Workspace
 from .note_panel import NotePanel
 from .viewer import Viewer
 from .widgets import (
@@ -162,70 +175,104 @@ class StartPage(QWidget):
         self.setAcceptDrops(True)
         self.settings = QSettings("pack-parser", "pack-parser")
 
-        title = QLabel("pack-parser")
+        from PySide6.QtGui import QPixmap
+
+        from ..paths import resource_path
+
+        self._cover = QPixmap(str(resource_path("pack-parser-cover.png")))
+        self.cover = QLabel()
+        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cover.setMinimumHeight(140)
+        self.cover.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title = QLabel("Pack Parser")
         title.setObjectName("title")
-        subtitle = QLabel("Open a Matrix Client .pack recording to browse camera frames, "
-                          "decoded messages and channel names.")
-        subtitle.setObjectName("subtitle")
+        title.setVisible(self._cover.isNull())
+        subtitle = QLabel(
+            "Matrix Client .pack recordings with ASAM MDF4 measurements: camera, "
+            "objects, lanes, ego motion, events and synchronised MF4 signals."
+        )
+        subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)
 
         drop = QFrame()
         drop.setObjectName("drop")
-        drop.setStyleSheet(
-            f"QFrame#drop {{ border: 2px dashed {theme.BORDER}; border-radius: 12px; }}"
-        )
-        drop.setMinimumHeight(220)
+        drop.setMinimumHeight(200)
         dlay = QVBoxLayout(drop)
-        dlay.setSpacing(10)
-        hint = QLabel("Drop a .pack file here")
+        dlay.setSpacing(12)
+        hint = QLabel("Drop a .pack file here, or")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setStyleSheet("font-size: 16px;")
         hint.setObjectName("muted")
-        btn_file = QPushButton("Select pack file...")
+        btn_file = QPushButton("Open pack…")
         btn_file.setObjectName("primary")
-        btn_file.setToolTip("Choose one .pack recording from disk")
+        btn_file.setMinimumWidth(150)
+        btn_file.setToolTip("Choose one .pack recording (Ctrl+O)")
         btn_file.clicked.connect(self.openFileRequested)
-        btn_folder = QPushButton("Select folder...")
-        btn_folder.setToolTip("Choose a folder and open the first .pack recording in it")
+        btn_folder = QPushButton("Open folder…")
+        btn_folder.setMinimumWidth(150)
+        btn_folder.setToolTip("Choose a folder and pick one of its .pack recordings")
         btn_folder.clicked.connect(self.openFolderRequested)
         row = QHBoxLayout()
+        row.setSpacing(10)
         row.addStretch(1)
         row.addWidget(btn_file)
         row.addWidget(btn_folder)
         row.addStretch(1)
+        mf4_hint = QLabel(
+            "An MF4 measurement is optional. Load it after the pack (Ctrl+M); "
+            "the clocks are synchronised automatically."
+        )
+        mf4_hint.setObjectName("muted")
+        mf4_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mf4_hint.setWordWrap(True)
         dlay.addStretch(1)
         dlay.addWidget(hint)
         dlay.addLayout(row)
+        dlay.addWidget(mf4_hint)
         dlay.addStretch(1)
 
         self.recent = QListWidget()
-        self.recent.setMaximumHeight(160)
+        self.recent.setMaximumHeight(200)
         self.recent.setToolTip("Double-click a recent recording to open it")
         self.recent.itemDoubleClicked.connect(
             lambda item: self.recentRequested.emit(item.data(Qt.ItemDataRole.UserRole))
         )
-        recent_title = QLabel("Recent")
-        recent_title.setObjectName("sectionTitle")
-        recent_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.recent_title = QLabel("Recent recordings")
+        self.recent_title.setObjectName("sectionTitle")
+        version = QLabel(f"Version {__version__}  ·  Designed and developed by MM")
+        version.setObjectName("muted")
         self._fill_recent()
 
-        notes = QLabel(
-            "Tip: an agent can read the same data through the MCP server "
-            "(Tools -> MCP setup)."
-        )
-        notes.setObjectName("muted")
-        notes.setWordWrap(True)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(48, 40, 48, 32)
-        lay.setSpacing(14)
+        column = QWidget()
+        column.setMaximumWidth(860)
+        lay = QVBoxLayout(column)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(self.cover)
         lay.addWidget(title)
         lay.addWidget(subtitle)
+        lay.addSpacing(4)
         lay.addWidget(drop)
-        lay.addWidget(recent_title)
+        lay.addSpacing(8)
+        lay.addWidget(self.recent_title)
         lay.addWidget(self.recent)
         lay.addStretch(1)
-        lay.addWidget(notes)
+        lay.addWidget(version)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(48, 48, 48, 24)
+        outer.addStretch(1)
+        outer.addWidget(column, 6)
+        outer.addStretch(1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if not self._cover.isNull():
+            width = max(200, min(860, self.cover.width()))
+            height = max(140, min(int(width * 9 / 16), int(self.height() * 0.38)))
+            self.cover.setPixmap(self._cover.scaled(
+                width, height, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
 
     def _fill_recent(self) -> None:
         self.recent.clear()
@@ -236,6 +283,8 @@ class StartPage(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, p)
                 self.recent.addItem(item)
         self.recent.setVisible(self.recent.count() > 0)
+        if hasattr(self, "recent_title"):
+            self.recent_title.setVisible(self.recent.count() > 0)
 
     def add_recent(self, path: str) -> None:
         paths = self.settings.value("recent", [], type=list) or []
@@ -309,37 +358,129 @@ class LeftPanel(QWidget):
 
 
 class McpDialog(QDialog):
+    """Agent access: this PC, other computers (token) and MCP."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("MCP setup")
-        self.resize(720, 420)
-        text = QTextBrowser()
-        text.setHtml(
-            "<h3>Let an agent read packs</h3>"
-            "<p>Start the stdio server, then register it with your agent:</p>"
-            "<pre>py -3.12 -m packparser mcp</pre>"
-            "<p>OpenCode configuration (<code>opencode.jsonc</code>):</p>"
-            "<pre>{\n  \"mcp\": {\n    \"pack-parser\": {\n"
-            "      \"type\": \"local\",\n"
-            "      \"command\": [\"py\", \"-3.12\", \"-m\", \"packparser\", \"mcp\"],\n"
-            "      \"enabled\": true\n    }\n  }\n}</pre>"
-            "<p>Tools exposed: <code>pack_open</code>, <code>pack_info</code>, "
-            "<code>list_channels</code>, <code>pack_channel</code>, "
-            "<code>pack_objects</code>, <code>pack_lanes</code>, <code>pack_ego</code>, "
-            "<code>pack_events</code>, <code>list_frames</code>, <code>get_frame</code>, "
-            "<code>get_message</code>, <code>get_image</code>, <code>save_image</code>, "
-            "<code>search</code>, <code>export</code>, <code>mf4_open</code>, "
-            "<code>mf4_info</code>, <code>mf4_signals</code>, <code>mf4_objects</code>, "
-            "<code>mf4_events</code>, <code>mf4_export_events</code>.</p>"
+        self.setWindowTitle("Agent access")
+        self.resize(820, 620)
+        self.window_ref = parent
+        server = getattr(parent, "_ipc", None)
+
+        title = QLabel("Agent access")
+        title.setObjectName("sectionTitle")
+        intro = QLabel(
+            "Agents and scripts can read every value and run every action of this "
+            "window. On this PC no token is needed. Other computers need network "
+            "access switched on and the access token."
         )
-        ok = QPushButton("Close")
-        ok.clicked.connect(self.accept)
+        intro.setWordWrap(True)
+        intro.setObjectName("muted")
+
+        self.network_box = QCheckBox("Allow access from other computers on the network")
+        self.network_box.setChecked(bool(server and server.network))
+        self.network_box.toggled.connect(self._network_toggled)
+
+        self.token_edit = QLineEdit(server.token if server else "")
+        self.token_edit.setReadOnly(True)
+        self.token_edit.setMinimumWidth(260)
+        copy_token = QPushButton("Copy token")
+        copy_token.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.token_edit.text())
+        )
+        new_token = QPushButton("New token")
+        new_token.setToolTip("Invalidate the old token for every remote agent")
+        new_token.clicked.connect(self._new_token)
+        token_row = QHBoxLayout()
+        token_label = QLabel("Access token")
+        token_label.setObjectName("fieldLabel")
+        token_row.addWidget(token_label)
+        token_row.addWidget(self.token_edit, 1)
+        token_row.addWidget(copy_token)
+        token_row.addWidget(new_token)
+
+        self.address_label = QLabel("")
+        self.address_label.setWordWrap(True)
+        self.address_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+
+        self.examples = QTextBrowser()
         lay = QVBoxLayout(self)
-        lay.addWidget(text, 1)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        lay.addWidget(title)
+        lay.addWidget(intro)
+        lay.addWidget(self.network_box)
+        lay.addLayout(token_row)
+        lay.addWidget(self.address_label)
+        lay.addWidget(self.examples, 1)
         row = QHBoxLayout()
         row.addStretch(1)
+        ok = QPushButton("Close")
+        ok.clicked.connect(self.accept)
         row.addWidget(ok)
         lay.addLayout(row)
+        self._refresh()
+
+    def _server(self):
+        return getattr(self.window_ref, "_ipc", None)
+
+    def _network_toggled(self, enabled: bool) -> None:
+        window = self.window_ref
+        if window is not None and hasattr(window, "set_network_access"):
+            window.set_network_access(bool(enabled))
+        self._refresh()
+
+    def _new_token(self) -> None:
+        window = self.window_ref
+        if window is not None and hasattr(window, "renew_access_token"):
+            window.renew_access_token()
+        self._refresh()
+
+    def _refresh(self) -> None:
+        server = self._server()
+        if server is None or not server.listening:
+            self.address_label.setText("Agent access is not running.")
+            self.examples.setHtml("")
+            return
+        from ..ipc import local_addresses
+
+        port = server.port
+        token = server.token
+        self.token_edit.setText(token)
+        addresses = local_addresses() if server.network else []
+        if server.network:
+            where = ", ".join(f"{a}:{port}" for a in addresses) or f"0.0.0.0:{port}"
+            self.address_label.setText(
+                f"Listening on this PC (127.0.0.1:{port}) and on the network: {where}. "
+                "Windows may ask once to allow the app through the firewall."
+            )
+        else:
+            self.address_label.setText(
+                f"Listening on this PC only: 127.0.0.1:{port}"
+            )
+        remote = addresses[0] if addresses else "<this-pc-address>"
+        self.examples.setHtml(
+            "<h4>This PC</h4>"
+            "<pre>py -3.12 -m packparser.ipc help\n"
+            "py -3.12 -m packparser.ipc state\n"
+            f"curl http://127.0.0.1:{port}/help</pre>"
+            "<h4>Another computer (network access on)</h4>"
+            f"<pre>curl -H \"Authorization: Bearer {token}\" http://{remote}:{port}/state\n"
+            f"curl -X POST -H \"Authorization: Bearer {token}\" "
+            f"-d \"{{\\\"method\\\": \\\"frame.set\\\", \\\"params\\\": {{\\\"frame\\\": 120}}}}\" "
+            f"http://{remote}:{port}/call\n"
+            f"py -3.12 -m packparser.ipc --host {remote} --port {port} --token {token} help</pre>"
+            "<p>JSON lines on the same port: send "
+            "<code>{\"method\": ..., \"params\": {...}, \"token\": ...}</code> per line.</p>"
+            "<h4>MCP</h4>"
+            "<pre>py -3.12 -m packparser mcp</pre>"
+            "<p>The tools <code>app_help</code> and <code>app_call</code> reach this "
+            "window. For a remote window set <code>PACK_PARSER_IPC_CLIENT_HOST</code>, "
+            "<code>PACK_PARSER_IPC_PORT</code> and <code>PACK_PARSER_IPC_TOKEN</code> "
+            "for the MCP server.</p>"
+        )
 
 
 class MainWindow(QMainWindow):
@@ -366,6 +507,16 @@ class MainWindow(QMainWindow):
         self.events_worker: EventExportWorker | None = None
         self.progress: QProgressDialog | None = None
         self.settings = QSettings("pack-parser", "pack-parser")
+        self.theme_mode = str(
+            self.settings.value("theme", "dark") or "dark"
+        ).strip().lower()
+        if self.theme_mode not in ("dark", "light"):
+            self.theme_mode = "dark"
+        app = QApplication.instance()
+        if app is not None:
+            self.theme_mode = theme.apply(app, self.theme_mode)
+        # The stylesheet lives on this window from now on (fast theme switch).
+        theme.set_target(self)
         self._closing = False
         self._restore_after_load: dict | None = None
         self._busy_pending = 0
@@ -375,6 +526,9 @@ class MainWindow(QMainWindow):
         self._panel_actions: dict[str, QAction] = {}
         self._move_actions: dict[str, QAction] = {}
         self._pending_restore: dict | None = None
+        self.sync_result: dict | None = None
+        self._pending_mf4: str | None = None
+        self._pending_frame: int | None = None
 
         self.start = StartPage()
         self.viewer = Viewer()
@@ -391,32 +545,12 @@ class MainWindow(QMainWindow):
         self.news_panel = NewsPanel()
         self.bottom = QTabWidget()
         self.bottom.addTab(self.export_panel, "Save data")
-        self.bottom.addTab(self.events_panel, "Events")
-        self.bottom.addTab(self.explain_panel, "Explain")
-        self.bottom.addTab(self.code_panel, "Code")
         self.bottom.addTab(self.note_panel, "Note")
-        self.bottom.addTab(self.news_panel, "News")
-        self.bottom.setTabToolTip(0, "Save objects, lanes, ego, channels, the message tree "
-                                    "or a frame image to CSV/JSON/PNG")
-        self.bottom.setTabToolTip(1, "AEB/FCW/LDW windows detected from the MF4 safety-decision "
-                                    "signals, with jump-to-frame and review columns")
-        self.bottom.setTabToolTip(2, "Why a window was flagged: decision signal, ego motion, "
-                                    "lead object, lane margins and the reviewer note")
-        self.bottom.setTabToolTip(3, "Connect a local checkout or GitLab project, choose a "
-                                    "branch/tag/commit and inspect AEB/FCW/LDW trigger "
-                                    "and inhibit logic")
-        self.bottom.setTabToolTip(4, "Write a free-form note, choose a path and save it")
-        self.bottom.setTabToolTip(5, "All warnings, errors and notices. They stay in this "
-                                    "scrollable box instead of covering the camera or tables.")
-        # The workbench is a real dock: drag its title bar to float it or move it
-        # to the left/right/top/bottom, resize it from any edge, and use Bars ->
-        # Minimize/Maximize for the extremes.
+        self.bottom.addTab(self.news_panel, "Logs")
+        # The workbench is deliberately small: Save data, Note and Logs only.
+        # Events/Explain/Code now live with the data they explain.
         self.bottom.setMinimumHeight(170)
         self.bottom.setMaximumHeight(16777215)
-        # The tab contents have a large minimum-width hint (the Code tab is
-        # about 1150 px).  Ignore that hint horizontally so the Workbench can
-        # still be docked on a side and dragged narrower; the panels already
-        # switch to their compact/overflow layout when space is tight.
         self.bottom.setMinimumWidth(0)
         self.bottom.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding
@@ -425,11 +559,32 @@ class MainWindow(QMainWindow):
         self.bottom.tabBar().tabBarClicked.connect(self._bottom_tab_clicked)
         self.bottom.currentChanged.connect(self._bottom_tab_changed)
 
-        # Every large section is a real dock.  The viewer stays central, while
-        # the left panel, agent and workbench can be dragged to any edge,
-        # nested, tabified together or floated as separate windows.  This is
-        # what makes the layout free-form instead of a single left/right
-        # splitter that snaps panels to one of two positions.
+        # Agent + Code share one page, opened from the Agent toolbar tick.
+        self.agent_workspace = QWidget()
+        agent_lay = QHBoxLayout(self.agent_workspace)
+        agent_lay.setContentsMargins(0, 0, 0, 0)
+        agent_lay.setSpacing(0)
+        self.agent_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.agent_splitter.setChildrenCollapsible(False)
+        self.agent_splitter.addWidget(self.agent)
+        self.agent_splitter.addWidget(self.code_panel)
+        self.agent_splitter.setStretchFactor(0, 1)
+        self.agent_splitter.setStretchFactor(1, 1)
+        self.agent_splitter.setSizes([560, 620])
+        agent_lay.addWidget(self.agent_splitter)
+
+        # One page for every MF4 tool, including the synchronised pack table.
+        self.mf4_workspace = Mf4Workspace(
+            self.viewer.signals,
+            self.viewer.plots,
+            self.viewer.compare_panel,
+            self.events_panel,
+            self.explain_panel,
+            self.viewer.join_panel,
+        )
+        self.mf4_workspace.loadRequested.connect(self.pick_mf4)
+        self.mf4_workspace.autoAlignRequested.connect(self.auto_align_clocks)
+
         self.setDockNestingEnabled(True)
         self.setDockOptions(
             QMainWindow.DockOption.AnimatedDocks
@@ -442,57 +597,73 @@ class MainWindow(QMainWindow):
             | QDockWidget.DockWidgetFeature.DockWidgetFloatable
             | QDockWidget.DockWidgetFeature.DockWidgetClosable
         )
-        self.left_dock = QDockWidget("Sections", self)
+        self.left_dock = QDockWidget("Browser", self)
         self.left_dock.setObjectName("leftDock")
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.left_dock.setFeatures(dock_features)
         self.left_dock.setWidget(self.left)
-        self.left_dock.setToolTip(
-            "Drag the title bar to move the section panel anywhere: dock it on "
-            "any side, nest it, tabify it with another panel, or float it."
-        )
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.left_dock)
 
-        self.agent_dock = QDockWidget("Agent", self)
+        self.agent_dock = QDockWidget("Agent & Code", self)
         self.agent_dock.setObjectName("agentDock")
         self.agent_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.agent_dock.setFeatures(dock_features)
-        self.agent_dock.setWidget(self.agent)
-        self.agent_dock.setToolTip(
-            "Drag the title bar to move the agent panel anywhere: dock it on "
-            "any side, nest it, tabify it with another panel, or float it."
-        )
+        self.agent_dock.setWidget(self.agent_workspace)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.agent_dock)
+
+        self.mf4_dock = QDockWidget("MF4 & Sync", self)
+        self.mf4_dock.setObjectName("mf4Dock")
+        self.mf4_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.mf4_dock.setFeatures(dock_features)
+        # The MF4 tools have wide toolbars; a scroll area lets the panel open
+        # at a comfortable width instead of forcing the camera to its minimum.
+        self.mf4_scroll = QScrollArea()
+        self.mf4_scroll.setWidgetResizable(True)
+        self.mf4_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.mf4_scroll.setWidget(self.mf4_workspace)
+        self.mf4_dock.setWidget(self.mf4_scroll)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.mf4_dock)
+
+        self.analysis_panel = AnalysisPanel()
+        self.analysis_dock = QDockWidget("Analysis", self)
+        self.analysis_dock.setObjectName("analysisDock")
+        self.analysis_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.analysis_dock.setFeatures(dock_features)
+        self.analysis_dock.setWidget(self.analysis_panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.analysis_dock)
 
         self.bottom_dock = QDockWidget("Workbench", self)
         self.bottom_dock.setObjectName("workbenchDock")
         self.bottom_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.bottom_dock.setFeatures(dock_features)
         self.bottom_dock.setWidget(self.bottom)
-        self.bottom_dock.setToolTip(
-            "Drag the title bar to float or move this workbench anywhere; drag "
-            "an edge to resize it. Dock it on the left or right to drag the "
-            "splitter and change its width. Use the Bars menu to minimize or "
-            "maximize it."
-        )
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bottom_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.bottom_dock)
+
+        # Default view: camera + timeline only.  Browser, MF4 & Sync, Agent &
+        # Code and the Workbench open from the toolbar or the View menu.
+        self.left_dock.hide()
+        self.agent_dock.hide()
+        self.mf4_dock.hide()
+        self.analysis_dock.hide()
         self.bottom_dock.hide()
-        for dock in (self.left_dock, self.agent_dock, self.bottom_dock):
+        for dock in (self.left_dock, self.agent_dock, self.mf4_dock,
+                     self.analysis_dock, self.bottom_dock):
             dock.visibilityChanged.connect(self._dock_visibility_changed)
             dock.topLevelChanged.connect(self._dock_visibility_changed)
         self._dock_height = int(self.settings.value("dock_height", 360) or 360)
         self._dock_height = max(180, min(1000, self._dock_height))
-        self._dock_width = int(self.settings.value("dock_width", 700) or 700)
-        self._dock_width = max(240, min(1200, self._dock_width))
+        self._dock_width = int(self.settings.value("dock_width", 430) or 430)
+        self._dock_width = max(320, min(900, self._dock_width))
         self._dock_sizes = self._saved_sizes(
             self.settings.value("dock_sizes"), [250, 430]
         )
-        self._user_hidden: set[str] = set()
+        self._user_hidden: set[str] = {"left", "agent", "mf4", "analysis", "bottom"}
         self._sizes_applied = False
+        self._ipc: IpcServer | None = None
 
         self.viewer_page = QWidget()
         vlay = QVBoxLayout(self.viewer_page)
-        vlay.setContentsMargins(8, 8, 8, 8)
+        vlay.setContentsMargins(10, 10, 10, 10)
         vlay.setSpacing(8)
         vlay.addWidget(self.viewer, 1)
 
@@ -523,6 +694,7 @@ class MainWindow(QMainWindow):
         self.agent.context.on_action = self._agent_action
         self.agent.context.on_show_code = self._show_code_snippet
         self.viewer.mf4Requested.connect(self.pick_mf4)
+        self.viewer.plotRequested.connect(self._show_plot_page)
         self.left.mf4.loadRequested.connect(self.pick_mf4)
         self.events_panel.loadRequested.connect(self.pick_mf4)
         self.events_panel.detectRequested.connect(self.detect_events)
@@ -536,7 +708,7 @@ class MainWindow(QMainWindow):
         self.viewer.compareRequested.connect(self.pick_compare_pack)
         self.viewer.compare_panel.mf4Requested.connect(self.pick_compare_mf4)
         self.viewer.compare_panel.codeRequested.connect(
-            lambda: self.bottom.setCurrentWidget(self.code_panel)
+            lambda: self._show_agent_page("code")
         )
         self.viewer.compare_panel.busyChanged.connect(self._external_busy_changed)
         self.viewer.signals.timeRequested.connect(self._jump_mf4_time)
@@ -548,13 +720,29 @@ class MainWindow(QMainWindow):
         self.code_panel.busyChanged.connect(self._external_busy_changed)
         if self.code_panel.project is not None:
             self._code_changed(self.code_panel.project)
+        self.viewer.viewsChanged.connect(self._sync_layout_actions)
         self.viewer.speedHudChanged.connect(self._save_speed_hud)
+        self.analysis_panel.frameRequested.connect(self._jump_to_frame)
+        self.analysis_panel.seekRequested.connect(
+            lambda t: (self.viewer._seek_time(float(t)), self.left.select_frame(self.viewer.frame_index))
+        )
+        self.analysis_panel.openRunRequested.connect(self.open_run)
+        self.analysis_panel.openFrameRequested.connect(
+            lambda pack, mf4, frame: self.open_run(pack, mf4, frame)
+        )
+        self.viewer.frameChanged.connect(self.analysis_panel.set_frame)
         self._restore_speed_hud()
 
+        self._build_toolbar()
         self._build_menu()
         self._install_layout_controls()
+        self.left.tabs.currentChanged.connect(self._sync_layout_actions)
+        self.api = AppApi(self)
+        self._build_status_bar()
+        self._start_ipc()
         self._stack_changed(self.stack.currentIndex())
-        self.statusBar().showMessage("ready")
+        self._update_sync_chip()
+        self.statusBar().showMessage("Ready")
 
         # Start on the start screen.  The last pack is remembered as a recent
         # file, but it is never opened automatically: the user chooses a pack.
@@ -645,20 +833,22 @@ class MainWindow(QMainWindow):
             )
             if self.busy.isVisible():
                 self.busy.raise_()
-        # News lives in the workbench dock now; nothing floats over the UI.
+        # Logs live in the workbench dock now; nothing floats over the UI.
 
     # -- bar / tab layout ---------------------------------------------------
 
     def _build_layout_menu(self, menu: QMenu) -> None:
         for key, label in (
-            ("left", "Left panel"),
             ("viewer", "Viewer"),
-            ("agent", "Agent panel"),
-            ("bottom", "Bottom panel"),
+            ("left", "Browser panel (channels, frames, MF4 signals)"),
+            ("mf4", "MF4 && Sync panel"),
+            ("analysis", "Analysis panel (delays, lanes, compare, batch)"),
+            ("agent", "Agent && Code panel"),
+            ("bottom", "Workbench (save data, notes, logs)"),
         ):
             action = QAction(label, self)
             action.setCheckable(True)
-            action.setChecked(True)
+            action.setChecked(key == "viewer")
             action.toggled.connect(
                 lambda checked, k=key: self._set_panel_visible(k, checked)
             )
@@ -667,7 +857,7 @@ class MainWindow(QMainWindow):
 
         menu.addSeparator()
         self.act_restore_layout = QAction("Restore layout", self)
-        self.act_restore_layout.setToolTip("Show every bar at its previous size")
+        self.act_restore_layout.setToolTip("Show every panel at its previous size")
         self.act_restore_layout.triggered.connect(self._restore_layout)
         menu.addAction(self.act_restore_layout)
         self.act_min_bottom = QAction("Minimize workbench", self)
@@ -690,9 +880,9 @@ class MainWindow(QMainWindow):
 
         menu.addSeparator()
         for tabs, kind, label in (
-            (self.bottom, "bottom", "Bottom tabs"),
-            (self.viewer.tabs, "viewer", "Viewer tabs"),
-            (self.left.tabs, "left", "Left tabs"),
+            (self.bottom, "bottom", "Workbench tabs"),
+            (self.viewer.tabs, "viewer", "Viewer pages"),
+            (self.left.tabs, "left", "Browser tabs"),
         ):
             submenu = menu.addMenu(label)
             for index in range(tabs.count()):
@@ -708,10 +898,24 @@ class MainWindow(QMainWindow):
                 submenu.addAction(action)
                 self._tab_actions[(kind, widget)] = action
 
+        # CAN and Message used to sit in a separate camera toolbar.  Keep
+        # them one click away at the top of the View menu instead.
+        first = menu.actions()[0] if menu.actions() else None
+        for page in (self.viewer.can_panel, self.viewer.tree):
+            action = self._tab_actions.get(("viewer", page))
+            if action is None:
+                continue
+            if first is not None:
+                menu.insertAction(first, action)
+            else:
+                menu.addAction(action)
+        if first is not None:
+            menu.insertSeparator(first)
+
         menu.addSeparator()
         for kind, label in (
-            ("left", "Move left panel"),
-            ("agent", "Move agent panel"),
+            ("left", "Move Browser panel"),
+            ("agent", "Move Agent && Code panel"),
         ):
             self._add_panel_move_menu(menu, kind, label)
 
@@ -784,7 +988,7 @@ class MainWindow(QMainWindow):
             )
             bar.setToolTip(
                 "Drag tabs to reorder them; right-click a tab to hide it; use "
-                "the Bars menu to minimize, maximize or move this bar"
+                "Layout to hide, maximize or move this panel"
             )
         self.bottom.setCornerWidget(
             self._corner_bar_button("bottom"), Qt.Corner.TopRightCorner
@@ -799,8 +1003,7 @@ class MainWindow(QMainWindow):
 
     def _corner_bar_button(self, kind: str) -> QToolButton:
         button = QToolButton()
-        button.setText("Bars")
-        button.setToolTip("Hide, minimize, maximize or restore this bar")
+        button.setText("Layout")
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(button)
         panel_action = self._panel_actions.get(kind)
@@ -812,16 +1015,16 @@ class MainWindow(QMainWindow):
             menu.addAction(self.act_max_bottom)
             self._add_move_actions(menu)
         else:
-            minimize = QAction("Minimize this bar", menu)
+            minimize = QAction("Hide this panel", menu)
             minimize.triggered.connect(
                 lambda: self._set_panel_visible(kind, False)
             )
             menu.addAction(minimize)
-            maximize = QAction("Maximize this bar", menu)
+            maximize = QAction("Maximize this panel", menu)
             maximize.triggered.connect(lambda: self._maximize_panel(kind))
             menu.addAction(maximize)
             if kind in ("left", "agent"):
-                self._add_panel_move_menu(menu, kind, f"Move {kind} panel")
+                self._add_panel_move_menu(menu, kind, "Move this panel")
         menu.addAction(self.act_restore_layout)
         tabs = self._tabs_for(kind)
         if tabs is not None and tabs.count():
@@ -845,6 +1048,8 @@ class MainWindow(QMainWindow):
         docks = {
             "left": self.left_dock,
             "agent": self.agent_dock,
+            "mf4": self.mf4_dock,
+            "analysis": self.analysis_dock,
             "bottom": self.bottom_dock,
         }
         if key == "viewer":
@@ -856,7 +1061,10 @@ class MainWindow(QMainWindow):
                 self._user_hidden.discard(key)
             else:
                 self._user_hidden.add(key)
+            was_visible = docks[key].isVisible()
             docks[key].setVisible(bool(visible))
+            if visible and not was_visible:
+                QTimer.singleShot(0, lambda k=key: self._fit_dock(k))
         else:
             return
         action = self._panel_actions.get(key)
@@ -865,6 +1073,32 @@ class MainWindow(QMainWindow):
             action.setChecked(bool(visible))
             action.blockSignals(False)
         self._sync_layout_actions()
+
+    #: Comfortable widths for side-docked panels, as a share of the window
+    #: with a pixel floor; the camera always keeps the larger part.
+    _DOCK_WIDTH = {"left": (0.20, 280), "mf4": (0.46, 560), "agent": (0.36, 440),
+                   "analysis": (0.50, 620), "bottom": (0.30, 420)}
+
+    def _fit_dock(self, key: str) -> None:
+        """Give a newly shown side panel a readable width without crushing
+        the camera (never more than about half the window)."""
+        dock = {
+            "left": self.left_dock, "agent": self.agent_dock,
+            "mf4": self.mf4_dock, "analysis": self.analysis_dock,
+            "bottom": self.bottom_dock,
+        }.get(key)
+        if dock is None or dock.isFloating() or not dock.isVisible():
+            return
+        area = self.dockWidgetArea(dock)
+        if area not in (
+            Qt.DockWidgetArea.LeftDockWidgetArea,
+            Qt.DockWidgetArea.RightDockWidgetArea,
+        ):
+            return
+        share, floor = self._DOCK_WIDTH.get(key, (0.3, 360))
+        target = int(self.width() * share)
+        target = max(floor, min(target, int(self.width() * 0.52)))
+        self.resizeDocks([dock], [target], Qt.Orientation.Horizontal)
 
     def _set_tab_visible(self, kind: str, target, visible: bool) -> None:
         """Hide/show a tab by index or by widget.
@@ -886,6 +1120,11 @@ class MainWindow(QMainWindow):
             index = tabs.indexOf(widget)
         if index < 0:
             return
+        if kind == "viewer":
+            if visible:
+                self.viewer.show_page(widget)
+            else:
+                self.viewer._view_toggled(widget, False)
         tabs.tabBar().setTabVisible(index, bool(visible))
         action = self._tab_actions.get((kind, widget))
         if action is not None:
@@ -913,6 +1152,7 @@ class MainWindow(QMainWindow):
             "left": self.left_dock.isVisible(),
             "viewer": self.stack.isVisible() and self.stack.currentIndex() == 1,
             "agent": self.agent_dock.isVisible(),
+            "mf4": self.mf4_dock.isVisible(),
             "bottom": self.bottom_dock.isVisible(),
             "stack_index": self.stack.currentIndex(),
         }
@@ -941,7 +1181,7 @@ class MainWindow(QMainWindow):
         self._bottom_minimized = False
         if kind == "viewer":
             self.stack.setVisible(True)
-            for dock in (self.left_dock, self.agent_dock, self.bottom_dock):
+            for dock in (self.left_dock, self.agent_dock, self.mf4_dock, self.bottom_dock):
                 dock.setVisible(False)
         else:
             target = {
@@ -1025,7 +1265,7 @@ class MainWindow(QMainWindow):
         self._sync_layout_actions()
 
     def _bottom_tab_clicked(self, _index: int) -> None:
-        """Clicking a bottom tab reopens the bar after Bars -> Minimize."""
+        """Clicking a bottom tab reopens the toolbar after Toolbars -> Minimize."""
         if self._bottom_minimized:
             self._restore_layout()
 
@@ -1039,14 +1279,21 @@ class MainWindow(QMainWindow):
 
     def _stack_changed(self, index: int) -> None:
         if index == 1:
+            # Default view: viewer + workbench.  The three tool docks stay
+            # exactly as the user left them.
             self.left_dock.setVisible("left" not in self._user_hidden)
             self.agent_dock.setVisible("agent" not in self._user_hidden)
+            self.mf4_dock.setVisible("mf4" not in self._user_hidden)
+            self.analysis_dock.setVisible("analysis" not in self._user_hidden)
             self.bottom_dock.setVisible(
                 not self._bottom_minimized and "bottom" not in self._user_hidden
             )
+            QTimer.singleShot(0, self._apply_split_sizes)
         else:
             self.left_dock.setVisible(False)
             self.agent_dock.setVisible(False)
+            self.mf4_dock.setVisible(False)
+            self.analysis_dock.setVisible(False)
             self.bottom_dock.setVisible(False)
         self._sync_layout_actions()
 
@@ -1062,11 +1309,11 @@ class MainWindow(QMainWindow):
         if index < 0:
             return
         self.bottom.setTabText(
-            index, f"News ({count})" if count else "News"
+            index, f"Logs ({count})" if count else "Logs"
         )
         if count:
             self.statusBar().showMessage(
-                f"{count} new message{'s' if count != 1 else ''} in the News tab",
+                f"{count} new message{'s' if count != 1 else ''} in the Logs tab",
                 5000,
             )
             if self.bottom.currentWidget() is self.news_panel:
@@ -1207,6 +1454,7 @@ class MainWindow(QMainWindow):
         for dock, area in (
             (self.left_dock, Qt.DockWidgetArea.LeftDockWidgetArea),
             (self.agent_dock, Qt.DockWidgetArea.RightDockWidgetArea),
+            (self.mf4_dock, Qt.DockWidgetArea.RightDockWidgetArea),
             (self.bottom_dock, Qt.DockWidgetArea.BottomDockWidgetArea),
         ):
             dock.setFloating(False)
@@ -1215,6 +1463,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() != 1:
             self.left_dock.hide()
             self.agent_dock.hide()
+            self.mf4_dock.hide()
             self.bottom_dock.hide()
         self._sizes_applied = False
         self._apply_split_sizes()
@@ -1234,12 +1483,13 @@ class MainWindow(QMainWindow):
                 self.restoreState(state)
             self.stack.setCurrentIndex(int(snapshot.get("stack_index", 1)))
             self.stack.setVisible(bool(snapshot.get("viewer", True)))
-            self.left_dock.setVisible(bool(snapshot.get("left", True)))
-            self.agent_dock.setVisible(bool(snapshot.get("agent", True)))
+            self.left_dock.setVisible(bool(snapshot.get("left", False)))
+            self.agent_dock.setVisible(bool(snapshot.get("agent", False)))
+            self.mf4_dock.setVisible(bool(snapshot.get("mf4", False)))
             self.bottom_dock.setVisible(bool(snapshot.get("bottom", True)))
             self._user_hidden = {
-                key for key in ("left", "agent", "bottom")
-                if not snapshot.get(key, True)
+                key for key in ("left", "agent", "mf4", "bottom")
+                if not snapshot.get(key, False)
             }
             if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
                 area = self.dockWidgetArea(self.bottom_dock)
@@ -1265,6 +1515,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() != 1:
             self.left_dock.hide()
             self.agent_dock.hide()
+            self.mf4_dock.hide()
             self.bottom_dock.hide()
         self._sync_layout_actions()
 
@@ -1275,12 +1526,27 @@ class MainWindow(QMainWindow):
             "left": self.left_dock.isVisible(),
             "viewer": self.stack.isVisible() and self.stack.currentIndex() == 1,
             "agent": self.agent_dock.isVisible(),
+            "mf4": self.mf4_dock.isVisible(),
+            "analysis": self.analysis_dock.isVisible(),
             "bottom": self.bottom_dock.isVisible(),
         }
         for key, action in self._panel_actions.items():
             action.blockSignals(True)
             action.setChecked(bool(states.get(key, True)))
             action.blockSignals(False)
+        for key, name in (
+            ("left", "act_tb_sections"),
+            ("agent", "act_tb_agent"),
+            ("mf4", "act_tb_mf4"),
+            ("analysis", "act_tb_analysis"),
+            ("bottom", "act_tb_workbench"),
+        ):
+            action = getattr(self, name, None)
+            if action is not None:
+                action.blockSignals(True)
+                action.setChecked(bool(states.get(key, False)))
+                action.blockSignals(False)
+
         for (kind, widget), action in self._tab_actions.items():
             tabs = self._tabs_for(kind)
             if tabs is None:
@@ -1311,168 +1577,364 @@ class MainWindow(QMainWindow):
             menu.addAction(self.act_max_bottom)
             self._add_move_actions(menu)
         else:
-            minimize = menu.addAction("Minimize this bar")
+            minimize = menu.addAction("Hide this panel")
             minimize.triggered.connect(
                 lambda: self._set_panel_visible(kind, False)
             )
-            maximize = menu.addAction("Maximize this bar")
+            maximize = menu.addAction("Maximize this panel")
             maximize.triggered.connect(lambda: self._maximize_panel(kind))
             if kind in ("left", "agent"):
-                self._add_panel_move_menu(menu, kind, f"Move {kind} panel")
+                self._add_panel_move_menu(menu, kind, "Move this panel")
         menu.addAction(self.act_restore_layout)
         menu.exec(tabs.tabBar().mapToGlobal(pos))
 
+    def _build_toolbar(self) -> None:
+        """Main toolbar: file actions, sync status, panels, save, theme, help.
+
+        Grouped left to right in the order a reviewer works: open data, check
+        the synchronisation, open the panels needed, save the results.
+        """
+        toolbar = QToolBar("Main toolbar", self)
+        toolbar.setObjectName("mainToolbar")
+        toolbar.setMovable(False)
+        toolbar.setFloatable(False)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
+        self.main_toolbar = toolbar
+
+        def add(text, slot, checkable=False, checked=False, tip=""):
+            action = QAction(text, self)
+            action.setCheckable(bool(checkable))
+            if tip:
+                action.setToolTip(tip)
+            if checkable:
+                action.setChecked(bool(checked))
+                action.toggled.connect(slot)
+            else:
+                action.triggered.connect(lambda _checked=False, s=slot: s())
+            toolbar.addAction(action)
+            return action
+
+        self.act_tb_open = add("Open pack", self.pick_file, tip="Open a .pack recording (Ctrl+O)")
+        self.act_tb_mf4_load = add(
+            "Load MF4", self.pick_mf4,
+            tip="Attach the MF4 measurement of the same run (Ctrl+M)",
+        )
+        toolbar.addSeparator()
+        self.sync_chip = QToolButton()
+        self.sync_chip.setObjectName("syncChip")
+        self.sync_chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.sync_chip.clicked.connect(self._sync_chip_clicked)
+        toolbar.addWidget(self.sync_chip)
+
+        spacer = QWidget(self)
+        spacer.setObjectName("toolbarSpacer")
+        spacer.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        spacer.setStyleSheet("background: transparent;")
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+
+        self.act_tb_sections = add(
+            "Browser", lambda checked: self._set_panel_visible("left", checked),
+            True, False, "Channels, frames and MF4 signal list",
+        )
+        self.act_tb_mf4 = add(
+            "MF4 && Sync", lambda checked: self._set_panel_visible("mf4", checked),
+            True, False, "Signals, plots, events, explain, join and compare",
+        )
+        self.act_tb_analysis = add(
+            "Analysis", lambda checked: self._set_panel_visible("analysis", checked),
+            True, False, "Event delays & KPIs, lanes & LDW, compare runs, batch dashboard",
+        )
+        self.act_tb_agent = add(
+            "Agent", lambda checked: self._set_panel_visible("agent", checked),
+            True, False, "Agent chat and source-code evidence",
+        )
+        self.act_tb_workbench = add(
+            "Workbench", lambda checked: self._set_panel_visible("bottom", checked),
+            True, False, "Save data, notes and logs",
+        )
+        toolbar.addSeparator()
+        self.act_tb_save = add(
+            "Save data…", self.open_save_data,
+            tip="Choose what to save and write it to a new folder (Ctrl+E)",
+        )
+        save_button = toolbar.widgetForAction(self.act_tb_save)
+        if save_button is not None:
+            save_button.setObjectName("primaryAction")
+        toolbar.addSeparator()
+        self.act_theme = add("Light mode", self.toggle_theme, tip="Switch the colour theme")
+        self.act_guide = add("Guide", self.show_guide, tip="Open the user guide (F1)")
+        self._update_theme_action()
+        self._update_action_states()
+
+    def _update_action_states(self) -> None:
+        """Enable only the actions that make sense for what is open."""
+        has_pack = self.pack is not None
+        for name in ("act_tb_save",):
+            action = getattr(self, name, None)
+            if action is not None:
+                action.setEnabled(has_pack)
+
+    def _update_theme_action(self) -> None:
+        action = getattr(self, "act_theme", None)
+        if action is not None:
+            action.setText("Light mode" if self.theme_mode == "dark" else "Dark mode")
+
+    def toggle_theme(self) -> None:
+        self.set_theme("light" if self.theme_mode == "dark" else "dark")
+
+    def set_theme(self, mode: str) -> str:
+        self.theme_mode = theme.apply(QApplication.instance(), str(mode))
+        self.settings.setValue("theme", self.theme_mode)
+        self.refresh_theme()
+        return self.theme_mode
+
+    def refresh_theme(self) -> None:
+        """Repaint custom-painted widgets and refresh derived theme colours."""
+        for widget in QApplication.allWidgets():
+            if widget.isVisible():
+                widget.update()
+        self.news_panel.refresh_theme()
+        self._update_theme_action()
+        self._update_sync_chip()
+        self._sync_layout_actions()
+        self.statusBar().showMessage(f"{self.theme_mode.title()} theme", 2500)
+
+    def open_save_data(self) -> None:
+        """Show the Save data page of the Workbench."""
+        if self.stack.currentIndex() != 1 and self.pack is not None:
+            self.stack.setCurrentIndex(1)
+        self._set_panel_visible("bottom", True)
+        self._show_workbench_tab(self.bottom.indexOf(self.export_panel))
+
+    # -- status bar & sync chip ---------------------------------------------
+
+    def _build_status_bar(self) -> None:
+        bar = self.statusBar()
+        bar.setSizeGripEnabled(True)
+        self.status_pack = QLabel("No pack")
+        self.status_mf4 = QLabel("No MF4")
+        self.status_frame = QLabel("")
+        for label in (self.status_frame, self.status_mf4, self.status_pack):
+            bar.addPermanentWidget(label)
+        self.credit = QLabel("Designed and developed by MM")
+        self.credit.setObjectName("credit")
+        bar.addPermanentWidget(self.credit)
+        self.viewer.frameChanged.connect(self._update_status_frame)
+
+    def _update_status_frame(self, index: int) -> None:
+        if self.pack is None:
+            self.status_frame.setText("")
+            return
+        times = self.pack.frame_times()
+        t = times[index] if 0 <= index < len(times) else None
+        text = f"Frame {index} / {len(self.pack.frames) - 1}"
+        if t is not None:
+            text += f"  ·  {t:.3f} s"
+            if self.mf4 is not None:
+                text += f"  ·  MF4 {t + self.offset:.3f} s"
+        self.status_frame.setText(text)
+
+    def _update_status_files(self) -> None:
+        if self.pack is not None:
+            summary = self.pack.summary()
+            self.status_pack.setText(
+                f"{self.pack.path.name}  ·  {summary['frames']} frames  ·  "
+                f"{self.pack.duration():.1f} s"
+            )
+        else:
+            self.status_pack.setText("No pack")
+        if self.mf4 is not None:
+            self.status_mf4.setText(
+                f"{Path(self.mf4.path).name}  ·  {len(self.mf4.signal_names()):,} signals"
+            )
+        else:
+            self.status_mf4.setText("No MF4")
+
+    def sync_summary(self) -> dict:
+        """State of the pack/MF4 synchronisation for the chip, exports and agents."""
+        result = self.sync_result or {}
+        if self.mf4 is None:
+            state = "no-mf4"
+        elif not result:
+            state = "manual"
+        elif result.get("mismatch"):
+            state = "mismatch"
+        elif abs(float(result.get("offset") or 0.0) - float(self.offset)) > 0.005:
+            state = "manual"
+        else:
+            state = str(result.get("quality") or "unknown")
+        return {
+            "state": state,
+            "offset_s": float(self.offset),
+            "auto_offset_s": result.get("offset"),
+            "quality": result.get("quality"),
+            "method": result.get("method"),
+            "confidence": result.get("confidence"),
+            "speed_rmse_kph": result.get("speed_rmse_kph"),
+            "warnings": list(result.get("warnings") or []),
+            "reason": result.get("reason"),
+            "mismatch": bool(result.get("mismatch")),
+        }
+
+    def _update_sync_chip(self) -> None:
+        chip = getattr(self, "sync_chip", None)
+        if chip is None:
+            return
+        info = self.sync_summary()
+        state = info["state"]
+        colour = theme.MUTED
+        if state == "no-mf4":
+            text = "MF4: not loaded"
+            tip = "Load the MF4 of the same run to synchronise it with the pack"
+        elif state == "mismatch":
+            colour = theme.DANGER
+            text = "●  Pack and MF4 do not match"
+            tip = info.get("reason") or "The files are from different runs"
+        elif state == "good":
+            colour = theme.OK
+            text = f"●  Synced  {self.offset:+.3f} s"
+            tip = (
+                f"{info.get('method')}\nspeed residual "
+                f"{info.get('speed_rmse_kph')} km/h · confidence {info.get('confidence')}"
+            )
+        elif state in ("fair", "clock-only"):
+            colour = theme.WARN
+            label = "Synced (check)" if state == "fair" else "Synced by file clocks"
+            text = f"●  {label}  {self.offset:+.3f} s"
+            tip = info.get("method") or ""
+        elif state == "manual":
+            colour = theme.WARN
+            text = f"●  Manual offset  {self.offset:+.3f} s"
+            tip = "The offset was set by hand; run Data → Synchronise to measure it"
+        else:
+            colour = theme.DANGER
+            text = f"●  Sync unverified  {self.offset:+.3f} s"
+            tip = info.get("reason") or "Set the offset by hand or check the files"
+        warnings = info.get("warnings") or []
+        if warnings:
+            tip += "\n\n" + "\n".join(f"• {w}" for w in warnings[:4])
+        chip.setText(text)
+        chip.setToolTip(tip + "\n\nClick to open the synchronisation controls.")
+        chip.setStyleSheet(f"QToolButton#syncChip {{ color: {colour}; }}")
+
+    def _sync_chip_clicked(self) -> None:
+        if self.mf4 is None:
+            self.pick_mf4()
+            return
+        self._show_mf4_page("events")
+
+    def _show_left_page(self, widget) -> None:
+        index = self.left.tabs.indexOf(widget)
+        if index >= 0:
+            self.left.tabs.setCurrentIndex(index)
+        self._set_panel_visible("left", True)
+
+    def _show_mf4_page(self, name: str = "signals") -> None:
+        self.mf4_workspace.show_page(name)
+        self._set_panel_visible("mf4", True)
+
+    def _show_plot_page(self, names=None) -> None:
+        self.mf4_workspace.show_page("plots")
+        self._set_panel_visible("mf4", True)
+        if names:
+            self.viewer.plots.select_signals(list(names))
+
+    def _show_agent_page(self, name: str = "agent") -> None:
+        self._set_panel_visible("agent", True)
+        if name == "code":
+            self.code_panel.setFocus()
+        else:
+            self.agent.input.setFocus()
+
     def _build_menu(self) -> None:
+        def action(menu, text, slot, shortcut=None, tip=""):
+            act = QAction(text, self)
+            if shortcut:
+                act.setShortcut(shortcut)
+            if tip:
+                act.setToolTip(tip)
+            act.triggered.connect(lambda _checked=False, s=slot: s())
+            menu.addAction(act)
+            return act
+
         file_menu = self.menuBar().addMenu("&File")
-        act_open = QAction("Open pack...", self)
-        act_open.setShortcut("Ctrl+O")
-        act_open.triggered.connect(self.pick_file)
-        file_menu.addAction(act_open)
-        act_folder = QAction("Open folder...", self)
-        act_folder.triggered.connect(self.pick_folder)
-        file_menu.addAction(act_folder)
+        action(file_menu, "Open pack…", self.pick_file, "Ctrl+O")
+        action(file_menu, "Open folder…", self.pick_folder)
+        action(file_menu, "Load MF4…", self.pick_mf4, "Ctrl+M")
         file_menu.addSeparator()
-        act_open_view = QAction("Open view/session...", self)
-        act_open_view.setShortcut("Ctrl+Shift+O")
-        act_open_view.triggered.connect(self.load_view_dialog)
-        file_menu.addAction(act_open_view)
-        act_save_view = QAction("Save view/session...", self)
-        act_save_view.setShortcut("Ctrl+Shift+S")
-        act_save_view.triggered.connect(self.save_view_dialog)
-        file_menu.addAction(act_save_view)
+        action(file_menu, "Save data…", self.open_save_data, "Ctrl+E")
+        action(file_menu, "Export HTML event report…", self.export_html_report, "Ctrl+Shift+E")
+        action(
+            file_menu, "Export event folders…",
+            lambda: self.events_panel._export() if self.mf4 else self.pick_mf4(),
+        )
         file_menu.addSeparator()
-        act_mf4 = QAction("Load MF4...", self)
-        act_mf4.setShortcut("Ctrl+M")
-        act_mf4.triggered.connect(self.pick_mf4)
-        file_menu.addAction(act_mf4)
+        action(file_menu, "Open session…", self.load_view_dialog, "Ctrl+Shift+O")
+        action(file_menu, "Save session…", self.save_view_dialog, "Ctrl+Shift+S")
         file_menu.addSeparator()
-        act_home = QAction("Start screen", self)
-        act_home.triggered.connect(lambda: self.stack.setCurrentIndex(0))
-        file_menu.addAction(act_home)
-        file_menu.addSeparator()
-        act_quit = QAction("Quit", self)
-        act_quit.setShortcut("Ctrl+Q")
-        act_quit.triggered.connect(self.close)
-        file_menu.addAction(act_quit)
+        action(file_menu, "Start screen", lambda: self.stack.setCurrentIndex(0))
+        action(file_menu, "Quit", self.close, "Ctrl+Q")
+
+        view_menu = self.menuBar().addMenu("&View")
+        self._build_layout_menu(view_menu)
+        view_menu.addSeparator()
+        action(view_menu, "Toggle light / dark theme", self.toggle_theme)
+        act_full = QAction("Full screen", self)
+        act_full.setShortcut("F11")
+        act_full.triggered.connect(
+            lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen()
+        )
+        view_menu.addAction(act_full)
+
+        data_menu = self.menuBar().addMenu("&Data")
+        action(
+            data_menu, "Synchronise pack and MF4", self.auto_align_clocks, "Ctrl+Shift+A",
+            "Measure the offset from the file clocks and the ego speed",
+        )
+        action(data_menu, "Synchronisation controls…", lambda: self._show_mf4_page("events"))
+        data_menu.addSeparator()
+        action(
+            data_menu, "Detect events (AEB / FCW / LDW)",
+            lambda: self.detect_events(["AEB", "FCW", "LDW"]),
+        )
+        action(data_menu, "Previous event", lambda: self.events_panel._step_event(-1), "Alt+Left")
+        action(data_menu, "Next event", lambda: self.events_panel._step_event(1), "Alt+Right")
+        data_menu.addSeparator()
+        action(data_menu, "Validate pack…", self.validate_pack)
+        action(data_menu, "Compare with another pack…", self.pick_compare_pack)
 
         tools_menu = self.menuBar().addMenu("&Tools")
-        act_mcp = QAction("MCP setup...", self)
-        act_mcp.triggered.connect(lambda: McpDialog(self).exec())
-        tools_menu.addAction(act_mcp)
-        act_export = QAction("Export...", self)
-        act_export.setShortcut("Ctrl+E")
-        act_export.triggered.connect(self._export_current)
-        tools_menu.addAction(act_export)
-        act_detect = QAction("Detect events (AEB/FCW/LDW)", self)
-        act_detect.triggered.connect(lambda: self.detect_events(["AEB", "FCW", "LDW"]))
-        tools_menu.addAction(act_detect)
-        act_auto = QAction("Auto-align pack and MF4 clocks", self)
-        act_auto.setShortcut("Ctrl+Shift+A")
-        act_auto.triggered.connect(self.auto_align_clocks)
-        tools_menu.addAction(act_auto)
-        act_report = QAction("Export HTML event report...", self)
-        act_report.setShortcut("Ctrl+Shift+E")
-        act_report.triggered.connect(self.export_html_report)
-        tools_menu.addAction(act_report)
-        act_prev = QAction("Previous event", self)
-        act_prev.setShortcut("Alt+Left")
-        act_prev.triggered.connect(lambda: self.events_panel._step_event(-1))
-        tools_menu.addAction(act_prev)
-        act_next = QAction("Next event", self)
-        act_next.setShortcut("Alt+Right")
-        act_next.triggered.connect(lambda: self.events_panel._step_event(1))
-        tools_menu.addAction(act_next)
-        act_events = QAction("Export events...", self)
-        act_events.triggered.connect(
-            lambda: self.events_panel._export() if self.mf4 else self.pick_mf4()
-        )
-        tools_menu.addAction(act_events)
-
-        self.act_guide = QAction("&Guide", self)
-        self.act_guide.setToolTip("Open the bundled guide.txt help file")
-        self.act_guide.setStatusTip("Open guide.txt in the default text viewer")
-        self.act_guide.triggered.connect(self.open_guide)
-        self.menuBar().addAction(self.act_guide)
-
-        bars_menu = self.menuBar().addMenu("&Bars")
-        bars_menu.setToolTip("Hide, minimize, maximize or reopen every bar and tab")
-        self._build_layout_menu(bars_menu)
+        action(tools_menu, "Agent access (IPC / MCP)…", lambda: McpDialog(self).exec())
+        action(tools_menu, "Agent && Code panel", lambda: self._show_agent_page("agent"))
+        action(tools_menu, "Logs", lambda: self._show_workbench_tab(self.bottom.indexOf(self.news_panel)))
 
         help_menu = self.menuBar().addMenu("&Help")
-        act_about = QAction("About", self)
-        act_about.triggered.connect(self._about)
-        help_menu.addAction(act_about)
+        act_guide = action(help_menu, "Guide", self.show_guide, "F1")
+        act_guide.setToolTip("Open the user guide")
+        help_menu.addSeparator()
+        action(help_menu, "About Pack Parser", self._about)
 
-    def open_guide(self) -> None:
-        """Open guide.txt from the source tree or from the one-file build."""
-        path = guide_path()
-        if not path.exists():
-            QMessageBox.warning(
-                self,
-                "Guide",
-                f"guide.txt was not found.\n\nExpected:\n{path}",
-            )
-            return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-            QMessageBox.warning(
-                self,
-                "Guide",
-                f"Could not open guide.txt with the default text viewer.\n\n{path}",
-            )
-            return
-        self.statusBar().showMessage(f"Opened {path.name}", 4000)
+    def show_guide(self) -> None:
+        """Open the bundled user guide in its own searchable window."""
+        self.guide_dialog = open_guide(self)
 
     def _about(self) -> None:
-        QMessageBox.information(
+        QMessageBox.about(
             self,
-            "pack-parser",
-            "pack-parser 0.10.2\n\n"
-            "Reads Matrix Client .pack recordings: camera JPEGs, per-frame channel "
-            "payloads and the protobuf schema recovered from the Matrix Client "
-            "binaries. Bounding boxes (pixel rectangles, pixel sizes and 3D boxes), "
-            "lanes, ego motion and AEB/FCW flags are decoded from the pack itself.\n\n"
-            "0.10.2: detector-space camera lanes, a draggable live speed badge, "
-            "0.25x-4x timestamp-based replay, a movable Workbench dock, a "
-            "scrollable News box for every warning, and only-visible-tab refresh "
-            "for smooth split view. Also includes Odometry and Split views, "
-            "explicit BEV/3D zoom, and readable exports for "
-            "objects, lanes, odometry, channels, events, plots and MF4 data. Clock alignment "
-            "uses several shared motion signals "
-            "and event timing, allows negative offsets, and shows confidence, "
-            "evidence and warnings. Events display a Pack evidence column so an "
-            "MF4-only AEB/FCW/LDW window is never treated as pack-confirmed. "
-            "Compare includes a side-by-side 3D/BEV tab and an A/B MF4 plot; Plots "
-            "can filter by source, shade event windows and maximize; narrow tables "
-            "show the full signal name on hover.\n\n"
-            "0.9.1: every bar and tab can be hidden, reopened, minimized or "
-            "maximized from the Bars menu or a right-click; Compare covers "
-            "packs, a second MF4, a side-by-side scene and two code versions; the "
-            "Note tab saves anywhere; reads and downloads show the rotating SWM "
-            "card; the Code tab opens the SWM GitLab login and states plainly when "
-            "there is not enough data to conclude why an event triggered or was "
-            "inhibited.\n\n"
-            "An ASAM MDF4 measurement is optional (Ctrl+M): load one for the decoded "
-            "signal browser, lane-departure events and event export. Those views stay "
-            "disabled until an MF4 is loaded.\n\n"
-            "New in 0.8: a read-only Code tab for the ADAS source tree (working tree, "
-            "branch, tag or commit) with AEB/FCW/LDW trigger and inhibit evidence "
-            "compared against the MF4, plus stop distance in cm when the ego reaches "
-            "zero speed. No API address is built in any more: every user enters their "
-            "own endpoint. The start screen always appears first.\n\n"
-            "New in 0.7: a Plots tab for pack metrics and MF4 signals, speed timeline "
-            "with event windows, automatic clock "
-            "alignment, event review notes, per-event HTML reports, derived "
-            "signals, two-pack compare, a joined pack/CAN/MF4 table, stable track "
-            "ages and motion trails, a \"why flagged?\" panel, shareable session "
-            "files and a cached pack index for near-instant reopen.\n\n"
-            "The agent panel connects to your own OpenAI-compatible endpoint, shows "
-            "a green dot and Hello <name>@SWMotion, and can operate the app: jump to "
-            "frames by event, speed, distance or any "
-            "channel value, switch views, select or hide objects, open files, inspect "
-            "connected source code, calculate "
-            "statistics and write exports.\n\n"
-            "Events export as folders with frame pictures, all signal values and the "
-            "bounding boxes at that moment.",
+            "About Pack Parser",
+            f"<h3>Pack Parser {__version__}</h3>"
+            "<p>Reads Matrix Client <code>.pack</code> recordings without the "
+            "Matrix Client: camera frames, objects (2D and 3D), lanes, ego motion "
+            "and AEB/FCW flags are decoded with the protobuf schema recovered "
+            "from the client.</p>"
+            "<p>An ASAM MDF4 measurement of the same run can be attached. Its "
+            "clock is synchronised automatically from the file clocks and the "
+            "ego speed, and files from different runs are detected.</p>"
+            "<p>Everything in the window is available to outside agents over "
+            "IPC and MCP (Tools → Agent access).</p>",
         )
 
     # -- loading -----------------------------------------------------------
@@ -1526,13 +1988,32 @@ class MainWindow(QMainWindow):
         lst.itemDoubleClicked.connect(lambda _: chosen())
         picker.exec()
 
+    def open_run(self, pack_path: str, mf4_path: str = "", frame: int | None = None) -> str:
+        """Open a pack and, once it is loaded, its MF4 and a frame."""
+        if not pack_path or not Path(pack_path).is_file():
+            raise ValueError(f"not a pack file: {pack_path}")
+        self._pending_mf4 = mf4_path if mf4_path and Path(mf4_path).is_file() else None
+        self._pending_frame = int(frame) if frame not in (None, "") else None
+        if self.pack is not None and Path(self.pack.path) == Path(pack_path):
+            if self._pending_mf4 and (self.mf4 is None or Path(self.mf4.path) != Path(self._pending_mf4)):
+                pending, self._pending_mf4 = self._pending_mf4, None
+                self.load_mf4(pending)
+            if self._pending_frame is not None:
+                self._jump_to_frame(self._pending_frame)
+                self._pending_frame = None
+            self.raise_()
+            self.activateWindow()
+            return f"showing {Path(pack_path).name}"
+        self.load_pack(str(pack_path))
+        return f"opening {Path(pack_path).name}" + (" with its MF4" if self._pending_mf4 else "")
+
     def load_pack(self, path: str) -> None:
         if self.worker is not None:
             return
         self.statusBar().showMessage(f"scanning {path} ...")
         self._show_busy(f"Reading {Path(path).name}...")
-        self.progress = QProgressDialog("SWM — scanning pack...", "Cancel", 0, 100, self)
-        self.progress.setWindowTitle("SWM")
+        self.progress = QProgressDialog(f"Reading {Path(path).name}…", "Cancel", 0, 100, self)
+        self.progress.setWindowTitle("Pack Parser")
         self.progress.setWindowModality(Qt.WindowModality.NonModal)
         self.progress.setMinimumDuration(0)
         self.progress.setValue(0)
@@ -1581,6 +2062,7 @@ class MainWindow(QMainWindow):
         self.left.set_pack(pack)
         self.viewer.set_pack(pack)
         self.agent.set_pack(pack)
+        self.mf4_workspace.set_context(pack, self.mf4, self.offset)
         self.export_panel.set_pack(pack)
         self.export_panel.set_context(self.mf4, self.offset)
         self.events_panel.set_pack(pack)
@@ -1601,19 +2083,30 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(1)
         QTimer.singleShot(0, self._apply_split_sizes)
         s = pack.summary()
-        self.setWindowTitle(f"pack-parser - {pack.path.name}")
+        self.setWindowTitle(f"{pack.path.name} — Pack Parser")
         self.statusBar().showMessage(
-            f"{pack.path.name}  |  {s['frames']} frames  |  {s['channels']} channels  |  "
-            f"{s['size'] / 1048576:.1f} MB  |  {s['opaque_bytes'] / 1048576:.1f} MB opaque"
+            f"Opened {pack.path.name}: {s['frames']} frames, {s['channels']} channels",
+            6000,
         )
+        self._update_status_files()
+        self._update_status_frame(self.viewer.frame_index)
+        self._update_action_states()
+        self.analysis_panel.set_context(self.pack, self.mf4, self.offset, self.sync_result)
+        if self._pending_frame is not None:
+            frame, self._pending_frame = self._pending_frame, None
+            QTimer.singleShot(0, lambda f=frame: self._jump_to_frame(f))
+        if self._pending_mf4:
+            pending, self._pending_mf4 = self._pending_mf4, None
+            if self.mf4 is None or Path(self.mf4.path) != Path(pending):
+                QTimer.singleShot(0, lambda path=pending: self.load_mf4(path))
         if self.mf4 is not None:
             self._apply_offset_bounds()
-            self.statusBar().showMessage("aligning pack and MF4 clocks ...")
-            self._show_busy("Aligning pack and MF4 clocks from shared signals...")
+            self.statusBar().showMessage("Synchronising pack and MF4 clocks…")
+            self._show_busy("Synchronising pack and MF4 clocks…")
             QApplication.processEvents()
             result = self._auto_align_result(quiet=True)
             if not result or not result.get("ok"):
-                self.offset = self._default_offset(self.mf4)
+                self._apply_unsynced_offset(result, self.mf4)
             self._hide_busy()
             self.events_panel.set_offset(self.offset)
             self.viewer.set_context(self.mf4, self.offset)
@@ -1676,16 +2169,17 @@ class MainWindow(QMainWindow):
         self.events_panel.set_recording(mdf)
         self.events_panel.set_busy(False)
         self._apply_offset_bounds()
-        self.statusBar().showMessage("aligning pack and MF4 clocks ...")
-        self._show_busy("Aligning pack and MF4 clocks from shared signals...")
+        self.statusBar().showMessage("Synchronising pack and MF4 clocks…")
+        self._show_busy("Synchronising pack and MF4 clocks…")
         QApplication.processEvents()
         result = self._auto_align_result(quiet=True)
         if not result or not result.get("ok"):
-            self.offset = self._default_offset(mdf)
+            self._apply_unsynced_offset(result, mdf)
         self._hide_busy()
         self.events_panel.set_offset(self.offset)
         self.viewer.set_context(mdf, self.offset)
-        self.export_panel.set_context(mdf, self.offset)
+        self.export_panel.set_context(mdf, self.offset, self.sync_result)
+        self.mf4_workspace.set_context(self.pack, mdf, self.offset)
         self.agent.set_mf4(mdf, self.offset)
         self.explain_panel.set_mf4(mdf)
         self.explain_panel.set_offset(self.offset)
@@ -1696,10 +2190,22 @@ class MainWindow(QMainWindow):
             pack=self.pack, mf4=mdf, code=self.code_panel.project
         )
         self.settings.setValue("last_mf4", str(mdf.path))
-        self.statusBar().showMessage(
-            f"{mdf.path.name}  |  {len(mdf.signal_names())} channels  |  "
-            f"{mdf.duration():.1f} s"
-        )
+        self.analysis_panel.set_context(self.pack, mdf, self.offset, self.sync_result)
+        self._update_status_files()
+        self._update_sync_chip()
+        self._update_status_frame(self.viewer.frame_index)
+        sync = self.sync_summary()
+        if sync["mismatch"]:
+            self.statusBar().showMessage("The pack and the MF4 are from different runs", 10000)
+            self.news_panel.show_message(
+                "error", "Pack and MF4 do not match", str(sync.get("reason") or "")
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Loaded {mdf.path.name}: {len(mdf.signal_names()):,} signals, "
+                f"{mdf.duration():.1f} s · offset {self.offset:+.3f} s",
+                8000,
+            )
         self.detect_events(
             [k for k, b in self.events_panel.kind_boxes.items() if b.isChecked()]
         )
@@ -1707,6 +2213,27 @@ class MainWindow(QMainWindow):
         if restore:
             self._pending_restore = None
             self._apply_restore(restore)
+
+    def _apply_unsynced_offset(self, result: dict | None, mdf) -> None:
+        """Offset to use when no valid synchronisation was found.
+
+        Files from different runs keep their true clock relation (the MF4 then
+        lies outside the pack, so none of its events are drawn on this pack's
+        timeline).  Otherwise a starting guess is used and labelled manual.
+        """
+        if result and result.get("mismatch") and result.get("offset") is not None:
+            offset = float(result["offset"])
+            spin = self.events_panel.spin_offset
+            low = min(spin.minimum(), offset - 1.0)
+            high = max(spin.maximum(), offset + 1.0)
+            self.events_panel.set_offset_range(low, high)
+            spin.blockSignals(True)
+            spin.setValue(offset)
+            spin.blockSignals(False)
+            self.set_offset(offset)
+        else:
+            self.offset = self._default_offset(mdf)
+        self._update_sync_chip()
 
     def _offset_bounds(self) -> tuple[float, float]:
         if self.mf4 is None or self.pack is None:
@@ -1749,7 +2276,9 @@ class MainWindow(QMainWindow):
         finally:
             if QApplication.overrideCursor() is not None:
                 QApplication.restoreOverrideCursor()
+        self.sync_result = result
         self.events_panel.set_sync(result)
+        self.export_panel.set_sync(result)
         if result.get("ok"):
             offset = float(result.get("offset", 0.0))
             bounds = result.get("offset_range") or {}
@@ -1761,12 +2290,65 @@ class MainWindow(QMainWindow):
             self.events_panel.spin_offset.blockSignals(False)
             self.set_offset(offset)
         elif not quiet:
-            QMessageBox.information(
-                self, "Auto-align",
-                "The clocks could not be matched automatically.\n\n"
+            QMessageBox.warning(
+                self, "Synchronisation",
+                ("The pack and the MF4 are from different runs.\n\n"
+                 if result.get("mismatch") else
+                 "The clocks could not be matched automatically.\n\n")
                 + str(result.get("reason", "No usable shared signal.")),
             )
+        self._update_sync_chip()
         return result
+
+    def validate_pack(self) -> None:
+        if self.pack is None:
+            QMessageBox.information(self, "Validate pack", "Open a pack first.")
+            return
+        self.statusBar().showMessage("Validating the pack…")
+        QApplication.processEvents()
+        try:
+            report = self.pack.validation(deep=True)
+        except Exception as exc:  # noqa: BLE001 - report, do not crash
+            QMessageBox.warning(self, "Validate pack", f"Validation failed: {exc}")
+            return
+        lines = [
+            f"File: {report['path']}",
+            f"Size: {report['size'] / 1048576:.1f} MB",
+            f"Frames: {report.get('frames', 0)}  ·  "
+            f"JPEG records: {report.get('jpeg_records', 0)}  ·  "
+            f"Protobuf records: {report.get('proto_records', 0)}",
+            f"Gaps (opaque blocks): {report.get('gap_records', 0)} "
+            f"({report.get('gap_bytes', 0) / 1048576:.1f} MB)",
+            f"Duration: {report.get('duration_s', 0):.2f} s  ·  "
+            f"fps: {report.get('fps', 0):.2f}",
+            "",
+            "OK: all container and frame checks passed."
+            if report.get("ok") else "Problems found:",
+        ]
+        lines += [f"  • {item}" for item in report.get("problems", [])]
+        if report.get("warnings"):
+            lines.append("")
+            lines.append("Warnings:")
+            lines += [f"  • {item}" for item in report["warnings"]]
+        text = "\n".join(lines)
+        self.news_panel.show_message(
+            "success" if report.get("ok") else "warning",
+            "Pack validation", text,
+        )
+        box = QMessageBox(self)
+        box.setWindowTitle("Pack validation")
+        box.setIcon(
+            QMessageBox.Icon.Information if report.get("ok")
+            else QMessageBox.Icon.Warning
+        )
+        box.setText(text)
+        box.setDetailedText(json.dumps(report, indent=2))
+        box.exec()
+        self.statusBar().showMessage(
+            "Pack validation passed" if report.get("ok")
+            else f"Pack validation found {len(report.get('problems', []))} problem(s)",
+            6000,
+        )
 
     def detect_events(self, kinds: list) -> None:
         if self.mf4 is None:
@@ -1812,7 +2394,11 @@ class MainWindow(QMainWindow):
         self.explain_panel.set_offset(self.offset)
         self.events_panel.set_offset(self.offset)
         self.events_panel.set_fps(self.pack.fps() if self.pack else 25.0)
+        self.mf4_workspace.set_context(self.pack, self.mf4, self.offset)
         self._sync_align_value()
+        self._update_sync_chip()
+        self._update_status_frame(self.viewer.frame_index)
+        self.analysis_panel.set_context(self.pack, self.mf4, self.offset, self.sync_result)
 
     def center_events(self) -> None:
         if self.mf4 is None or self.pack is None or not self.events:
@@ -1874,7 +2460,7 @@ class MainWindow(QMainWindow):
                 self, "Auto-align", "Open a pack and load its MF4 recording first."
             )
             return
-        self._show_busy("Comparing shared motion signals and event timing...")
+        self._show_busy("Synchronising pack and MF4 clocks…")
         QApplication.processEvents()
         result = self._auto_align_result(quiet=False)
         self._hide_busy()
@@ -1888,10 +2474,10 @@ class MainWindow(QMainWindow):
         confidence = result.get("confidence")
         warnings = result.get("warnings") or []
         self.statusBar().showMessage(
-            f"auto-align: offset {self.offset:+.2f} s · "
-            f"{result.get('method', '')} · confidence "
-            f"{confidence if confidence is not None else 'n/a'}"
-            + (f" · {len(warnings)} warning(s)" if warnings else "")
+            f"Synchronised: offset {self.offset:+.3f} s · "
+            f"{result.get('quality', '')} · {result.get('method', '')}"
+            + (f" · {len(warnings)} note(s) in Logs" if warnings else ""),
+            10000,
         )
 
     def export_html_report(self) -> None:
@@ -1958,7 +2544,7 @@ class MainWindow(QMainWindow):
         self._hide_busy()
         self.compare_pack = pack
         self.viewer.compare_panel.set_compare_pack(pack)
-        self.viewer.set_tab(8)
+        self._show_mf4_page("compare")
         self.statusBar().showMessage(
             f"comparing {self.pack.path.name if self.pack else 'A'} with {pack.path.name}"
         )
@@ -2004,7 +2590,7 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         self.viewer.compare_panel.set_mf4_b(mdf)
         self._hide_busy()
-        self.viewer.set_tab(8)
+        self._show_mf4_page("compare")
         self.statusBar().showMessage(
             f"comparing MF4 A with {mdf.path.name}  |  {mdf.duration():.1f} s"
         )
@@ -2080,6 +2666,7 @@ class MainWindow(QMainWindow):
             "offset": float(self.offset),
             "frame": int(self.viewer.frame_index),
             "viewer_tab": int(self.viewer.tabs.currentIndex()),
+            "viewer_page": self.viewer.current_key(),
             "bottom_tab": int(self.bottom.currentIndex()),
             "compare_pack": (
                 str(self.compare_pack.path) if self.compare_pack is not None else ""
@@ -2165,8 +2752,12 @@ class MainWindow(QMainWindow):
             self.viewer.signals.favorites = {str(name) for name in favorites}
             self.viewer.signals.model.set_favorites(self.viewer.signals.favorites)
         try:
-            tab = int(state.get("viewer_tab", 0) or 0)
-            self.viewer.set_tab(tab)
+            page = state.get("viewer_page")
+            if page:
+                self.viewer.show_key(str(page))
+            else:
+                tab = int(state.get("viewer_tab", 0) or 0)
+                self.viewer.set_tab(tab)
             bottom = int(state.get("bottom_tab", 0) or 0)
             self.bottom.setCurrentIndex(max(0, min(self.bottom.count() - 1, bottom)))
         except (TypeError, ValueError):
@@ -2193,6 +2784,7 @@ class MainWindow(QMainWindow):
             "offset": self.settings.value("last_offset", 0.0, type=float),
             "frame": self.settings.value("last_frame", 0, type=int),
             "viewer_tab": self.settings.value("last_viewer_tab", 0, type=int),
+            "viewer_page": self.settings.value("last_viewer_page", "camera", type=str),
             "bottom_tab": self.settings.value("last_bottom_tab", 0, type=int),
             "compare_pack": self.settings.value("last_compare_pack", "", type=str),
             "favorites": sorted(self.viewer.signals.favorites),
@@ -2301,28 +2893,28 @@ class MainWindow(QMainWindow):
         """UI actions the agent can perform (tabs, replay, selection, panels)."""
         viewer = self.viewer
         tabs = {
-            "camera": viewer.canvas,
             "can": viewer.can_panel,
             "objects": viewer.objects,
             "bev": viewer.bev,
             "3d": viewer.scene3d,
-            "signals": viewer.signals,
             "message": viewer.tree,
             "pack": viewer.overview,
-            "compare": viewer.compare_panel,
-            "join": viewer.join_panel,
-            "plots": viewer.plots,
             "odometry": viewer.odometry,
-            "split": viewer.split_view,
         }
         action = str(action or "").strip().lower()
+        if action in ("camera", "viewer_camera"):
+            viewer.show_camera()
+            return "showing the camera"
         if action in tabs:
             page = tabs[action]
+            viewer.show_page(page)
             index = viewer.tabs.indexOf(page)
-            if action == "signals" and self.mf4 is None:
-                return "the Signals tab needs an MF4; none is loaded"
-            viewer.tabs.setCurrentIndex(index)
             return f"switched to {viewer.tabs.tabText(index)}"
+        if action in ("signals", "plots", "compare", "join", "events", "explain"):
+            if action in ("signals", "plots", "compare", "join") and self.mf4 is None:
+                return f"the {action} view needs an MF4; none is loaded"
+            self._show_mf4_page(action)
+            return f"switched to the MF4 {action} view"
         left_tabs = {
             "left_channels": self.left.channels,
             "left_frames": self.left.frames,
@@ -2330,11 +2922,23 @@ class MainWindow(QMainWindow):
         }
         if action in left_tabs:
             page = left_tabs[action]
-            index = self.left.tabs.indexOf(page)
             if action == "left_mf4" and self.mf4 is None:
                 return "the MF4 panel needs an MF4; none is loaded"
-            self.left.tabs.setCurrentIndex(index)
-            return f"switched the left panel to {self.left.tabs.tabText(index)}"
+            self._show_left_page(page)
+            return f"switched the Sections toolbar to {self.left.tabs.tabText(self.left.tabs.indexOf(page))}"
+        if action in ("goto_frame", "frame"):
+            try:
+                target = int(value)
+            except (TypeError, ValueError):
+                return "goto_frame needs an integer frame number"
+            self._jump_to_frame(target)
+            return f"jumped to frame {self.viewer.frame_index}"
+        if action in ("goto_time", "seek"):
+            try:
+                self.viewer._seek_time(float(value))
+            except (TypeError, ValueError):
+                return "goto_time needs a number of seconds"
+            return f"seeked to {float(value):.3f} s"
         if action == "play":
             viewer.btn_play.setChecked(True)
             return "replay playing"
@@ -2376,25 +2980,34 @@ class MainWindow(QMainWindow):
         if action == "home":
             self.stack.setCurrentIndex(0)
             return "showing the start screen"
+        if action in ("mf4", "sync_mf4"):
+            self._show_mf4_page("join")
+            return "showing the Sync with MF4 toolbar"
         if action == "open_export":
-            self._show_workbench_tab(0)
-            return "showing the export dock"
+            self._show_workbench_tab(self.bottom.indexOf(self.export_panel))
+            return "showing the Save data tab"
         if action == "reviews_changed":
             self._apply_reviews(value or {})
             return "reviews refreshed"
         if action == "open_events":
-            self._show_workbench_tab(1)
-            return "showing the events dock"
+            self._show_mf4_page("events")
+            return "showing the MF4 events view"
         if action == "open_explain":
-            self._show_workbench_tab(2)
-            return "showing the explain dock"
+            self._show_mf4_page("explain")
+            return "showing the MF4 explain view"
         if action == "open_code":
-            self._show_workbench_tab(3)
-            return "showing the project code dock"
+            self._show_agent_page("code")
+            return "showing the Agent & Code toolbar"
         if action == "auto_align":
             self.auto_align_clocks()
             return "ran automatic clock alignment"
         if action == "export_report":
+            if value:
+                manifest = write_html_report(
+                    self.pack, self.mf4, self.events, str(value),
+                    offset=self.offset, reviews=self.reviews,
+                )
+                return f"wrote the HTML report ({manifest.get('events', 0)} events) to {value}"
             self.export_html_report()
             return "opened the HTML report path picker"
         if action == "save_view":
@@ -2413,11 +3026,23 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError) as exc:
                 return f"could not load the view: {exc}"
         if action == "open_compare":
+            if value:
+                self.load_compare_pack(str(value))
+                return f"loading comparison pack {Path(str(value)).name}"
             self.pick_compare_pack()
             return "opened the comparison pack picker"
         if action == "load_mf4":
+            if value:
+                return self._agent_open_path(str(value))
             self.pick_mf4()
             return "opened the MF4 file picker"
+        if action in ("open", "open_path"):
+            if not value:
+                return "open needs a file or folder path"
+            return self._agent_open_path(str(value))
+        if action == "save_data":
+            self.open_save_data()
+            return "showing Save data"
         return f"unknown app action: {action}"
 
     def _show_code_snippet(
@@ -2430,20 +3055,92 @@ class MainWindow(QMainWindow):
         )
         return f"opened code subpage: {path}"
 
+    # -- IPC ---------------------------------------------------------------
+
+    def _start_ipc(self) -> None:
+        """Advertise the live app to outside agents (IPC JSON lines).
+
+        There is no connection indicator in the window: agents are optional
+        and their presence does not change what the user sees.
+        """
+        token = str(self.settings.value("ipc_token", "") or "")
+        if not token:
+            from ..ipc import new_token
+
+            token = new_token()
+            self.settings.setValue("ipc_token", token)
+        network = None
+        if str(self.settings.value("ipc_network", "false")).lower() in ("true", "1"):
+            network = True
+        self._ipc = IpcServer(self._ipc_dispatch, self, token=token, network=network)
+        port = self._ipc.start()
+        if port:
+            where = "network + this PC" if self._ipc.network else "this PC"
+            self.statusBar().showMessage(f"Agent access on port {port} ({where})", 4000)
+        else:
+            self.news_panel.show_message(
+                "warning", "Agent access unavailable", str(self._ipc.last_error)
+            )
+
+    def set_network_access(self, enabled: bool, defer: bool = False) -> dict:
+        """Allow (token-protected) agent access from other computers.
+
+        ``defer`` lets an agent switch the mode over the connection it is using:
+        the listener restarts after the reply has been sent.
+        """
+        if self._ipc is None:
+            raise ValueError("agent access is not running")
+        if defer:
+            QTimer.singleShot(150, lambda: self.set_network_access(enabled))
+            info = self.access_info()
+            info.update({"network": bool(enabled), "pending": True})
+            return info
+        port = self._ipc.set_network(bool(enabled))
+        self.settings.setValue("ipc_network", "true" if enabled else "false")
+        self.news_panel.show_message(
+            "info", "Agent access",
+            f"Network access {'on' if enabled else 'off'} (port {port})",
+        )
+        return self.access_info()
+
+    def renew_access_token(self) -> str:
+        if self._ipc is None:
+            raise ValueError("agent access is not running")
+        token = self._ipc.set_token()
+        self.settings.setValue("ipc_token", token)
+        return token
+
+    def access_info(self) -> dict:
+        info = self._ipc.describe() if self._ipc is not None else {"listening": False}
+        info.pop("token", None)
+        return info
+
+    def _ipc_dispatch(self, method: str, params: dict):
+        """Every IPC request goes through the documented app API."""
+        return self.api.call(method, params or {})
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
+        if getattr(theme, "_TARGET", None) is self:
+            theme._TARGET = None
         if self._sizes_applied:
             self.settings.setValue(
                 "dock_sizes",
                 [max(180, self.left_dock.width()), max(220, self.agent_dock.width())],
             )
-            if not self.bottom_dock.isFloating() and self.bottom_dock.isVisible():
+            if (
+                not self.bottom_dock.isFloating()
+                and self.bottom_dock.isVisible()
+                and not self._bottom_minimized
+            ):
                 area = self.dockWidgetArea(self.bottom_dock)
                 if area in (
                     Qt.DockWidgetArea.LeftDockWidgetArea,
                     Qt.DockWidgetArea.RightDockWidgetArea,
                 ):
-                    self.settings.setValue("dock_width", self.bottom_dock.width())
+                    self.settings.setValue(
+                        "dock_width", max(320, self.bottom_dock.width())
+                    )
                 else:
                     self.settings.setValue("dock_height", self.bottom_dock.height())
         if self.pack is not None:
@@ -2454,6 +3151,7 @@ class MainWindow(QMainWindow):
             self.settings.setValue("last_offset", float(self.offset))
             self.settings.setValue("last_frame", int(self.viewer.frame_index))
             self.settings.setValue("last_viewer_tab", int(self.viewer.tabs.currentIndex()))
+            self.settings.setValue("last_viewer_page", self.viewer.current_key())
             self.settings.setValue("last_bottom_tab", int(self.bottom.currentIndex()))
             self.settings.setValue(
                 "last_compare_pack",
@@ -2461,6 +3159,7 @@ class MainWindow(QMainWindow):
             )
         self.code_panel.stop()
         self.viewer.compare_panel.stop()
+        self.analysis_panel.stop()
         for thread in (self.worker, self.mf4_worker, self.compare_worker,
                        self.compare_mf4_worker, self.events_worker,
                        getattr(self.agent, "connector", None),
@@ -2483,6 +3182,9 @@ class MainWindow(QMainWindow):
         if self.compare_mf4 is not None:
             self.compare_mf4.close()
             self.compare_mf4 = None
+        if self._ipc is not None:
+            self._ipc.stop()
+            self._ipc = None
         super().closeEvent(event)
 
 

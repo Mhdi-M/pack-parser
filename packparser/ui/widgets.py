@@ -119,6 +119,9 @@ class OverflowBar(QWidget):
         self._menu = QMenu(self._more)
         self._more.setMenu(self._menu)
         self._more.hide()
+        # Controls keep their natural width and sit at the start of the row;
+        # the stretch takes the spare space instead of inflating every button.
+        self._layout.addStretch(1)
         self._layout.addWidget(self._more)
         self._relayout_pending = False
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
@@ -130,7 +133,23 @@ class OverflowBar(QWidget):
         if widget is None or widget is self._more:
             return
         self._items.append((widget, int(priority)))
-        self._layout.insertWidget(max(0, self._layout.count() - 1), widget, 0)
+        # Labels that elide (Ignored/Expanding width) absorb the spare space;
+        # buttons and combo boxes keep their natural width.
+        policy = widget.sizePolicy().horizontalPolicy()
+        stretch = 1 if policy in (
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.MinimumExpanding,
+        ) else 0
+        self._layout.insertWidget(max(0, self._layout.count() - 2), widget, stretch)
+
+    def set_priority(self, widget: QWidget, priority: int) -> None:
+        """Raise or lower a control so an active one stays out of the menu."""
+        for index, (existing, _old) in enumerate(self._items):
+            if existing is widget:
+                self._items[index] = (widget, int(priority))
+                self._schedule_relayout()
+                return
 
     def add_layout(self, layout, priority: int = 0) -> None:
         """Add a small layout as controls; each child is added individually."""
@@ -225,7 +244,7 @@ class OverflowBar(QWidget):
         # order: controls towards the right are the first to move into "…".
         order = sorted(
             enumerate(self._items),
-            key=lambda pair: (pair[1][1], -pair[0]),
+            key=lambda pair: (-pair[1][1], -pair[0]),
         )
         hidden: set[QWidget] = set()
         used = 0
@@ -393,12 +412,12 @@ class CollapsibleBox(QFrame):
         self.header = QFrame()
         self.header.setObjectName("boxHeader")
         head = QHBoxLayout(self.header)
-        head.setContentsMargins(12, 9, 10, 9)
-        head.setSpacing(12)
+        head.setContentsMargins(10, 4, 8, 4)
+        head.setSpacing(8)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
+        text_col.setSpacing(0)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("boxTitle")
         text_col.addWidget(self.title_label)
@@ -426,8 +445,8 @@ class CollapsibleBox(QFrame):
         self.body = QWidget()
         self.body.setObjectName("boxBody")
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(12, 9, 12, 11)
-        self.body_layout.setSpacing(8)
+        self.body_layout.setContentsMargins(10, 6, 10, 8)
+        self.body_layout.setSpacing(6)
 
         outer.addWidget(self.header)
         outer.addWidget(self.rule)
@@ -661,18 +680,18 @@ class NotificationCenter(QWidget):
     def _card_style(self, colour: str) -> str:
         return (
             "QFrame#noticeCard {"
-            " background: rgba(22, 27, 35, 246);"
+            f" background: {theme.PANEL};"
             f" border: 1px solid {colour}; border-left: 4px solid {colour};"
             " border-radius: 10px; }"
             " QLabel { background: transparent; }"
             " QLabel#noticeTitle { font-size: 13.5px; font-weight: 750;"
-            " color: #f2f6fb; }"
-            " QLabel#noticeBody { color: #b8c2cf; font-size: 12.5px; }"
+            f" color: {theme.TEXT}; }}"
+            f" QLabel#noticeBody {{ color: {theme.MUTED}; font-size: 12.5px; }}"
             " QPushButton#noticeClose { background: transparent; border: none;"
-            " color: #9aa7b7; font-size: 18px; font-weight: 700; padding: 0;"
+            f" color: {theme.MUTED}; font-size: 18px; font-weight: 700; padding: 0;"
             " min-height: 0; }"
-            " QPushButton#noticeClose:hover { color: #ffffff;"
-            " background: rgba(255,255,255,0.10); border-radius: 12px; }"
+            f" QPushButton#noticeClose:hover {{ color: {theme.TEXT};"
+            f" background: {theme.PANEL_ALT}; border-radius: 12px; }}"
         )
 
     def dismiss(self, card: QFrame, immediate: bool = False) -> None:
@@ -741,13 +760,13 @@ class NewsPanel(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(10, 8, 10, 4)
         head.setSpacing(9)
-        title = QLabel("News")
+        title = QLabel("Logs")
         title.setObjectName("sectionTitle")
         hint = ElidingLabel("Warnings, errors and notices stay here until you clear them.")
         hint.setObjectName("muted")
         self.btn_clear = QPushButton("Clear all")
         self.btn_clear.setObjectName("toolbar")
-        self.btn_clear.setToolTip("Remove every message from the news box")
+        self.btn_clear.setToolTip("Remove every message from the log")
         self.btn_clear.clicked.connect(self.clear_all)
         head.addWidget(title)
         head.addWidget(hint, 1)
@@ -853,13 +872,13 @@ class NewsPanel(QWidget):
             " border-radius: 8px; }"
             " QLabel { background: transparent; }"
             " QLabel#noticeTitle { font-size: 14.5px; font-weight: 750;"
-            " color: #f2f6fb; }"
-            " QLabel#noticeBody { color: #c2ccd8; font-size: 13.5px; }"
+            f" color: {theme.TEXT}; }}"
+            f" QLabel#noticeBody {{ color: {theme.MUTED}; font-size: 13.5px; }}"
             " QPushButton#noticeClose { background: transparent; border: none;"
-            " color: #9aa7b7; font-size: 18px; font-weight: 700; padding: 0;"
+            f" color: {theme.MUTED}; font-size: 18px; font-weight: 700; padding: 0;"
             " min-height: 0; }"
-            " QPushButton#noticeClose:hover { color: #ffffff;"
-            " background: rgba(255,255,255,0.10); border-radius: 12px; }"
+            f" QPushButton#noticeClose:hover {{ color: {theme.TEXT};"
+            f" background: {theme.PANEL_ALT}; border-radius: 12px; }}"
         )
 
     def dismiss(self, card: QFrame) -> None:
@@ -871,6 +890,13 @@ class NewsPanel(QWidget):
         card.deleteLater()
         if not self._cards:
             self._empty.show()
+
+    def refresh_theme(self) -> None:
+        """Recolour cards created before a light/dark theme switch."""
+        for card in list(self._cards):
+            kind = str(card.property("kind") or "info")
+            _, colour = self._KINDS.get(kind, self._KINDS["info"])
+            card.setStyleSheet(self._card_style(colour))
 
     def clear_all(self) -> None:
         for card in list(self._cards):
@@ -898,11 +924,11 @@ _ROUTING = {"installed": False}
 
 
 def install_message_routing(window) -> bool:
-    """Route information/warning/error dialogs to the window's News box.
+    """Route information/warning/error dialogs to the window's Logs tab.
 
     File pickers and confirmation questions stay modal; only the one-button
     message boxes are converted. This keeps every panel's feedback inside the
-    scrollable News tab instead of painting it over the camera or tables.
+    scrollable Logs tab instead of painting it over the camera or tables.
     """
     if _ROUTING.get("installed"):
         return True

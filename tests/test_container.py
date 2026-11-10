@@ -80,6 +80,27 @@ class SyntheticPackTests(unittest.TestCase):
         hits = pack.search("name")
         self.assertTrue(hits)
 
+    def test_validation_accepts_a_clean_synthetic_pack(self):
+        pack = open_pack(self.path)
+        report = pack.validation()
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(2, report["frames"])
+        self.assertEqual(report["jpeg_records"], 2)
+        self.assertIn("fps", report)
+
+    def test_validation_flags_a_broken_jpeg(self):
+        payload = b"\xff\xd8\xff" + b"\x00" * 20  # no EOI marker
+        data = container.PackData(path=self.path, size=8 + len(payload), magic=0)
+        data.records.append(
+            container.Record(0, 61000, len(payload), container.KIND_JPEG, payload)
+        )
+        report = data.validate()
+        self.assertFalse(report["ok"])
+        self.assertTrue(
+            any("SOI/EOI" in problem for problem in report["problems"]),
+            report["problems"],
+        )
+
 
 @unittest.skipUnless(REAL_PACK.exists(), f"sample pack not found: {REAL_PACK}")
 class RealPackTests(unittest.TestCase):

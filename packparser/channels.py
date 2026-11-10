@@ -658,31 +658,155 @@ def homography_residual(
 # -- ego --------------------------------------------------------------------
 
 
+#: ``Odometry.gear`` uses the ``GearPosition`` enum of the recovered schema.
+GEAR_POSITION = {1: "P", 2: "R", 3: "N", 4: "D"}
+
+
 def ego_from_channels(channels: dict[str, ChannelSample]) -> dict:
+    """Ego motion of one frame from the pack ``odometry`` channel.
+
+    The odometry speed sign is not reliable: on the reference recordings the
+    speed goes negative for whole segments while ``Odometry.gear`` reports
+    ``GEAR_POSITION_DRIVE`` (4) and the vehicle drives forward (MF4 speed and
+    gear agree).  The lever position therefore decides the direction; the
+    speed sign is only used when the gear field is missing or unknown.
+    The odometry timestamp equals the camera image timestamp (0 ms apart on
+    every frame of the 10 reference packs), so the value belongs to the frame.
+    """
     sample = channels.get("odometry")
     if sample is None or not sample.payload:
         return {}
     message = decode_payload("odometry", sample.payload)
     if not message:
         return {}
-    speed = float(message.get("speed") or 0.0)
-    gear = "R" if speed < -0.05 else ("D" if speed > 0.05 else "N")
+    raw = float(message.get("speed") or 0.0)
+    magnitude = abs(raw)
+    try:
+        lever = GEAR_POSITION.get(int(message.get("gear")))
+    except (TypeError, ValueError):
+        lever = None
+    moving = magnitude > 0.05
+    if lever in ("D", "R"):
+        gear = lever
+        speed = (-magnitude if lever == "R" else magnitude) if moving else 0.0
+        source = "odometry gear"
+    elif lever in ("P", "N"):
+        gear = lever
+        speed = raw
+        source = "odometry gear"
+    else:
+        gear = "R" if raw < -0.05 else ("D" if raw > 0.05 else "N")
+        speed = raw
+        source = "speed sign"
+    corrected = moving and (speed > 0) != (raw > 0)
+    if not moving:
+        direction = "standstill"
+    elif speed < 0:
+        direction = "reverse"
+    else:
+        direction = "forward"
     return {
         "speed_mps": speed,
         "speed_kph": speed * 3.6,
-        #: The odometry speed is signed; the UI shows magnitude plus gear so a
-        #: reversing vehicle never looks like it is driving forward.
-        "speed_abs_mps": abs(speed),
-        "speed_abs_kph": abs(speed) * 3.6,
+        "speed_abs_mps": magnitude,
+        "speed_abs_kph": magnitude * 3.6,
+        "speed_raw_mps": raw,
+        "sign_corrected": bool(corrected),
         "gear": gear,
-        "direction": "reverse" if gear == "R" else ("forward" if gear == "D" else "standstill"),
+        "gear_source": source,
+        "direction": direction,
         "yaw": float(message.get("yaw") or 0.0),
         "yaw_rate": float(message.get("yaw_rate") or 0.0),
         "x": float(message.get("x") or 0.0),
         "y": float(message.get("y") or 0.0),
         "ax": float(message.get("ax") or 0.0),
         "ay": float(message.get("ay") or 0.0),
+        "time_stamp_ms": message.get("time_stamp"),
     }
+
+
+def project_lane_points(homography, points, projection: dict | None = None,
+                        image_size: tuple[float, float] = (1824.0, 936.0)) -> list:
+    """Project world lane points with the cam_freespace homography, safely.
+
+    The homography is fitted on ground points between ``world_x_min`` and
+    ``world_x_max`` (typically 7..64 m).  Near the bumper it degenerates: at
+    x = 1 m a point lands ~1400 px above the image, which drew lane lines into
+    the sky.  Only points from 0.6 x the fitted minimum distance onwards that
+    land on (or just around) the image are kept.
+    """
+    if not homography:
+        return []
+    info = projection or {}
+    x_min = float(info.get("world_x_min") or 6.0)
+    x_max = float(info.get("world_x_max") or 80.0)
+    lo, hi = max(3.0, 0.6 * x_min), x_max * 1.3
+    width, height = image_size
+    out = []
+    for x, y in points or []:
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            continue
+        if not (lo <= x <= hi):
+            continue
+        projected = project_ground(homography, x, y)
+        if projected is None:
+            continue
+        u, v = projected
+        if -0.5 * width <= u <= 1.5 * width and -0.05 * height <= v <= 1.25 * height:
+            out.append((u, v))
+    return out
+
+
+#: Typical object heights (m) used to draw a projected ground-truth box when
+#: the MF4 object carries no height.
+GT_HEIGHTS = {"car": 1.5, "truck": 3.0, "bus": 3.0, "pedestrian": 1.7,
+              "cyclist": 1.7, "motorcycle": 1.5}
+
+
+def ground_truth_boxes(objects, homography, max_range: float = 120.0) -> list[dict]:
+    """Project MF4 fusion objects into perception-image pixels.
+
+    Each object's ground contact line (``x``, ``y`` ± width/2) is mapped with
+    the per-frame ground->image homography fitted from ``cam_freespace``; the
+    box height follows from the projected width and a typical object height.
+    Validated on 9 synchronised runs: projected positions agree with the
+    detector boxes within a few preview pixels (median horizontal error
+    about 1 preview px).
+    """
+    if not homography:
+        return []
+    out: list[dict] = []
+    for obj in objects or []:
+        try:
+            x = float(obj.dist_x)
+            y = float(obj.dist_y)
+            width = max(0.3, float(obj.width or 0.0) or 1.8)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not (1.0 < x <= max_range) or abs(y) > 40:
+            continue
+        left = project_ground(homography, x, y + width / 2.0)
+        right = project_ground(homography, x, y - width / 2.0)
+        if left is None or right is None:
+            continue
+        label = str(getattr(obj, "label", "") or "object")
+        kind = label.split()[0].lower()
+        height_m = next((h for key, h in GT_HEIGHTS.items() if key in kind), 1.5)
+        u0, u1 = sorted((left[0], right[0]))
+        bottom = (left[1] + right[1]) / 2.0
+        span = max(1.0, u1 - u0)
+        top = bottom - span * height_m / width
+        out.append({
+            "id": getattr(obj, "object_id", None),
+            "label": label,
+            "distance_m": round(math.hypot(x, y), 2),
+            "x_m": round(x, 2),
+            "y_m": round(y, 2),
+            "rect": (u0, top, u1, bottom),
+        })
+    return out
 
 
 def merge_ego_sources(pack_ego: dict, mf4_ego: dict | None) -> dict:

@@ -9,6 +9,61 @@ The application does not open the previous recording automatically. Start on
 the start screen, choose a .pack file (or a folder of packs), and open it.
 
 
+0. WORKING WITH THE APP (0.11)
+------------------------------
+
+The window
+  - Default view: the camera with its scene views (Objects, BEV, 3D, Pack
+    info, Odometry) and the timeline. Everything else is a panel you open from
+    the toolbar or the View menu.
+  - Toolbar, left to right: Open pack, Load MF4, the sync chip, the panels
+    (Browser, MF4 & Sync, Agent, Workbench), Save data..., theme, Guide.
+  - Browser = channels, frames and the MF4 signal list. MF4 & Sync = signals,
+    plots, compare, events, explain and the joined table. Workbench = Save data,
+    Note and Logs. Every panel can float, dock on any edge or be tabbed; each
+    tab strip has a Layout button.
+  - The status bar shows the frame, pack time, MF4 time and both files.
+  - Light/dark theme: toolbar button or View menu.
+
+Synchronisation (pack <-> MF4)
+  - When an MF4 is loaded the offset is measured automatically:
+      1. the pack file name holds the wall-clock start, the MF4 header holds
+         its own; their difference is a prior (+-1 s) and shows whether the
+         files overlap at all;
+      2. the ego speed magnitude is matched around that prior (10 ms steps).
+  - The sync chip shows the result: green Synced, amber Synced (check) or
+    Manual offset, red "Pack and MF4 do not match" (files from different
+    runs). Click it for the controls; Data -> Synchronise measures again.
+  - Pack speed sign: if the pack speed jumps from reverse to forward while
+    moving, validation and the sync notes say so; the pack R/D direction is
+    unreliable there.
+
+Saving data
+  - Save data... (Ctrl+E) opens the Workbench. Pick a preset: Review bundle,
+    Analysis tables (CSV), asammdf (MF4 file), MF4 bundle, Complete archive,
+    Objects only, or tick groups yourself.
+  - New groups: Synced timeline (pack and MF4 values per frame on both clocks
+    plus wall-clock time), Recording summary (validity checks, sync quality,
+    events, stop distance) and Pack signals as MF4 (opens in asammdf on the
+    same time base as the original MF4).
+  - An optional label is added to the folder name. Every folder has a
+    README.md, a manifest.json with the sync evidence, and sorted CSV files.
+
+Camera boxes
+  - Boxes are the detector's image rectangles in the 1824-px perception crop.
+    The preview is that crop scaled by 1/4 (456 x 234 valid pixels; the JPEG
+    is 464 wide because of 8 padding columns, which are not shown).
+  - Checked on 10 packs: box edges sit on the vehicle edges in the image and
+    box sizes agree with the camera calibration.
+
+Agents
+  - This PC: no token. Other computers: Tools -> Agent access -> Allow access
+    from other computers, then send the access token
+    (Authorization: Bearer <token>). HTTP: GET /help, GET /state, POST /call.
+  - Tools -> Agent access shows the live API. "py -3.12 -m packparser.ipc
+    help" lists every method; MCP agents use app_help and app_call.
+
+
 1. INSTALL AND START
 --------------------
 
@@ -72,6 +127,8 @@ Center tabs:
     previous/next, play, a 0.25x-4x playback-speed selector and scrubber, so it
     never competes with the timeline. At 1x replay follows the pack frame
     timestamps, so it matches the real recording speed.
+  - CAN and Message open from the View menu or a tab strip's Layout button;
+    the Logs tab stays in the Workbench.
   - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
     objects, lanes, flags), with filtering.
   - Objects: object table, selection and hide/show.
@@ -158,8 +215,9 @@ Guide in the menu bar (after Tools) opens this guide.txt in the default text
 viewer. The file is bundled into the executable, so it works after moving the
 app.
 
-Every bar and tab can be hidden, reopened, minimized or maximized with the Bars
-menu, the corner Bars button on a tab bar, or a right-click on any tab. The
+Every bar and tab can be hidden, reopened, minimized or maximized with the
+View menu, the Layout button on a tab bar, or a right-click on any
+tab. The
 left, agent and Workbench docks can float, dock on any edge or share a tab
 group, and are freely resizable. File pickers and confirmations stay modal.
 Restore layout returns every panel to its previous size. Pack/MF4 reads, GitLab

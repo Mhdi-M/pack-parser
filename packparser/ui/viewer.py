@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
-    QSlider,
     QSpinBox,
+    QSplitter,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -41,7 +41,6 @@ from .bev import (
     CLASS_COLORS,
     LABEL_MODES,
     BevWidget,
-    EventBar,
     ObjectTable,
     Scene3D,
     box_uid,
@@ -55,7 +54,6 @@ from .join_panel import JoinPanel
 from .odometry_panel import OdometryPanel
 from .plots_panel import PlotsPanel
 from .signals import SignalsPanel
-from .split_view import SplitView
 from .timeline import EVENT_COLORS, TimelineStrip
 from .widgets import ElidingLabel, OverflowBar, SwitchButton
 
@@ -170,6 +168,7 @@ class ImageCanvas(QWidget):
         self._zoom = 1.0
         self._offset = QPointF(0, 0)
         self.boxes = []
+        self.gt_boxes = []
         self.lanes = []
         self.homography = None
         self.projection = {}
@@ -179,16 +178,32 @@ class ImageCanvas(QWidget):
         self._hud_drag = False
         self.update()
 
+    def set_valid_size(self, size) -> None:
+        """Only this top-left region of the JPEG holds camera pixels."""
+        self._valid_size = tuple(size) if size else None
+
     def set_jpeg(self, data: bytes) -> bool:
         img = QImage.fromData(data, "JPG")
         if img.isNull():
             return False
+        valid = getattr(self, "_valid_size", None)
+        if valid:
+            width = min(img.width(), int(valid[0]))
+            height = min(img.height(), int(valid[1]))
+            if (width, height) != (img.width(), img.height()) and width > 0 and height > 0:
+                img = img.copy(0, 0, width, height)
         self._pix = QPixmap.fromImage(img)
         self.update()
         return True
 
     def set_boxes(self, boxes: list) -> None:
         self.boxes = boxes
+        self.update()
+
+    def set_ground_truth(self, boxes: list, source_size=None) -> None:
+        """Projected MF4 objects (dashed, orange) drawn over the detector boxes."""
+        self.gt_boxes = list(boxes or [])
+        self._gt_source = source_size
         self.update()
 
     def set_lanes(self, lanes: list, homography=None,
@@ -277,7 +292,43 @@ class ImageCanvas(QWidget):
         p.drawPixmap(int(ox), int(oy), int(w), int(h), self._pix)
         self._paint_lanes(p, s, ox, oy)
         self._paint_boxes(p, s, ox, oy)
+        self._paint_ground_truth(p, s, ox, oy)
         self._paint_hud(p, s, ox, oy)
+
+    def _paint_ground_truth(self, p: QPainter, s: float, ox: float, oy: float) -> None:
+        boxes = getattr(self, "gt_boxes", None)
+        size = getattr(self, "_gt_source", None)
+        if not boxes or not size or self._pix is None:
+            return
+        sw, sh = size
+        iw = self._pix.width() * s
+        ih = self._pix.height() * s
+        colour = QColor("#ff9f1c")
+        p.save()
+        p.setClipRect(QRectF(ox, oy, iw, ih))
+        pen = QPen(colour, 1.6, Qt.PenStyle.DashLine)
+        font = self.font()
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+        p.setFont(font)
+        for box in boxes:
+            u0, v0, u1, v1 = box["rect"]
+            rect = QRectF(
+                QPointF(ox + u0 / sw * iw, oy + v0 / sh * ih),
+                QPointF(ox + u1 / sw * iw, oy + v1 / sh * ih),
+            )
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(rect)
+            text = f"MF4 #{box.get('id')}  {box.get('distance_m', 0):.1f} m"
+            metrics = p.fontMetrics()
+            tag = QRectF(rect.left(), rect.bottom() + 2,
+                         metrics.horizontalAdvance(text) + 8, metrics.height() + 2)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(20, 20, 20, 190))
+            p.drawRoundedRect(tag, 3, 3)
+            p.setPen(colour)
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
 
     def _paint_lanes(self, p: QPainter, s: float, ox: float, oy: float) -> None:
         if not self.lanes or self._pix is None:
@@ -305,14 +356,12 @@ class ImageCanvas(QWidget):
                         points.append(QPointF(ox + (u / sw) * iw,
                                               oy + (v / sh) * ih))
             elif self.homography:
-                for x, y in lane.get("points") or []:
-                    projected = project_ground(self.homography, float(x), float(y))
-                    if projected is None:
-                        continue
-                    u, v = projected
-                    if -sw * 0.5 <= u <= sw * 1.5 and -sh * 0.5 <= v <= sh * 1.5:
-                        points.append(QPointF(ox + (u / sw) * iw,
-                                              oy + (v / sh) * ih))
+                from ..channels import project_lane_points
+
+                for u, v in project_lane_points(
+                    self.homography, lane.get("points") or [], self.projection, (sw, sh)
+                ):
+                    points.append(QPointF(ox + (u / sw) * iw, oy + (v / sh) * ih))
             if len(points) < 2:
                 continue
             colour = QColor(lane_colour(lane, index))
@@ -367,7 +416,7 @@ class ImageCanvas(QWidget):
         elif gear == "D":
             p.setPen(QColor("#7ee787"))
         else:
-            p.setPen(QColor("#e3b341"))
+            p.setPen(QColor(theme.WARN))
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
         # Per-frame lane / homography quality.  A weak fit is visible instead
@@ -415,10 +464,12 @@ class ImageCanvas(QWidget):
         chip_w = small_metrics.horizontalAdvance(quality_text) + 14
         chip_h = small_metrics.height() + 7
         chip = QRectF(ox + 8, oy + 8, chip_w, chip_h)
-        p.setPen(QPen(QColor("#e3b341" if warning else theme.BORDER), 1.0))
-        p.setBrush(QColor(9, 15, 24, 220))
+        p.setPen(QPen(QColor(theme.WARN if warning else theme.BORDER), 1.0))
+        chip_bg = QColor(theme.PANEL)
+        chip_bg.setAlpha(230)
+        p.setBrush(chip_bg)
         p.drawRoundedRect(chip, 5.0, 5.0)
-        p.setPen(QColor("#e3b341" if warning else theme.MUTED))
+        p.setPen(QColor(theme.WARN if warning else theme.MUTED))
         p.drawText(chip, Qt.AlignmentFlag.AlignCenter, quality_text)
         p.restore()
 
@@ -623,9 +674,11 @@ class Overview(QWidget):
 class Viewer(QWidget):
     frameChanged = Signal(int)
     mf4Requested = Signal()
+    plotRequested = Signal(list)
     objectSelected = Signal(object)
     compareRequested = Signal()
     speedHudChanged = Signal(float, float)
+    viewsChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -647,175 +700,182 @@ class Viewer(QWidget):
         self.scene3d = Scene3D()
         self.signals = SignalsPanel()
         self.can_panel = CanPanel()
-        self.event_bar = EventBar()
         self.timeline = TimelineStrip()
         self.compare_panel = ComparePanel()
         self.join_panel = JoinPanel()
         self.plots = PlotsPanel()
         self.odometry = OdometryPanel()
         self.odometry.sourceChanged.connect(self._odometry_source_changed)
-        self.split_view = SplitView()
-        self.split_view.egoSourceChanged.connect(self._odometry_source_changed)
         self.canvas.speedHudMoved.connect(self._speed_hud_moved)
-        self.split_view.speedHudMoved.connect(self._speed_hud_moved)
 
+        # Secondary views live beside the always-visible camera.  The camera
+        # is deliberately not a tab: it can never be covered or left behind.
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.canvas, "Camera")
         self.tabs.addTab(self.can_panel, "CAN")
         self.tabs.addTab(self.objects, "Objects")
         self.tabs.addTab(self.bev, "BEV")
         self.tabs.addTab(self.scene3d, "3D")
-        self.tabs.addTab(self.signals, "Signals")
         self.tabs.addTab(self.tree, "Message")
-        self.tabs.addTab(self.overview, "Pack")
-        self.tabs.addTab(self.compare_panel, "Compare")
-        self.tabs.addTab(self.join_panel, "Join")
-        self.tabs.addTab(self.plots, "Plots")
+        self.tabs.addTab(self.overview, "Pack info")
         self.tabs.addTab(self.odometry, "Odometry")
-        self.tabs.addTab(self.split_view, "Split")
-        self.tabs.setTabToolTip(0, "Camera image with coloured lane overlays, "
-                                   "boxes and the live centre speed line.")
-        self.tabs.setTabToolTip(1, "Every decoded pack channel value for this frame "
-                                   "(speed, yaw, objects, lanes, flags); filter and save to CSV.")
-        self.tabs.setTabToolTip(2, "Object table: id, class, confidence, size, position, heading, speed.")
-        self.tabs.setTabToolTip(3, "Bird's-eye view of the boxes and lane boundaries.")
-        self.tabs.setTabToolTip(4, "3D view of the boxes, ground grid and lane edges.")
-        self.tabs.setTabToolTip(5, "MF4 signals: search 5k+ channels, see live values and save CSV.")
-        self.tabs.setTabToolTip(6, "Raw protobuf field tree of the current frame message.")
-        self.tabs.setTabToolTip(7, "Recording summary: frames, channels, gaps and sizes.")
-        self.tabs.setTabToolTip(8, "Compare two packs: speed, yaw, objects and event windows.")
-        self.tabs.setTabToolTip(9, "Joined table: pack values plus selected CAN and MF4 signals.")
-        self.tabs.setTabToolTip(10, "Plot pack metrics and MF4 signals over the recording; "
-                                     "zoom and click to seek.")
-        self.tabs.setTabToolTip(11, "Vehicle path, signed speed with R/D/N gear, "
-                                     "acceleration and yaw from odometry.")
-        self.tabs.setTabToolTip(12, "Two panels side by side: camera + plots, "
-                                     "camera + CAN, BEV + 3D, or any other pair.")
         self.tabs.setMovable(True)
         self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.tabBar().setUsesScrollButtons(True)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.signals), False)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.plots), False)
         self.tabs.currentChanged.connect(self._tab_changed)
-        self.signals.plotRequested.connect(self._plot_signals)
+        for _index in range(self.tabs.count()):
+            self.tabs.tabBar().setTabVisible(_index, False)
 
-        self.btn_fit = QPushButton("Fit image")
-        self.btn_fit.setObjectName("toolbar")
-        self.btn_fit.setToolTip("Fit the whole camera image in the view")
+        # -- view controls ---------------------------------------------------
+        # The scene views sit across the top of the camera where they are
+        # always in reach.  CAN and Message open from the Toolbars menu, so
+        # the camera keeps its full width and the first screen is camera +
+        # workbench only.
+        self.view_buttons: dict[QWidget, QPushButton] = {}
+        self._view_priorities: dict[QWidget, tuple[OverflowBar, int]] = {}
+        self.camera_views = OverflowBar(spacing=5)
+        for label, page in (
+            ("Objects", self.objects),
+            ("BEV", self.bev),
+            ("3D", self.scene3d),
+            ("Pack info", self.overview),
+            ("Odometry", self.odometry),
+        ):
+            button = QPushButton(label)
+            button.setObjectName("toolbar")
+            button.setCheckable(True)
+            button.toggled.connect(
+                lambda checked, widget=page: self._view_toggled(widget, checked)
+            )
+            self.camera_views.addWidget(button, priority=70)
+            self._view_priorities[page] = (self.camera_views, 70)
+            self.view_buttons[page] = button
+        self.box_switch = SwitchButton("Boxes", checked=True)
+        self.box_switch.toggled.connect(self._toggle_all_boxes)
+        self.camera_views.addWidget(self.box_switch, priority=30)
+        self.gt_switch = SwitchButton("MF4 truth", checked=False)
+        self.gt_switch.setToolTip(
+            "Overlay the MF4 fusion objects projected into the camera (dashed "
+            "orange boxes) to compare them with the detector boxes. Needs an MF4."
+        )
+        self.gt_switch.setEnabled(False)
+        self.gt_switch.toggled.connect(self._ground_truth_toggled)
+        self.camera_views.addWidget(self.gt_switch, priority=25)
+
+        self.camera_top = QWidget()
+        top_lay = QHBoxLayout(self.camera_top)
+        top_lay.setContentsMargins(0, 0, 0, 0)
+        top_lay.setSpacing(8)
+        top_lay.addWidget(self.camera_views)
+        top_lay.addStretch(1)
+
+        # -- camera controls (small, below the image) -----------------------
+        self.lbl_frame = ElidingLabel("No pack loaded")
+        self.lbl_frame.setObjectName("frameProgress")
+        self.lbl_image_info = ElidingLabel("")
+        self.lbl_image_info.setObjectName("muted")
+        self.lbl_image_info.setMinimumWidth(90)
+
+        self.btn_zoom_out = QPushButton("Zoom −")
+        self.btn_zoom_out.setObjectName("mini")
+        self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
+        self.btn_zoom_in = QPushButton("Zoom +")
+        self.btn_zoom_in.setObjectName("mini")
+        self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
+        self.btn_fit = QPushButton("Fit")
+        self.btn_fit.setObjectName("mini")
         self.btn_fit.clicked.connect(self.canvas.fit)
         self.btn_view_out = QPushButton("View −")
-        self.btn_view_out.setToolTip("Zoom out of the active BEV/3D view")
-        self.btn_view_in = QPushButton("View +")
-        self.btn_view_in.setToolTip("Zoom into the active BEV/3D view")
-        self.btn_view_reset = QPushButton("Reset")
-        self.btn_view_reset.setToolTip("Reset BEV/3D zoom and pan (or double-click the view)")
+        self.btn_view_out.setObjectName("mini")
         self.btn_view_out.clicked.connect(lambda: self._spatial_zoom(1 / 1.2))
+        self.btn_view_in = QPushButton("View +")
+        self.btn_view_in.setObjectName("mini")
         self.btn_view_in.clicked.connect(lambda: self._spatial_zoom(1.2))
+        self.btn_view_reset = QPushButton("Reset")
+        self.btn_view_reset.setObjectName("mini")
         self.btn_view_reset.clicked.connect(self._spatial_reset)
-        self.btn_zoom_out = QPushButton("Zoom −")
-        self.btn_zoom_out.setObjectName("toolbar")
-        self.btn_zoom_out.setToolTip("Zoom out of the camera image")
-        self.btn_zoom_in = QPushButton("Zoom +")
-        self.btn_zoom_in.setObjectName("toolbar")
-        self.btn_zoom_in.setToolTip("Zoom into the camera image")
-        self.btn_zoom_out.setMinimumWidth(72)
-        self.btn_zoom_in.setMinimumWidth(72)
-        self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
-        self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_by(1.25))
-        self.btn_mf4 = QPushButton("Load MF4…")
-        self.btn_mf4.setObjectName("primary")
-        self.btn_mf4.setToolTip(
-            "Optional: load an MDF recording for the decoded signal browser. "
-            "Boxes, lanes and ego motion come from the pack itself."
-        )
-        self.btn_mf4.clicked.connect(self.mf4Requested)
+
         self.combo_labels = QComboBox()
         self.combo_labels.setObjectName("toolbar")
         self.combo_labels.setAccessibleName("Labels")
-        self.combo_labels.setToolTip(
-            "Label density: show every object name, only the nearest eight, or "
-            "only the selected object. Boxes themselves stay visible."
-        )
+        self.combo_labels.setMaximumWidth(120)
         for key, label in LABEL_MODES:
             self.combo_labels.addItem(label, key)
         self.combo_labels.currentIndexChanged.connect(self._label_mode_changed)
         self.combo_ego = QComboBox()
         self.combo_ego.setObjectName("toolbar")
         self.combo_ego.setAccessibleName("Ego source")
-        self.combo_ego.setToolTip(
-            "Ego motion source. Pack odometry is authoritative for R/D/N and "
-            "position; MF4 supplies speed magnitude, acceleration and yaw."
-        )
+        self.combo_ego.setMaximumWidth(132)
         self.combo_ego.addItem("Ego: Pack", "pack")
-        self.combo_ego.addItem("Ego: MF4 motion", "mf4")
+        self.combo_ego.addItem("Ego: MF4", "mf4")
         self.combo_ego.setEnabled(False)
         self.combo_ego.currentIndexChanged.connect(self._ego_source_changed)
         self.ego_source = "pack"
-        self.lbl_frame = ElidingLabel("no pack")
-        self.lbl_frame.setObjectName("muted")
-        self.lbl_image_info = ElidingLabel("")
-        self.lbl_image_info.setObjectName("muted")
-        self.lbl_image_info.setMinimumWidth(100)
 
-        # Camera toolbar: zoom and image tools only.  Frame navigation lives in
-        # the separate Frame panel below, so the two control groups never fight.
-        # Controls that no longer fit move into the "…" menu instead of being
-        # clipped under their neighbours.
-        self.camera_bar = OverflowBar(spacing=8)
-        self.camera_bar.addWidget(QLabel("Camera"), priority=90)
-        self.camera_bar.addWidget(self.btn_zoom_out, priority=80)
-        self.camera_bar.addWidget(self.btn_zoom_in, priority=80)
-        self.camera_bar.addWidget(self.btn_fit, priority=70)
-        self.camera_bar.addWidget(self.btn_view_out, priority=60)
-        self.camera_bar.addWidget(self.btn_view_in, priority=60)
-        self.camera_bar.addWidget(self.btn_view_reset, priority=50)
-        self.camera_bar.addWidget(QLabel("Labels"), priority=20)
-        self.camera_bar.addWidget(self.combo_labels, priority=40)
-        self.camera_bar.addWidget(self.combo_ego, priority=30)
-        self.camera_bar.addWidget(self.btn_mf4, priority=40)
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.addWidget(self.camera_bar, 0)
-        bar.addWidget(self.lbl_image_info, 1)
+        self.camera_footer = OverflowBar(spacing=4)
+        self.camera_footer.addWidget(self.btn_zoom_out, priority=90)
+        self.camera_footer.addWidget(self.btn_zoom_in, priority=90)
+        self.camera_footer.addWidget(self.btn_fit, priority=80)
+        self.camera_footer.addWidget(self.btn_view_out, priority=60)
+        self.camera_footer.addWidget(self.btn_view_in, priority=60)
+        self.camera_footer.addWidget(self.btn_view_reset, priority=50)
+        self.camera_footer.addWidget(QLabel("Labels"), priority=20)
+        self.camera_footer.addWidget(self.combo_labels, priority=40)
+        self.camera_footer.addWidget(self.combo_ego, priority=30)
+        self.camera_footer.addWidget(self.lbl_image_info, priority=10)
 
-        # -- frame controls -------------------------------------------------
-        self.btn_prev = QPushButton("◀ Previous")
-        self.btn_prev.setObjectName("toolbar")
+        self.camera_pane = QWidget()
+        self.camera_pane.setMinimumWidth(320)
+        camera_lay = QVBoxLayout(self.camera_pane)
+        camera_lay.setContentsMargins(0, 0, 0, 0)
+        camera_lay.setSpacing(4)
+        camera_lay.addWidget(self.camera_top)
+        camera_lay.addWidget(self.canvas, 1)
+        camera_lay.addWidget(self.camera_footer)
+
+        # -- secondary views -------------------------------------------------
+        self.view_pane = QWidget()
+        self.view_pane.setMinimumWidth(260)
+        view_lay = QVBoxLayout(self.view_pane)
+        view_lay.setContentsMargins(0, 0, 0, 0)
+        view_lay.addWidget(self.tabs)
+        self.view_pane.setVisible(False)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.camera_pane)
+        self.splitter.addWidget(self.view_pane)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
+
+        # -- frame controls + timeline scrubber ------------------------------
+        self.btn_prev = QPushButton("◀")
+        self.btn_prev.setObjectName("mini")
+        self.btn_prev.setFixedWidth(30)
         self.btn_prev.setToolTip("Previous frame (Up arrow)")
-        self.btn_next = QPushButton("Next ▶")
-        self.btn_next.setObjectName("toolbar")
-        self.btn_next.setToolTip("Next frame (Down arrow)")
-        self.btn_prev.setMinimumWidth(88)
-        self.btn_next.setMinimumWidth(88)
         self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_next = QPushButton("▶")
+        self.btn_next.setObjectName("mini")
+        self.btn_next.setFixedWidth(30)
+        self.btn_next.setToolTip("Next frame (Down arrow)")
         self.btn_next.clicked.connect(lambda: self.step(1))
         self.btn_play = QPushButton("Play")
-        self.btn_play.setObjectName("primary")
+        self.btn_play.setObjectName("mini")
         self.btn_play.setCheckable(True)
-        self.btn_play.setToolTip("Start / stop video replay (Space)")
+        self.btn_play.setMinimumWidth(54)
+        self.btn_play.setMaximumWidth(64)
         self.btn_play.toggled.connect(self._toggle_play)
-
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setToolTip("Drag to move through the recording frame by frame")
-        self.slider.setRange(0, 0)
-        self.slider.valueChanged.connect(self._slider_moved)
 
         self.frame_spin = QSpinBox()
         self.frame_spin.setRange(0, 0)
         self.frame_spin.setKeyboardTracking(False)
-        self.frame_spin.setFixedWidth(92)
-        self.frame_spin.setToolTip(
-            "Frame number. Use the small up/down arrows for one-frame steps."
-        )
+        self.frame_spin.setFixedWidth(68)
         self.frame_spin.valueChanged.connect(self._frame_spin_changed)
 
         self.combo_rate = QComboBox()
         self.combo_rate.setObjectName("toolbar")
         self.combo_rate.setAccessibleName("Speed")
-        self.combo_rate.setToolTip(
-            "Playback speed for the recorded pack. Timing follows the pack frame "
-            "timestamps, so 1x is real recording speed."
-        )
+        self.combo_rate.setMinimumWidth(62)
+        self.combo_rate.setMaximumWidth(76)
+        self.combo_rate.setToolTip("Replay speed relative to the pack timestamps")
         for label, rate in (
             ("0.25×", 0.25),
             ("0.5×", 0.5),
@@ -828,96 +888,37 @@ class Viewer(QWidget):
         self.combo_rate.setCurrentIndex(self.combo_rate.findData(1.0))
         self.combo_rate.currentIndexChanged.connect(self._play_rate_changed)
 
-        frame_head_text = QVBoxLayout()
-        frame_head_text.setContentsMargins(0, 0, 0, 0)
-        frame_head_text.setSpacing(2)
-        frame_title = QLabel("Frame")
-        frame_title.setObjectName("sectionTitle")
-        frame_hint = ElidingLabel("Frame number, playback and scrubber")
-        frame_hint.setObjectName("muted")
-        frame_head_text.addWidget(frame_title)
-        frame_head_text.addWidget(frame_hint)
-        frame_head = QHBoxLayout()
-        frame_head.setContentsMargins(0, 0, 0, 0)
-        frame_head.addLayout(frame_head_text, 1)
-        frame_head.addWidget(self.lbl_frame)
+        self.speed_switch = SwitchButton("Curve", checked=True)
+        self.speed_switch.setToolTip("Show or hide the speed curve on the timeline")
+        self.speed_switch.toggled.connect(self.timeline.set_speed_visible)
+        self.events_switch = SwitchButton("Events", checked=True)
+        self.events_switch.toggled.connect(self.timeline.set_events_visible)
 
-        self.frame_bar = OverflowBar(spacing=6)
+        self.frame_bar = OverflowBar(spacing=4)
         self.frame_bar.addWidget(self.btn_prev, priority=90)
         self.frame_bar.addWidget(self.btn_play, priority=90)
         self.frame_bar.addWidget(self.btn_next, priority=90)
-        self.frame_bar.addWidget(QLabel("Frame"), priority=30)
-        self.frame_bar.addWidget(self.frame_spin, priority=50)
-        self.frame_bar.addWidget(QLabel("Speed"), priority=30)
-        self.frame_bar.addWidget(self.combo_rate, priority=50)
-        frame_nav = QHBoxLayout()
-        frame_nav.setContentsMargins(0, 0, 0, 0)
-        frame_nav.setSpacing(6)
-        frame_nav.addWidget(self.frame_bar, 0)
-        frame_nav.addWidget(self.slider, 1)
+        self.frame_bar.addWidget(QLabel("Frame"), priority=40)
+        self.frame_bar.addWidget(self.frame_spin, priority=60)
+        self.lbl_frame.setMinimumWidth(120)
+        self.lbl_frame.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.frame_bar.addWidget(self.lbl_frame, priority=75)
+        self.frame_bar.addWidget(QLabel("Speed"), priority=50)
+        self.frame_bar.addWidget(self.combo_rate, priority=55)
+        self.frame_bar.addWidget(self.speed_switch, priority=30)
+        self.frame_bar.addWidget(self.events_switch, priority=30)
 
+        self.timeline.setMinimumHeight(128)
+        self.timeline.setMaximumHeight(220)
         self.frame_box = QFrame()
         self.frame_box.setObjectName("framePanel")
         frame_lay = QVBoxLayout(self.frame_box)
-        frame_lay.setContentsMargins(10, 8, 10, 8)
-        frame_lay.setSpacing(6)
-        frame_lay.addLayout(frame_head)
-        frame_lay.addLayout(frame_nav)
-
-        # -- timeline -------------------------------------------------------
-        timeline_title = QLabel("Timeline")
-        timeline_title.setObjectName("sectionTitle")
-        timeline_hint = ElidingLabel("Speed curve, AEB/FCW/LDW windows and playhead")
-        timeline_hint.setObjectName("muted")
-        timeline_text = QVBoxLayout()
-        timeline_text.setContentsMargins(0, 0, 0, 0)
-        timeline_text.setSpacing(2)
-        timeline_text.addWidget(timeline_title)
-        timeline_text.addWidget(timeline_hint)
-
-        legend = QLabel("   ".join(
-            f"<span style='color:{colour}'>■</span> {kind}"
-            for kind, colour in EVENT_COLORS.items()
-        ))
-        legend.setObjectName("muted")
-        legend.setTextFormat(Qt.TextFormat.RichText)
-        legend.setToolTip("Coloured bars in the event lanes")
-
-        self.speed_switch = SwitchButton("Speed", checked=True)
-        self.speed_switch.setToolTip("Show or hide the ego-speed curve")
-        self.speed_switch.toggled.connect(self.timeline.set_speed_visible)
-        self.events_switch = SwitchButton("Events", checked=True)
-        self.events_switch.setToolTip("Show or hide the AEB/FCW/LDW event lanes")
-        self.events_switch.toggled.connect(self.timeline.set_events_visible)
-
-        self.timeline_bar = OverflowBar(spacing=8)
-        self.timeline_bar.addWidget(legend, priority=0)
-        self.timeline_bar.addWidget(self.speed_switch, priority=40)
-        self.timeline_bar.addWidget(self.events_switch, priority=40)
-        timeline_head = QHBoxLayout()
-        timeline_head.setContentsMargins(0, 0, 0, 0)
-        timeline_head.setSpacing(8)
-        timeline_head.addLayout(timeline_text, 1)
-        timeline_head.addWidget(self.timeline_bar, 0)
-
-        self.timeline_box = QFrame()
-        self.timeline_box.setObjectName("timelinePanel")
-        timeline_lay = QVBoxLayout(self.timeline_box)
-        timeline_lay.setContentsMargins(10, 8, 10, 8)
-        timeline_lay.setSpacing(6)
-        timeline_lay.addLayout(timeline_head)
-        timeline_lay.addWidget(self.timeline)
-
-        # -- all-boxes switch ----------------------------------------------
-        self.box_switch = SwitchButton("Boxes", checked=True)
-        self.box_switch.setToolTip(
-            "Show or hide every object box on the camera, BEV and 3D views"
-        )
-        self.box_switch.toggled.connect(self._toggle_all_boxes)
-        box_row = QHBoxLayout()
-        box_row.setContentsMargins(0, 0, 0, 0)
-        box_row.addWidget(self.event_bar, 1)
-        box_row.addWidget(self.box_switch)
+        frame_lay.setContentsMargins(7, 4, 7, 4)
+        frame_lay.setSpacing(3)
+        frame_lay.addWidget(self.frame_bar)
+        frame_lay.addWidget(self.timeline)
 
         # object selection is shared by the table and both drawings
         self.objects.visibilityToggled.connect(self._objects_hidden_changed)
@@ -925,11 +926,10 @@ class Viewer(QWidget):
         self.canvas.objectClicked.connect(self._select_object)
         self.bev.objectClicked.connect(self._select_object)
         self.scene3d.objectClicked.connect(self._select_object)
-        self.split_view.objectSelected.connect(self._select_object)
-        self.event_bar.jumpRequested.connect(self._jump_event)
         self.timeline.seekRequested.connect(self._seek_time)
         self.compare_panel.openRequested.connect(self.compareRequested)
         self.plots.maximizeToggled.connect(self._plots_maximized)
+        self.signals.plotRequested.connect(self._plot_signals)
 
         from PySide6.QtCore import QTimer
 
@@ -951,13 +951,20 @@ class Viewer(QWidget):
         self._next_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._next_key.activated.connect(lambda: self.step(1))
 
+        self.page_keys = {
+            self.can_panel: "can",
+            self.objects: "objects",
+            self.bev: "bev",
+            self.scene3d: "3d",
+            self.tree: "message",
+            self.overview: "pack",
+            self.odometry: "odometry",
+        }
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addLayout(bar)
-        lay.addLayout(box_row)
-        lay.addWidget(self.tabs, 1)
-        lay.addWidget(self.timeline_box)
+        lay.setSpacing(6)
+        lay.addWidget(self.splitter, 1)
         lay.addWidget(self.frame_box)
 
     # -- api ---------------------------------------------------------------
@@ -965,6 +972,10 @@ class Viewer(QWidget):
     def set_pack(self, pack: Pack) -> None:
         self.pack = pack
         self._objects_cache.clear()
+        try:
+            self.canvas.set_valid_size(pack.preview_valid_size() if pack is not None else None)
+        except Exception:  # noqa: BLE001 - fall back to the full JPEG
+            self.canvas.set_valid_size(None)
         self._frame_times = list(pack.frame_times()) if pack is not None else []
         self.track_index = TrackIndex(pack) if pack is not None else None
         self.play_timer.stop()
@@ -976,16 +987,11 @@ class Viewer(QWidget):
         self.join_panel.set_pack(pack)
         self.plots.set_pack(pack)
         self.odometry.set_pack(pack)
-        self.split_view.set_pack(pack)
-        self.slider.blockSignals(True)
-        self.slider.setRange(0, max(0, len(pack.frames) - 1))
-        self.slider.setValue(0)
-        self.slider.blockSignals(False)
         self.frame_spin.blockSignals(True)
         self.frame_spin.setRange(0, max(0, len(pack.frames) - 1))
         self.frame_spin.setValue(0)
         self.frame_spin.blockSignals(False)
-        self.tabs.setCurrentWidget(self.canvas)
+        self.show_camera()
         self._set_page_enabled(self.signals, self.mf4 is not None)
         self._set_page_enabled(self.plots, pack is not None)
         self.set_frame(0)
@@ -1001,8 +1007,10 @@ class Viewer(QWidget):
         self.join_panel.set_context(mf4, offset)
         self.plots.set_context(mf4, offset)
         self.odometry.set_context(mf4, offset)
-        self.split_view.set_context(mf4, offset)
         self.combo_ego.setEnabled(mf4 is not None)
+        self.gt_switch.setEnabled(mf4 is not None)
+        if mf4 is None and self.gt_switch.isChecked():
+            self.gt_switch.setChecked(False)
         if mf4 is None and self.ego_source == "mf4":
             self.ego_source = "pack"
             self._set_ego_combo("pack")
@@ -1017,13 +1025,101 @@ class Viewer(QWidget):
         self.timeline.set_reviews(reviews)
 
     def set_tab(self, index: int) -> None:
-        self.tabs.setCurrentIndex(max(0, min(self.tabs.count() - 1, int(index))))
+        """Legacy index-based selector used by old session files."""
+        legacy = [
+            self.canvas, self.can_panel, self.objects, self.bev, self.scene3d,
+            None, self.tree, self.overview, None, None, None,
+            self.odometry,
+        ]
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            index = 0
+        if 0 <= index < len(legacy) and legacy[index] is not None:
+            if legacy[index] is self.canvas:
+                self.show_camera()
+            else:
+                self.show_page(legacy[index])
+        elif index == 0:
+            self.show_camera()
 
     def set_page(self, widget: QWidget) -> None:
         """Select a viewer page by widget, independent of its tab position."""
+        self.show_page(widget)
+
+    def show_page(self, widget: QWidget) -> None:
+        """Reveal one secondary view beside the camera and select it."""
         index = self.tabs.indexOf(widget)
-        if index >= 0:
+        if index < 0:
+            if widget is self.canvas:
+                self.show_camera()
+            return
+        button = self.view_buttons.get(widget)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
+        else:
+            self._view_toggled(widget, True)
+        self.tabs.setCurrentIndex(index)
+        self._tab_changed(index)
+
+    def show_camera(self) -> None:
+        """Close every secondary view; the camera stays visible throughout."""
+        for button in self.view_buttons.values():
+            if button.isChecked():
+                button.blockSignals(True)
+                button.setChecked(False)
+                button.blockSignals(False)
+        for index in range(self.tabs.count()):
+            self.tabs.tabBar().setTabVisible(index, False)
+        self.view_pane.setVisible(False)
+        self.viewsChanged.emit()
+
+    def current_key(self) -> str:
+        """Stable name of the visible secondary view ('camera' when closed)."""
+        if not self.view_pane.isVisible():
+            return "camera"
+        return self.page_keys.get(self.tabs.currentWidget(), "camera")
+
+    def show_key(self, key: str) -> None:
+        if not key or key == "camera":
+            self.show_camera()
+            return
+        for page, name in self.page_keys.items():
+            if name == key:
+                self.show_page(page)
+                return
+        self.show_camera()
+
+    def _view_toggled(self, page: QWidget, checked: bool) -> None:
+        index = self.tabs.indexOf(page)
+        if index < 0:
+            return
+        button = self.view_buttons.get(page)
+        bar_priority = self._view_priorities.get(page)
+        if button is not None and bar_priority is not None:
+            bar, base = bar_priority
+            bar.set_priority(button, 120 if checked else base)
+        self.tabs.tabBar().setTabVisible(index, bool(checked))
+        if checked:
+            if not self.view_pane.isVisible():
+                self.view_pane.setVisible(True)
+                half = max(280, self.width() // 2)
+                self.splitter.setSizes([half, half])
             self.tabs.setCurrentIndex(index)
+            self._tab_changed(index)
+            self.viewsChanged.emit()
+            return
+        if self.tabs.currentWidget() is not page:
+            self.viewsChanged.emit()
+            return
+        for other in range(self.tabs.count()):
+            if self.tabs.tabBar().isTabVisible(other):
+                self.tabs.setCurrentIndex(other)
+                self._tab_changed(other)
+                break
+        else:
+            self.view_pane.setVisible(False)
+        self.viewsChanged.emit()
 
     def current_page(self) -> QWidget | None:
         return self.tabs.currentWidget()
@@ -1045,13 +1141,6 @@ class Viewer(QWidget):
             return [self.bev]
         if page is self.scene3d:
             return [self.scene3d]
-        if page is self.split_view and getattr(self, "split_view", None) is not None:
-            out = []
-            for widgets in getattr(self.split_view, "_pages", []):
-                for key in ("bev", "3d"):
-                    if widgets[key].isVisible():
-                        out.append(widgets[key])
-            return out
         return []
 
     def _spatial_zoom(self, factor: float) -> None:
@@ -1091,8 +1180,12 @@ class Viewer(QWidget):
         if frame.image is not None:
             ok = self.canvas.set_jpeg(frame.image.payload)
             w, h = jpeg_size(frame.image.payload) or (0, 0)
+            valid = getattr(self.canvas, "_valid_size", None)
+            size = f"{w}x{h}"
+            if valid and (int(valid[0]), int(valid[1])) != (w, h):
+                size = f"{int(valid[0])}x{int(valid[1])} (of {w}x{h})"
             self.lbl_image_info.setText(
-                f"{w}x{h}  {frame.image.length / 1024:.1f} KB"
+                f"{size}  {frame.image.length / 1024:.1f} KB"
                 if ok else "undecodable JPEG"
             )
         else:
@@ -1103,23 +1196,20 @@ class Viewer(QWidget):
         if self.pack is None:
             return
         self.frame_index = index
-        current = self.tabs.currentWidget()
-        if current is self.canvas:
-            self._update_camera(index)
+        # The camera pane is permanent, so its JPEG is always refreshed.
+        self._update_camera(index)
 
         times = self.pack.frame_times()
         t = times[index] if 0 <= index < len(times) else None
-        stamp = f"   {t:6.3f} s" if t is not None else ""
-        self.lbl_frame.setText(f"/ {len(self.pack.frames) - 1}{stamp}")
-        self.slider.blockSignals(True)
-        self.slider.setValue(index)
-        self.slider.blockSignals(False)
+        last = max(0, len(self.pack.frames) - 1)
+        stamp = f"{t:0.3f} s" if t is not None else "--.--- s"
+        self.lbl_frame.setText(f"{index:04d} / {last:04d}   ·   {stamp}")
         self.frame_spin.blockSignals(True)
         self.frame_spin.setValue(index)
         self.frame_spin.blockSignals(False)
         self._load_objects(index)
         self.timeline.set_frame(index)
-        if self.tabs.currentWidget() is self.join_panel:
+        if self.join_panel.isVisible():
             self.join_panel.set_current_frame(index)
         current = self.tabs.currentWidget()
         if current is self.can_panel:
@@ -1195,11 +1285,9 @@ class Viewer(QWidget):
 
     def set_speed_hud(self, nx: float, ny: float) -> None:
         self.canvas.set_speed_hud(nx, ny)
-        self.split_view.set_speed_hud(nx, ny)
 
     def _speed_hud_moved(self, nx: float, ny: float) -> None:
         self.canvas.set_speed_hud(nx, ny)
-        self.split_view.set_speed_hud(nx, ny)
         self.speedHudChanged.emit(float(nx), float(ny))
 
     # -- object selection ---------------------------------------------------
@@ -1209,14 +1297,12 @@ class Viewer(QWidget):
         self.canvas.set_hidden(hidden)
         self.bev.set_hidden(hidden)
         self.scene3d.set_hidden(hidden)
-        self.split_view.set_hidden(hidden)
 
     def _label_mode_changed(self, _index: int | None = None) -> None:
         mode = self.combo_labels.currentData() or "all"
         self.canvas.set_label_mode(mode)
         self.bev.set_label_mode(mode)
         self.scene3d.set_label_mode(mode)
-        self.split_view.set_label_mode(mode)
 
     def _set_ego_combo(self, source: str) -> None:
         index = self.combo_ego.findData(source)
@@ -1234,7 +1320,6 @@ class Viewer(QWidget):
             self._set_ego_combo(source)
         self.ego_source = source
         self.odometry.set_source(source)
-        self.split_view.set_ego_source(source)
         if self.pack is not None:
             self._load_objects(self.frame_index)
 
@@ -1243,9 +1328,34 @@ class Viewer(QWidget):
         self.ego_source = source
         self._set_ego_combo(source)
         self.odometry.set_source(source)
-        self.split_view.set_ego_source(source)
         if self.pack is not None:
             self._load_objects(self.frame_index)
+
+    def _ground_truth_toggled(self, _checked: bool) -> None:
+        if self.pack is not None:
+            self._load_objects(self.frame_index)
+
+    def set_ground_truth_visible(self, visible: bool) -> bool:
+        if visible and self.mf4 is None:
+            return False
+        self.gt_switch.setChecked(bool(visible))
+        return self.gt_switch.isChecked()
+
+    def _ground_truth_at(self, index: int) -> list:
+        if self.mf4 is None or not self.gt_switch.isChecked() or self.pack is None:
+            return []
+        times = self._frame_times or self.pack.frame_times()
+        t = times[index] if 0 <= index < len(times) else None
+        if t is None:
+            return []
+        from ..channels import ground_truth_boxes
+
+        homography = self.pack.camera_projection_at(index).get("homography")
+        try:
+            objects = self.mf4.objects_at(float(t) + float(self.offset))
+        except Exception:  # noqa: BLE001 - an overlay must never blank the view
+            return []
+        return ground_truth_boxes(objects, homography)
 
     def _toggle_all_boxes(self, visible: bool) -> None:
         if visible:
@@ -1270,7 +1380,6 @@ class Viewer(QWidget):
         self.canvas.set_selected(self.selected_id)
         self.bev.set_selected(self.selected_id)
         self.scene3d.set_selected(self.selected_id)
-        self.split_view.set_selected(self.selected_id)
         self.objectSelected.emit(self.selected_id)
 
     # -- events -------------------------------------------------------------
@@ -1312,9 +1421,7 @@ class Viewer(QWidget):
         self.canvas.set_ego({})
         self.bev.clear()
         self.scene3d.clear()
-        self.split_view.clear()
         self.odometry.clear()
-        self.event_bar.set_state({}, {})
         self.signals.set_time(None)
         self.plots.set_time(None)
         self.timeline.set_pack(None)
@@ -1394,20 +1501,16 @@ class Viewer(QWidget):
                     pass
 
         current = self.tabs.currentWidget()
-        camera_visible = current is self.canvas
-        split_visible = current is self.split_view
-        split_camera = split_visible and self.split_view.needs_image()
-        need_tracking = current in (self.objects, self.bev, self.scene3d) or (
-            split_visible and self.split_view.needs_object_data()
-        )
+        camera_visible = True
+        need_tracking = current in (self.objects, self.bev, self.scene3d)
 
         signal_time = self.offset + t if (self.mf4 is not None and t is not None) else None
-        if current is self.signals:
+        if self.signals.isVisible():
             self.signals.set_time(signal_time)
         plot_time = None
         if t is not None:
             plot_time = (self.offset + t) if self.mf4 is not None else t
-        if current is self.plots:
+        if self.plots.isVisible():
             self.plots.set_time(plot_time)
 
         ages: dict[int, float] = {}
@@ -1428,7 +1531,7 @@ class Viewer(QWidget):
         hidden = self.objects.hidden_ids()
         source_size = self.pack.source_image_size()
         projection: dict = {}
-        if camera_visible or split_camera:
+        if camera_visible:
             if lanes and all(lane.get("image_points") for lane in lanes):
                 # Every drawable lane already has detector-space pixels; the
                 # homography is only needed for world-space fallback lanes.
@@ -1441,6 +1544,7 @@ class Viewer(QWidget):
             self.canvas.set_lanes(lanes, homography, source_size, projection)
             self.canvas.set_ego(ego)
             self.canvas.set_boxes(boxes)
+            self.canvas.set_ground_truth(self._ground_truth_at(index), source_size)
             self.canvas.set_hidden(hidden)
             self.canvas.set_selected(self.selected_id)
         if current is self.objects:
@@ -1460,27 +1564,6 @@ class Viewer(QWidget):
             self.scene3d.set_selected(self.selected_id)
         if current is self.odometry:
             self.odometry.set_frame(index)
-        if split_visible:
-            frame = self.pack.frame(index) if split_camera else None
-            image = frame.image.payload if frame is not None and frame.image else None
-            self.split_view.set_scene(
-                image=image, boxes=boxes, lanes=lanes, ego=ego,
-                homography=homography, source_size=source_size, t=t,
-                active=active, margins=margins, index=index, trails=trails,
-                ages=ages, plot_time=plot_time, hidden=hidden,
-                selected=self.selected_id, projection=projection,
-            )
-        self.event_bar.set_state(active, counts, sources)
-        if self.mf4 is not None and t is not None:
-            mf4_only = [
-                kind for kind, origin in sources.items() if origin == "MF4 only"
-            ]
-            text = f"{source} · t={self.offset + t:.2f} s"
-            if mf4_only:
-                text += " · MF4-only: " + ", ".join(mf4_only)
-            self.event_bar.lbl.setText(text)
-        else:
-            self.event_bar.lbl.setText(source)
         self.tabs.setTabText(self._page_index(self.objects), f"Objects ({len(boxes)})")
         self.tabs.setTabText(self._page_index(self.bev), f"BEV ({len(boxes)})")
         self.tabs.setTabText(self._page_index(self.scene3d), f"3D ({len(boxes)})")
@@ -1499,15 +1582,12 @@ class Viewer(QWidget):
     def _plot_signals(self, names: list[str]) -> None:
         if not names or self.pack is None:
             return
-        self.tabs.setCurrentWidget(self.plots)
         self.plots.select_signals(names)
+        self.plotRequested.emit(list(names))
 
     def _plots_maximized(self, maximized: bool) -> None:
-        """Give the plot canvas the whole viewer when the user asks for it."""
-        self.timeline_box.setVisible(not maximized)
-        self.frame_box.setVisible(not maximized)
-        if maximized:
-            self.tabs.setCurrentWidget(self.plots)
+        """The plot canvas lives in the MF4 workspace; nothing to resize here."""
+        _ = maximized
 
     def _tab_changed(self, index: int) -> None:
         page = self.tabs.widget(index)
@@ -1529,7 +1609,7 @@ class Viewer(QWidget):
             self._update_camera(self.frame_index)
         if page in (
             self.canvas, self.objects, self.bev, self.scene3d, self.signals,
-            self.plots, self.odometry, self.split_view,
+            self.plots, self.odometry,
         ):
             self._load_objects(self.frame_index)
         if page is self.join_panel:

@@ -14,6 +14,10 @@ import tempfile
 import traceback
 from pathlib import Path
 
+# Before anything imports numpy (see packparser/__init__.py).
+for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ.setdefault(_name, "2")
+
 
 def _fatal(exc_type, exc, tb) -> None:
     text = "".join(traceback.format_exception(exc_type, exc, tb))
@@ -70,14 +74,11 @@ def _selftest(argv: list[str]) -> int:
         ok = False
         lines.append(f"code link + stop distance failed: {type(exc).__name__}: {exc}")
     try:
-        from packparser.paths import guide_path
+        from packparser.ui.guide_panel import guide_text
 
-        guide = guide_path()
-        if guide.exists():
-            lines.append(f"guide ok: {guide.name} ({guide.stat().st_size} bytes)")
-        else:
-            ok = False
-            lines.append(f"guide failed: missing {guide}")
+        text = guide_text()
+        assert len(text) > 1000 and "PACK PARSER" in text.upper()
+        lines.append(f"guide ok: {len(text)} characters")
     except Exception as exc:  # noqa: BLE001
         ok = False
         lines.append(f"guide failed: {type(exc).__name__}: {exc}")
@@ -194,11 +195,11 @@ def _bench(argv: list[str]) -> int:
         last = max(1, len(pack.frames) - 1)
         rows = []
 
-        def measure(label: str, tab: int, left: str | None = None,
-                    right: str | None = None, frames: int = 40) -> None:
-            viewer.tabs.setCurrentIndex(tab)
-            if left is not None and right is not None:
-                viewer.split_view.set_pages(left, right)
+        def measure(label: str, page=None, frames: int = 40) -> None:
+            if page is None:
+                viewer.show_camera()
+            else:
+                viewer.show_page(page)
             viewer.set_frame(0)
             started = time.perf_counter()
             for step in range(1, frames + 1):
@@ -210,10 +211,10 @@ def _bench(argv: list[str]) -> int:
                 "ms_per_frame": round(elapsed * 1000.0 / frames, 3),
             })
 
-        measure("camera", 0)
-        measure("bev", 3)
-        measure("split camera + plots", 12, "camera", "plots")
-        measure("split camera + camera", 12, "camera", "camera")
+        measure("camera", None)
+        measure("bev", viewer.bev)
+        measure("can", viewer.can_panel)
+        measure("message", viewer.tree)
         lines = [
             "Pack Parser GUI benchmark",
             f"pack: {pack_target}",

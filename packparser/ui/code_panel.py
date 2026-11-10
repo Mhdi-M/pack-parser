@@ -110,12 +110,6 @@ class CodePanel(QWidget):
     def _build_header(self) -> None:
         self.title = QLabel("Project code")
         self.title.setObjectName("sectionTitle")
-        self.subtitle = QLabel(
-            "Read-only code link  |  choose a branch, tag or commit that "
-            "matches the recording"
-        )
-        self.subtitle.setObjectName("muted")
-        self.subtitle.setWordWrap(False)
 
     def _new_button(self, text: str, tooltip: str, slot, primary: bool = False):
         button = QPushButton(text)
@@ -444,7 +438,7 @@ class CodePanel(QWidget):
         )
 
         self.left_column = QWidget()
-        self.left_column.setMinimumWidth(430)
+        self.left_column.setMinimumWidth(360)
         content_lay = QVBoxLayout(self.left_column)
         content_lay.setContentsMargins(0, 0, 0, 0)
         content_lay.setSpacing(8)
@@ -457,7 +451,7 @@ class CodePanel(QWidget):
         self.result = QTextBrowser()
         self.result.setObjectName("codeResult")
         self.result.setOpenExternalLinks(False)
-        self.result.setMinimumWidth(380)
+        self.result.setMinimumWidth(280)
         self.result.setHtml(self._welcome_html())
 
         self.query_edit = QLineEdit()
@@ -509,13 +503,13 @@ class CodePanel(QWidget):
         self.split.addWidget(self.results_panel)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([470, 900])
+        self.split.setSizes([400, 520])
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(10)
         top.addWidget(self.title)
-        top.addWidget(self.subtitle, 1)
+        top.addStretch(1)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)

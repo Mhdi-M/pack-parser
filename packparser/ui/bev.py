@@ -847,7 +847,7 @@ class Scene3D(QWidget):
         p.drawPolygon(QPolygonF(bottom))
         if label:
             anchor = min(top, key=lambda q: q.y())
-            p.setPen(QColor(theme.TEXT) if selected else QColor("#c9d3de"))
+            p.setPen(QColor(theme.TEXT) if selected else QColor(theme.MUTED))
             p.drawText(QPointF(anchor.x() - 10, anchor.y() - 6), label)
         xs = [q.x() for q in bottom + top]
         ys = [q.y() for q in bottom + top]

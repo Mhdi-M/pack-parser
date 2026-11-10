@@ -227,11 +227,7 @@ class EventsPanel(QWidget):
         self.lbl_export.setWordWrap(True)
         self.lbl_export.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        opts_box = CollapsibleBox(
-            "Export options",
-            "Padding is MF4 time around each event. Choose which signals to write.",
-            expanded=True,
-        )
+        opts_box = CollapsibleBox("Export options", expanded=True)
         opts_box.setMinimumWidth(340)
         opts_body = QWidget()
         opts = QVBoxLayout(opts_body)
@@ -488,7 +484,7 @@ class EventsPanel(QWidget):
                 f"you moved the offset by {current - offset:+.2f} s after auto-align",
             )
         self.sync_status.setToolTip("\n".join(tooltip_lines))
-        # Warnings belong in the News box, never painted between the event
+        # Warnings belong in the Logs tab, never painted between the event
         # controls and the table.
         self.sync_warning.setText("")
         self.sync_warning.setVisible(False)
@@ -666,7 +662,16 @@ class EventsPanel(QWidget):
     def _frame_for(self, event) -> tuple[int, str]:
         if self._fps <= 0:
             return -1, "—"
-        frame = int(round((float(event.start) - float(self._offset)) * self._fps))
+        pack_time = float(event.start) - float(self._offset)
+        if self.pack is not None:
+            from ..align import frame_at_time
+
+            frame = frame_at_time(self.pack, pack_time)
+            if frame is not None:
+                return frame, str(frame)
+            first = next((t for t in self.pack.frame_times() if t is not None), 0.0)
+            return -1, ("before" if pack_time < first else "after")
+        frame = int(round(pack_time * self._fps))
         if self.pack is not None:
             try:
                 count = len(self.pack.frames)

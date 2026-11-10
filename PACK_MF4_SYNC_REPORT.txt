@@ -1,138 +1,292 @@
-PACK <-> MF4 SYNCHRONIZATION TEST REPORT
-============================================================================
-Generated: 2026-11-09T16:17:04+03:30
-Host: Mehdi (Windows-11-10.0.26300-SP0)
-Git base commit at report time: 870c5eb (pre-cleanup; history was later rewritten to remove old executables)
-Python: 3.12.10
+PACK PARSER — RECORDING VALIDATION REPORT
+==============================================================================
+Generated: 2026-11-10T17:35:47+03:30
+App version: 0.11.0 · Python 3.12.10 · Windows-11-10.0.26300-SP0
+Folder: D:\Pack MF4s files  (10 recordings)
 
-FILES
-----------------------------------------------------------------------------
-Pack: D:\20260910-110008-CCRS-veh2-2ton-40kph\ADAS_20260910-110103_209_0.pack
-  size: 82,572,730 bytes
-  modified: 2026-11-08T12:21:49
-MF4: D:\20260910-110008-CCRS-veh2-2ton-40kph\Recorder_2026-09-10_11-00-08.MF4
-  size: 18,599,120 bytes
-  modified: 2026-11-08T12:21:49
+Method summary
+------------------------------------------------------------------------------
+Sync    mf4_time = offset + pack_time. Prior = pack file-name wall clock minus
+        MF4 header start (±1 s, header stored in whole seconds). Offset = minimum
+        RMSE of ego speed magnitude around the prior (±3 s, 10 ms steps,
+        parabolic refinement). Quality from residual, sharpness (RMSE at ±0.2 s /
+        minimum), coverage and uniqueness (second-best / best over a global scan).
+        No overlap by the file clocks and no strong unique speed match = mismatch.
+Boxes   Rects are perception-crop pixels (runtime_env.crop_area, 1824 wide).
+        The image channel reports width 456 / stride 464: the preview is the crop
+        scaled by 1/4 and the last 8 JPEG columns are padding. Checked: valid
+        width, box size vs f·size/distance from camera_default, and box edges vs
+        image gradients (best horizontal shift, 0 = boxes on the image edges).
+Saving  Each preset is written to a temporary folder and its files verified.
 
-RECORDING SUMMARY
-----------------------------------------------------------------------------
-Pack frames: 809
-Pack channels: 63
-Pack duration: 33.536 s
-Pack motion samples: speed=807, yaw_rate=807, accel_x=807, accel_y=807
-MF4 channels: 5271
-MF4 duration: 73.103 s
-MF4 start time: 2026-09-10T11:00:26.000034+03:30
+##############################################################################
+2026-09-06_18-00-08-CCRS-veh2-noload-20Kph
+  pack: ADAS_20260906-180412_482_0.pack (95.8 MB)
+  mf4 : Recorder_2026-09-06_18-00-08.MF4 (7.4 MB)
 
-ALIGNMENT RESULT
-----------------------------------------------------------------------------
-Definition: mf4_time = offset + pack_time
-Offset: 37.118 s
-Method: multi-signal cross-correlation (speed, accel_x) + FCW event check
-OK: True
-Confidence: 0.928
-Score: 0.8778
-Speed correlation (auto_align): 0.928
-Pack duration: 33.54 s
-MF4 duration: 73.05 s
-Overlap: 33.54 s
-Allowed offset range: {'min': -28.482, 'max': 68.103}
-MF4 speed channel: sm_req_ego_motion.velocity.x.value
-MF4 motion channels: {"speed": "sm_req_ego_motion.velocity.x.value", "accel_x": "sm_req_ego_motion.acceleration.x.value", "accel_y": "sm_req_ego_motion.acceleration.y.value"}
+  PARSER  OK · 925 frames · 25.0 fps · 40.419 s · 65 channels · opened in 0.15 s
 
-SHARED-SIGNAL EVIDENCE
-----------------------------------------------------------------------------
-signal           corr  quality   weight  overlap_s
-speed          0.9280   0.9280     0.45      33.60
-accel_x        0.7000   0.7000     0.20      33.60
+  SYNC    MISMATCH · offset 227.482 s · prior 227.482 s (Δ —) · 0.25 s
+          the pack and the MF4 do not overlap in time: the pack starts 2026-09-06T18:04:12.482+03:30 (40.4 s long), the MF4 starts 2026-09-06T18:00:25.000+03:30 (23.7 s long). They are probably from different test runs.
 
-INDEPENDENT INTERPOLATION CHECK AT THE FOUND OFFSET
-----------------------------------------------------------------------------
-Pack samples are shifted by the offset and linearly interpolated into the MF4 series.
-metric       channel                                          corr      rmse       mae   cover%
-speed        sm_req_ego_motion.velocity.x.value             0.9256    7.9347    3.5525   100.00
-yaw_rate     (not available)                                   n/a       n/a       n/a      n/a
-accel_x      sm_req_ego_motion.acceleration.x.value         0.6941    1.3191    0.3247   100.00
-accel_y      sm_req_ego_motion.acceleration.y.value            n/a    0.0699    0.0450   100.00
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 230 boxes sampled · 1 fully outside
+          width/(f·W/X) median 1.103 (p10 1.036, p90 1.173) · height median 1.009
+          edge alignment on 7 large boxes: best shift median 0 px, mean -1.14 px, within ±1 px 71%
 
-Speed-only offset scan (independent of the multi-signal search):
-  best speed-only offset: 36.968 s (correlation 0.9266)
-  multi-signal offset:    37.118 s
-  difference:             -0.150 s
+  SAVE    review    OK · 935 files · 22.2 MB · 13.3 s
+  SAVE    analysis  OK · 10 files · 6.2 MB · 0.8 s
+  SAVE    asammdf   OK · 6 files · 0.2 MB · 0.0 s
+  SAVE    objects   OK · 3 files · 0.4 MB · 0.1 s
 
-ABSOLUTE-TIME CROSS-CHECK
-----------------------------------------------------------------------------
-Pack file-name start (local): 2026-09-10 11:01:03
-MF4 header start (local):    2026-09-10 11:00:26.000034
-Offset implied by file name: 37.000 s (filename has second precision)
-Measured offset:             37.118 s
-Difference:                  +0.118 s
+##############################################################################
+2026-09-06_18-10-53-CCRS-veh2-noload-20Kph
+  pack: ADAS_20260906-181112_250_0.pack (39.3 MB)
+  mf4 : Recorder_2026-09-06_18-10-53.MF4 (7.7 MB)
 
-EVENT CONSISTENCY CHECK
-----------------------------------------------------------------------------
-MF4 event times are mapped into pack time with the measured offset and compared
-with pack-native event windows. The event is a presence/overlap check, not
-the primary clock anchor.
-kind   mf4 start    mf4 end  pack start   pack end   start d     end d   overlap
-FCW       64.303     66.303      27.813     29.334    -0.628    -0.149     1.372
-AEB       64.653     69.103      29.094     29.694    -1.559     2.291     0.600
+  PARSER  OK · 391 frames · 25.0 fps · 17.128 s · 67 channels · opened in 0.11 s
 
-Offsets implied by event onsets:
-  AEB: pack 29.094 s, MF4 64.653 s, implied offset 35.559 s, delta from measured -1.559 s
-  FCW: pack 27.813 s, MF4 64.303 s, implied offset 36.490 s, delta from measured -0.628 s
+  SYNC    GOOD · offset 2.350 s · prior 2.250 s (Δ 0.100) · 0.12 s
+          speed residual 0.405 km/h · sharpness 3.36 · uniqueness 17.5× · global search 2.32 s · coverage 1.00
+          standstill: confirmed · 3 transition(s) matched, stops +0.15 s, starts -0.10 s, stop/start mean +0.03 s
+          check: pack accel_x best matches MF4 +0.22 s later (corr 0.881)
+          FCW: MF4 15.600 s -> pack 13.250 s = frame 299 (25-fps count would say 331) · pack flag +0.76 s
+          AEB: MF4 16.450 s -> pack 14.100 s = frame 318 (25-fps count would say 352) · pack flag +0.51 s
 
-Event presence check via match_events:
-  FCW: in_pack=True pack_matches=1 mapped=27.1848..29.1847 s
-  AEB: in_pack=True pack_matches=1 mapped=27.5353..31.9847 s
+  SPEED   badge vs MF4 over 391 frames: median 0.078 · p95 0.848 · max 3.07 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 20.79 km/h, TTC 1.28 s · FCW lead 0.85 s · brake delay 0.95 s · peak decel -5.02 m/s² · min gap 4.74 m · camera flag lag 0.631 s · LDW 0 · crossings w/o LDW 0
 
-SYNCHRONIZATION PASS CRITERIA
-----------------------------------------------------------------------------
-  [PASS] auto_align_ok
-  [PASS] confidence_at_least_0_80
-  [PASS] speed_correlation_at_least_0_90
-  [PASS] accel_x_correlation_at_least_0_60
-  [PASS] pack_overlap_at_least_90_pct
-  [PASS] absolute_time_delta_at_most_1_s
-  [PASS] fcw_start_delta_at_most_1_s
-  [PASS] mf4_events_present_in_pack
-OVERALL: PASS
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 110 boxes sampled · 1 fully outside
+          width/(f·W/X) median 1.073 (p10 1.023, p90 1.149) · height median 1.016
+          edge alignment on 5 large boxes: best shift median -2 px, mean -1.60 px, within ±1 px 0%
 
-CAVEAT
-----------------------------------------------------------------------------
-The pack AEB flag is a short pulse inside the longer MF4 AEB event. Its
-onset maps about 1.56 s before the pack AEB window, while the FCW onset
-maps within 0.63 s and the motion signals give the strongest, unambiguous
-clock. Treat the AEB onset difference as a flag-semantics difference, not
-as a clock offset; the measured 37.118 s offset is the motion optimum.
+  SAVE    review    OK · 403 files · 11.0 MB · 4.5 s
+  SAVE    analysis  OK · 11 files · 2.4 MB · 0.5 s
+  SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
+  SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
 
-PREVIOUS / RELATED TEST RESULTS
-----------------------------------------------------------------------------
-These are the verification results from the same working tree before this
-sync report was generated:
-  [PASS] UI widget tests: py -3.12 -m pytest tests\test_ui_widgets.py -q
-         -> 17 passed
-  [PASS] Full test suite: py -3.12 -m pytest -q
-         -> 211 passed
-  [PASS] Full portable smoke:
-         py -3.12 tools\smoke.py --mode all --pack <pack> --mf4 <mf4>
-         -> SMOKE OK
-  [PASS] All-sections UI smoke (offscreen):
-         -> ALL-SECTIONS SMOKE OK
-         -> docks all edges, float, tabify, reset, maximize/restore, 1180x740 minimum
-  [PASS] Frozen executable self-test:
-         .\Pack Parser.exe --selftest <pack> <mf4>
-         -> RESULT: PASS
-  [PASS] Packaged build: PyInstaller completed; root and dist exe updated
-         root exe: 2026-11-09 16:07:06, 114,443,913 bytes
-  [PASS] Workbench horizontal regression:
-         test_workbench_resizes_horizontally_when_docked_on_a_side
+##############################################################################
+20260801-092601-CCRM-2ton-30Kph-T20Kph
+  pack: ADAS_20260801-092620_050_0.pack (72.6 MB)
+  mf4 : Recorder_2026-08-01_09-26-01_c2c_moving-5_1.48.MF4 (9.7 MB)
 
-CONCLUSION
-----------------------------------------------------------------------------
-The pair is synchronized at offset 37.118 s. The pack starts at
-MF4 time 37.118 s and the full 33.536 s pack lies inside the
-73.103 s MF4 recording. Speed correlation is
-0.9256, acceleration-x correlation is
-0.6941, and the FCW event supports the offset.
+  PARSER  OK · 700 frames · 25.0 fps · 29.614 s · 65 channels · opened in 0.14 s
 
-Report generated by packparser.align plus independent interpolation checks.
+  SYNC    GOOD · offset 3.044 s · prior 3.050 s (Δ -0.006) · 0.16 s
+          speed residual 0.188 km/h · sharpness 4.23 · uniqueness 27.3× · global search 3.04 s · coverage 1.00
+          standstill: confirmed · 1 transition(s) matched, stops +0.20 s
+          check: pack accel_x best matches MF4 +0.24 s later (corr 0.947)
+          FCW: MF4 26.654 s -> pack 23.610 s = frame 553 (25-fps count would say 590) · no pack flag
+          AEB: MF4 27.153 s -> pack 24.109 s = frame 565 (25-fps count would say 603) · no pack flag
+          note: AEB occurs in the MF4 but the pack has no AEB flag; its position comes from the clock synchronisation
+          note: FCW occurs in the MF4 but the pack has no FCW flag; its position comes from the clock synchronisation
+
+  SPEED   badge vs MF4 over 700 frames: median 0.042 · p95 0.356 · max 1.56 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 29.76 km/h, TTC 1.97 s · FCW lead 0.5 s · brake delay 1.05 s · peak decel -4.62 m/s² · min gap 8.4 m · camera flag lag None s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 140 boxes sampled · 0 fully outside
+          width/(f·W/X) median 1.076 (p10 1.005, p90 1.445) · height median 1.065
+          edge alignment on 39 large boxes: best shift median 0 px, mean -0.31 px, within ±1 px 59%
+
+  SAVE    review    OK · 712 files · 19.8 MB · 8.7 s
+  SAVE    analysis  OK · 11 files · 5.0 MB · 1.0 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
+  SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
+
+##############################################################################
+20260802-101053-AEB-FP-noload-40Kph
+  pack: ADAS_20260802-101111_557_0.pack (72.6 MB)
+  mf4 : Recorder_2026-08-02_10-10-53_No_FP_Spd_40km_turn_left_prev_params.MF4 (10.2 MB)
+
+  PARSER  OK · 652 frames · 25.0 fps · 28.173 s · 58 channels · opened in 0.15 s
+
+  SYNC    GOOD · offset 7.162 s · prior 2.557 s (Δ 4.605) · 0.16 s
+          speed residual 0.139 km/h · sharpness 3.03 · uniqueness 16.8× · global search 7.18 s · coverage 1.00
+          standstill: unavailable · no stop or start of the vehicle in both recordings
+          check: pack accel_x best matches MF4 +0.12 s later (corr 0.966)
+          LDW: MF4 29.602 s -> pack 22.440 s = frame 518 (25-fps count would say 561) · no pack flag
+          LDW: MF4 36.702 s -> pack 29.540 s = frame None (25-fps count would say 739) · no pack flag
+          note: the file clocks suggest +2.56 s but the speed profiles match uniquely at +7.16 s (residual 0.14 vs 2.62 km/h); the PC and logger clocks disagree by +4.6 s
+          note: LDW occurs in the MF4 but the pack has no LDW flag; its position comes from the clock synchronisation
+
+  SPEED   badge vs MF4 over 652 frames: median 0.081 · p95 0.270 · max 0.79 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict no AEB · AEB at None km/h, TTC None s · FCW lead None s · brake delay None s · peak decel None m/s² · min gap None m · camera flag lag None s · LDW 2 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 53 boxes sampled · 6 fully outside
+          width/(f·W/X) median 1.495 (p10 1.212, p90 1.770) · height median 1.030
+
+  SAVE    review    OK · 664 files · 18.2 MB · 9.3 s
+  SAVE    analysis  OK · 11 files · 4.8 MB · 0.8 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
+  SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
+
+##############################################################################
+20260802-105021-AEB-FP-noload-20Kph-T7Kph
+  pack: ADAS_20260802-105040_413_0.pack (31.7 MB)
+  mf4 : Recorder_2026-08-02_10-50-21_No_FP_target_car_10km_egospd_20_turn_right_prev_calib.MF4 (6.7 MB)
+
+  PARSER  OK · 318 frames · 25.0 fps · 13.847 s · 71 channels · opened in 0.07 s
+
+  SYNC    GOOD · offset 3.795 s · prior 4.413 s (Δ -0.618) · 0.11 s
+          speed residual 0.126 km/h · sharpness 6.02 · uniqueness 30.4× · global search 3.76 s · coverage 1.00
+          standstill: unavailable · no stop or start of the vehicle in both recordings
+          check: pack accel_x best matches MF4 +0.10 s later (corr 0.985)
+
+  SPEED   badge vs MF4 over 318 frames: median 0.088 · p95 0.247 · max 0.56 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict no AEB · AEB at None km/h, TTC None s · FCW lead None s · brake delay None s · peak decel None m/s² · min gap None m · camera flag lag None s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 84 boxes sampled · 5 fully outside
+          width/(f·W/X) median 1.090 (p10 1.033, p90 1.825) · height median 1.048
+          edge alignment on 6 large boxes: best shift median 0.5 px, mean 0.67 px, within ±1 px 33%
+
+  SAVE    review    OK · 330 files · 7.6 MB · 4.0 s
+  SAVE    analysis  OK · 11 files · 1.8 MB · 0.3 s
+  SAVE    asammdf   OK · 7 files · 0.1 MB · 0.1 s
+  SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
+
+##############################################################################
+20260805-095431-CCRS-2ton-20Kph
+  pack: ADAS_20260805-095453_210_0.pack (32.5 MB)
+  mf4 : Recorder_2026-08-05_09-54-31_30CMDist.MF4 (9.9 MB)
+
+  PARSER  OK · 377 frames · 25.0 fps · 15.047 s · 69 channels · opened in 0.06 s
+
+  SYNC    GOOD · offset 5.493 s · prior 5.210 s (Δ 0.283) · 0.11 s
+          speed residual 0.230 km/h · sharpness 3.80 · uniqueness 21.2× · global search 5.52 s · coverage 1.00
+          standstill: confirmed · 1 transition(s) matched, stops +0.21 s
+          check: pack accel_x best matches MF4 +0.32 s later (corr 0.892)
+          FCW: MF4 13.603 s -> pack 8.110 s = frame 203 (25-fps count would say 203) · pack flag +0.69 s
+          AEB: MF4 14.303 s -> pack 8.810 s = frame 220 (25-fps count would say 220) · pack flag +0.88 s
+
+  SPEED   badge vs MF4 over 377 frames: median 0.088 · p95 0.368 · max 1.75 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 19.74 km/h, TTC 1.39 s · FCW lead 0.7 s · brake delay 1.15 s · peak decel -3.96 m/s² · min gap 5.77 m · camera flag lag 0.784 s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 57 boxes sampled · 0 fully outside
+          width/(f·W/X) median 1.063 (p10 0.997, p90 2.150) · height median 0.942
+          edge alignment on 4 large boxes: best shift median -1.0 px, mean -0.75 px, within ±1 px 50%
+
+  SAVE    review    OK · 389 files · 8.2 MB · 3.2 s
+  SAVE    analysis  OK · 11 files · 1.4 MB · 0.3 s
+  SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
+  SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
+
+##############################################################################
+20260905-153518-CCRS-veh2-noload-13Kph
+  pack: ADAS_20260905-153536_685_0.pack (101.7 MB)
+  mf4 : Recorder_2026-09-05_15-35-18.MF4 (8.0 MB)
+
+  PARSER  OK · 991 frames · 25.0 fps · 44.181 s · 70 channels · opened in 0.17 s
+          warning: 2 frame(s) have no timestamp
+          warning: odometry speed sign disagrees with Odometry.gear on 41 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
+
+  SYNC    GOOD · offset 2.834 s · prior 2.685 s (Δ 0.149) · 0.22 s
+          speed residual 0.160 km/h · sharpness 4.59 · uniqueness 2.2× · global search 2.87 s · coverage 0.90
+          standstill: confirmed · 2 transition(s) matched, stops +0.17 s, starts -0.09 s, stop/start mean +0.04 s
+          check: pack accel_x best matches MF4 +0.24 s later (corr 0.925)
+          FCW: MF4 17.951 s -> pack 15.117 s = frame 347 (25-fps count would say 378) · pack flag +0.65 s
+          AEB: MF4 18.701 s -> pack 15.867 s = frame 365 (25-fps count would say 397) · pack flag +0.50 s
+
+  SPEED   badge vs MF4 over 548 frames: median 0.013 · p95 0.299 · max 1.15 km/h · gear from Odometry.gear, 41 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 16.26 km/h, TTC 1.11 s · FCW lead 0.75 s · brake delay 0.95 s · peak decel -3.53 m/s² · min gap 5.42 m · camera flag lag 0.576 s · LDW 0 · crossings w/o LDW 1
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 314 boxes sampled · 1 fully outside
+          width/(f·W/X) median 1.124 (p10 1.036, p90 1.373) · height median 1.015
+          edge alignment on 8 large boxes: best shift median 2.0 px, mean 2.25 px, within ±1 px 38%
+
+  SAVE    review    OK · 1003 files · 26.4 MB · 11.4 s
+  SAVE    analysis  OK · 11 files · 4.2 MB · 1.0 s
+  SAVE    asammdf   OK · 7 files · 0.3 MB · 0.4 s
+  SAVE    objects   OK · 3 files · 0.5 MB · 0.1 s
+
+##############################################################################
+20260905-154056-CCRS-veh2-noload-20Kph
+  pack: ADAS_20260905-154116_587_0.pack (48.4 MB)
+  mf4 : Recorder_2026-09-05_15-40-56.MF4 (10.1 MB)
+
+  PARSER  OK · 476 frames · 25.0 fps · 20.489 s · 68 channels · opened in 0.14 s
+          warning: 2 frame(s) have no timestamp
+
+  SYNC    GOOD · offset 3.932 s · prior 4.587 s (Δ -0.655) · 0.13 s
+          speed residual 0.274 km/h · sharpness 3.52 · uniqueness 19.8× · global search 3.96 s · coverage 1.00
+          standstill: confirmed · 1 transition(s) matched, stops +0.26 s
+          check: pack accel_x best matches MF4 +0.30 s later (corr 0.902)
+          FCW: MF4 18.801 s -> pack 14.869 s = frame 342 (25-fps count would say 372) · pack flag +0.66 s
+          AEB: MF4 19.602 s -> pack 15.669 s = frame 361 (25-fps count would say 392) · pack flag +0.42 s
+
+  SPEED   badge vs MF4 over 474 frames: median 0.062 · p95 0.482 · max 2.31 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 19.12 km/h, TTC 1.13 s · FCW lead 0.8 s · brake delay 0.95 s · peak decel -4.4 m/s² · min gap 5.44 m · camera flag lag 0.538 s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 131 boxes sampled · 2 fully outside
+          width/(f·W/X) median 1.107 (p10 1.027, p90 1.398) · height median 1.028
+          edge alignment on 6 large boxes: best shift median 0.5 px, mean 0.33 px, within ±1 px 33%
+
+  SAVE    review    OK · 488 files · 12.7 MB · 5.8 s
+  SAVE    analysis  OK · 11 files · 2.2 MB · 0.5 s
+  SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
+  SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
+
+##############################################################################
+20260908-093722-CCRS-veh2-noload-30Kph
+  pack: ADAS_20260908-093744_513_0.pack (61.5 MB)
+  mf4 : Recorder_2026-09-08_09-37-05.MF4 (14.0 MB)
+
+  PARSER  OK · 619 frames · 25.0 fps · 27.252 s · 64 channels · opened in 0.12 s
+          warning: 1 frame(s) have no timestamp
+          warning: odometry speed sign disagrees with Odometry.gear on 27 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
+
+  SYNC    GOOD · offset 21.955 s · prior 22.513 s (Δ -0.558) · 0.2 s
+          speed residual 0.263 km/h · sharpness 4.29 · uniqueness 7.2× · global search 22.00 s · coverage 1.00
+          standstill: confirmed · 3 transition(s) matched, stops +0.09 s, starts -0.07 s, stop/start mean +0.01 s
+          check: pack accel_x best matches MF4 +0.14 s later (corr 0.828)
+          FCW: MF4 42.503 s -> pack 20.548 s = frame 504 (25-fps count would say 514) · pack flag +0.70 s
+          AEB: MF4 43.403 s -> pack 21.448 s = frame 525 (25-fps count would say 536) · pack flag +0.64 s
+
+  SPEED   badge vs MF4 over 618 frames: median 0.056 · p95 0.499 · max 2.44 km/h · gear from Odometry.gear, 27 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 30.88 km/h, TTC 1.42 s · FCW lead 0.9 s · brake delay 0.85 s · peak decel -5.27 m/s² · min gap 6.04 m · camera flag lag 0.672 s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 83 boxes sampled · 1 fully outside
+          width/(f·W/X) median 1.051 (p10 0.979, p90 1.346) · height median 0.965
+          edge alignment on 6 large boxes: best shift median 2.0 px, mean 1.50 px, within ±1 px 17%
+
+  SAVE    review    OK · 631 files · 17.8 MB · 6.3 s
+  SAVE    analysis  OK · 11 files · 3.0 MB · 0.6 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
+  SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
+
+##############################################################################
+20260910-110008-CCRS-veh2-2ton-40kph
+  pack: ADAS_20260910-110103_209_0.pack (78.7 MB)
+  mf4 : Recorder_2026-09-10_11-00-08.MF4 (17.7 MB)
+
+  PARSER  OK · 809 frames · 25.0 fps · 33.536 s · 63 channels · opened in 0.19 s
+          warning: 2 frame(s) have no timestamp
+          warning: odometry speed sign disagrees with Odometry.gear on 132 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
+
+  SYNC    GOOD · offset 36.996 s · prior 37.209 s (Δ -0.213) · 0.25 s
+          speed residual 0.242 km/h · sharpness 4.22 · uniqueness 26.0× · global search 37.02 s · coverage 1.00
+          standstill: confirmed · 3 transition(s) matched, stops +0.11 s, starts -0.12 s, stop/start mean -0.01 s
+          check: pack accel_x best matches MF4 +0.22 s later (corr 0.697)
+          FCW: MF4 64.303 s -> pack 27.307 s = frame 660 (25-fps count would say 683) · pack flag +0.51 s
+          AEB: MF4 64.653 s -> pack 27.657 s = frame 668 (25-fps count would say 691) · pack flag +1.44 s
+
+  SPEED   badge vs MF4 over 807 frames: median 0.068 · p95 0.377 · max 3.03 km/h · gear from Odometry.gear, 132 frame(s) with a wrong speed sign corrected
+  KPI     verdict pass · AEB at 39.36 km/h, TTC 1.91 s · FCW lead 0.351 s · brake delay 0.999 s · peak decel -4.83 m/s² · min gap 5.42 m · camera flag lag 0.972 s · LDW 0 · crossings w/o LDW 0
+
+  BOXES   preview (456, 234) · source (1824.0, 936.0) · 168 boxes sampled · 3 fully outside
+          width/(f·W/X) median 1.062 (p10 1.017, p90 1.397) · height median 1.007
+          edge alignment on 5 large boxes: best shift median -2 px, mean -2.00 px, within ±1 px 0%
+
+  SAVE    review    OK · 821 files · 21.7 MB · 8.8 s
+  SAVE    analysis  OK · 11 files · 3.5 MB · 0.8 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.4 s
+  SAVE    objects   OK · 3 files · 0.3 MB · 0.0 s
+  SAVE    mf4       OK · 13 files · 291.3 MB · 9.5 s
+  SAVE    complete  OK · 2441 files · 1927.4 MB · 152.8 s
+
+==============================================================================
+TOTALS
+  recordings            10
+  parser checks passed  10/10
+  sync good             9 · mismatch detected 1
+  save presets passed   42/42
+  box edge alignment    86 large boxes, best shift median +0.0 px, mean -0.09 px, within ±1 px 44% (0 = boxes on the image edges)
+  total time            286 s

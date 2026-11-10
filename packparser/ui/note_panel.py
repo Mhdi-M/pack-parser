@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .widgets import ElidingLabel, OverflowBar
+from .widgets import OverflowBar
 
 
 class NotePanel(QWidget):
@@ -39,10 +39,6 @@ class NotePanel(QWidget):
 
         self.title = QLabel("Note")
         self.title.setObjectName("sectionTitle")
-        self.subtitle = ElidingLabel(
-            "Write anything here, choose where it should live, then Save."
-        )
-        self.subtitle.setObjectName("muted")
 
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText(r"note path, e.g. D:\reports\aeb-review.md")
@@ -97,7 +93,7 @@ class NotePanel(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(10)
         top.addWidget(self.title)
-        top.addWidget(self.subtitle, 1)
+        top.addStretch(1)
         top.addWidget(self.top_controls, 0)
 
         lay = QVBoxLayout(self)

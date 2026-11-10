@@ -111,6 +111,78 @@ class PackData:
             "jpeg_bytes": sum(r.length for r in self.images),
         }
 
+    def validate(self, deep: bool = True, max_proto: int = 400) -> dict:
+        """Check every record against the container rules.
+
+        ``deep`` re-validates a sample of protobuf payloads and every JPEG
+        marker.  The report is deliberately explicit so the UI and agents can
+        say *why* a recording is suspicious instead of silently showing holes.
+        """
+        problems: list[str] = []
+        warnings: list[str] = []
+        cursor = 0
+        checked_jpeg = 0
+        checked_proto = 0
+        for record in self.records:
+            if record.offset < cursor:
+                problems.append(
+                    f"record at {record.offset} overlaps the previous record"
+                )
+            cursor = max(cursor, record.end)
+            if record.end > self.size:
+                problems.append(
+                    f"record at {record.offset} ends past the file "
+                    f"({record.end} > {self.size})"
+                )
+            if record.kind == KIND_JPEG:
+                checked_jpeg += 1
+                payload = record.payload
+                if not payload:
+                    warnings.append(f"JPEG at {record.offset} has no payload loaded")
+                elif len(payload) != record.length:
+                    problems.append(
+                        f"JPEG at {record.offset} length {len(payload)} != header "
+                        f"{record.length}"
+                    )
+                elif not payload.startswith(JPEG_SOI) or not payload.endswith(JPEG_EOI):
+                    problems.append(
+                        f"JPEG at {record.offset} is missing SOI/EOI markers"
+                    )
+            elif record.kind == KIND_PROTO:
+                checked_proto += 1
+                if deep and record.payload and checked_proto <= max_proto:
+                    try:
+                        proto.validate(
+                            record.payload, 0, len(record.payload), record=True
+                        )
+                    except proto.ProtoError as exc:
+                        problems.append(
+                            f"protobuf at {record.offset} failed validation: {exc}"
+                        )
+        if cursor > self.size:
+            problems.append("records extend past the end of the file")
+        if cursor < self.size:
+            warnings.append(
+                f"{self.size - cursor} trailing bytes are not covered by a record"
+            )
+        if not self.images:
+            problems.append("no camera JPEG records were found")
+        if not self.messages:
+            problems.append("no protobuf message records were found")
+        return {
+            "ok": not problems,
+            "path": str(self.path),
+            "size": self.size,
+            "records": len(self.records),
+            "jpeg_records": checked_jpeg,
+            "proto_records": checked_proto,
+            "gap_records": len(self.gaps),
+            "gap_bytes": sum(r.length for r in self.gaps),
+            "problems": problems,
+            "warnings": warnings,
+            "deep": bool(deep),
+        }
+
 
 def _payload_is_jpeg(data: bytes, start: int, length: int) -> bool:
     if length < 4:

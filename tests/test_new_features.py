@@ -356,7 +356,7 @@ class AlignTests(unittest.TestCase):
         self.assertAlmostEqual(result["offset"], -8.0, delta=0.25)
         self.assertIn("speed", result["mf4_signals"])
         self.assertGreater(result["confidence"], 0.35)
-        self.assertIn("multi-signal", result["method"])
+        self.assertIn("speed-magnitude", result["method"])
 
     def test_match_events_marks_mf4_only_ldw(self):
         pack = FakePack()
@@ -378,6 +378,92 @@ class AlignTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertAlmostEqual(result["offset"], 7.0)
         self.assertIn("event match", result["method"])
+
+    def _clock_pair(self, pack_name, mf4_start, shift):
+        """Pack + MF4 whose speed profiles are ``shift`` s apart."""
+        import math
+        from datetime import datetime, timezone, timedelta
+
+        pack = self._speed_pack()
+        pack.path = Path(pack_name)
+        mf4_times = [round(i * 0.05, 3) for i in range(1201)]
+        values = [
+            (40.0 + 20.0 * (1 + math.sin((t - shift) / 3.0)) / 2) / 3.6
+            for t in mf4_times
+        ]
+        mf4 = FakeMF4(
+            {"sm_req_ego_motion.velocity.x.value": (mf4_times, values)},
+            units={"sm_req_ego_motion.velocity.x.value": "m/s"},
+        )
+        zone = timezone(timedelta(hours=3, minutes=30))
+        mf4.start_time = datetime.strptime(mf4_start, "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone)
+        return pack, mf4
+
+    def test_file_clock_prior_is_refined_by_speed(self):
+        # The file clocks say 10.209 s; the speed profiles are really 10.5 s apart.
+        pack, mf4 = self._clock_pair(
+            "ADAS_20260910-110010_209_0.pack", "2026-09-10 11:00:00", 10.5
+        )
+        result = auto_align(pack, mf4)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["mismatch"])
+        self.assertAlmostEqual(result["offset"], 10.5, delta=0.05)
+        self.assertEqual(result["quality"], "good")
+        self.assertIn("file-clock prior", result["method"])
+        self.assertAlmostEqual(result["prior"]["offset"], 10.209, places=3)
+
+    def test_speed_evidence_wins_when_file_clocks_are_off(self):
+        """Measured case: PC and logger clocks 4.6 s apart (AEB-FP 40 km/h run)."""
+        from datetime import datetime, timedelta, timezone
+
+        def profile(t):
+            # accelerate, cruise with gentle variation, brake: not periodic
+            if t < 4:
+                return 10 + 7.5 * t
+            if t < 20:
+                return 40 + 2.0 * __import__("math").sin(t * 0.7) + 0.15 * (t - 4)
+            return max(0.0, 42.4 - 6.0 * (t - 20))
+
+        times = [round(i * 0.04, 3) for i in range(700)]
+        pack = FakePack(times=times, speeds=[profile(t) for t in times])
+        pack.path = Path("ADAS_20260802-101111_557_0.pack")
+        true_offset = 7.16
+        mf4_times = [round(i * 0.05, 3) for i in range(760)]
+        mf4 = FakeMF4(
+            {"sm_req_ego_motion.velocity.x.value": (
+                mf4_times, [profile(t - true_offset) / 3.6 if t >= true_offset else 0.0
+                            for t in mf4_times])},
+            units={"sm_req_ego_motion.velocity.x.value": "m/s"},
+        )
+        zone = timezone(timedelta(hours=3, minutes=30))
+        mf4.start_time = datetime(2026, 8, 2, 10, 11, 9, tzinfo=zone)  # prior 2.557 s
+        result = auto_align(pack, mf4)
+        self.assertTrue(result["ok"])
+        self.assertAlmostEqual(result["offset"], true_offset, delta=0.05)
+        self.assertTrue(any("clocks disagree" in w for w in result["warnings"]))
+
+    def test_unrelated_files_are_reported_as_mismatch(self):
+        # The pack starts 4 minutes after the 60 s MF4 ends.
+        pack, mf4 = self._clock_pair(
+            "ADAS_20260910-110500_000_0.pack", "2026-09-10 11:00:00", 10.5
+        )
+        # A different drive: steady acceleration, nothing like the pack profile.
+        ts = mf4._signals["sm_req_ego_motion.velocity.x.value"][0]
+        mf4._signals["sm_req_ego_motion.velocity.x.value"] = (
+            ts, [min(60.0, 2.0 * t) / 3.6 for t in ts]
+        )
+        result = auto_align(pack, mf4)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["mismatch"])
+        self.assertIn("do not overlap", result["reason"])
+
+    def test_direction_flip_while_moving_is_reported(self):
+        from packparser.sync import direction_issues
+
+        pack = FakePack(times=[0.0, 0.04, 0.08, 0.12], speeds=[-9.0, -8.9, 8.9, 8.5])
+        issues = direction_issues(pack)
+        self.assertEqual(len(issues), 1)
+        self.assertAlmostEqual(issues[0]["time_s"], 0.08)
 
     def test_offset_bounds_follow_mf4_start(self):
         low, high = offset_bounds(10.0, 20.0, mf4_start=100.0, min_overlap=1.0)

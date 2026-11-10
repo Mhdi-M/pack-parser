@@ -38,6 +38,7 @@ __all__ = [
     "pack_event_windows",
     "match_events",
     "nearest_frame",
+    "frame_at_time",
 ]
 
 MF4_SPEED_CANDIDATES = (
@@ -519,12 +520,93 @@ def auto_align(pack, mf4, max_offset: float | None = None,
                rate: float = 10.0) -> dict:
     """Find the MF4 time that corresponds to pack frame 0.
 
+    The universal method lives in :mod:`packparser.sync`: a wall-clock prior
+    from the pack file name and MF4 header, refined by matching the ego speed
+    magnitude (see that module for the measurements behind it).  It also
+    reports when the two files do not belong together.  The older
+    multi-signal/event search is kept as a fallback for recordings without a
+    clock prior *and* without a shared speed signal.
+
     Returns a dictionary with ``ok``, ``offset``, ``score``, ``confidence``,
-    ``method``, per-signal ``evidence``, allowed ``offset_range`` and
-    ``event_checks``.  ``offset`` may be negative.  The caller should keep the
-    current offset only when ``ok`` is false; a low confidence is surfaced but
-    not silently replaced by a guess.
+    ``quality``, ``method``, per-signal ``evidence``, allowed ``offset_range``,
+    ``event_checks``, ``warnings`` and, for unrelated files, ``mismatch``.
     """
+    from .sync import direction_issues, synchronise
+
+    try:
+        result = synchronise(pack, mf4)
+    except Exception as exc:  # noqa: BLE001 - never break the app on sync
+        result = None
+        sync_error = f"{type(exc).__name__}: {exc}"
+    else:
+        sync_error = ""
+    if result is None:
+        result = _legacy_auto_align(
+            pack, mf4, max_offset, coarse_step, fine_step, rate
+        )
+        result.setdefault("quality", (
+            "good" if (result.get("confidence") or 0) >= 0.6
+            else "fair" if (result.get("confidence") or 0) >= 0.3 else "poor"
+        ))
+        result.setdefault("mismatch", False)
+        if sync_error:
+            result.setdefault("warnings", []).append(
+                f"speed synchronisation failed ({sync_error}); used the fallback"
+            )
+        return result
+
+    # Context the UI and exports rely on.
+    pack_duration = _safe_duration(pack)
+    mf4_duration = _safe_duration(mf4)
+    if pack_duration > 0 and mf4_duration > 0:
+        low, high = offset_bounds(pack_duration, mf4_duration)
+        if result.get("ok"):
+            low = min(low, float(result["offset"]))
+            high = max(high, float(result["offset"]))
+        result["offset_range"] = {"min": round(low, 3), "max": round(high, 3)}
+    else:
+        result["offset_range"] = {"min": -10000.0, "max": 10000.0}
+    result["pack_duration_s"] = round(pack_duration, 2)
+    result["mf4_duration_s"] = round(mf4_duration, 2)
+    try:
+        _candidates, checks = _event_offset_candidates(pack, mf4)
+    except Exception:  # noqa: BLE001
+        checks = {}
+    result["event_checks"] = checks
+    warnings = result.setdefault("warnings", [])
+    for kind, check in checks.items():
+        if check.get("mf4_events") and check.get("pack_windows") == 0:
+            warnings.append(
+                f"{kind} occurs in the MF4 but the pack has no {kind} flag; "
+                "its position comes from the clock synchronisation"
+            )
+    try:
+        flips = direction_issues(pack)
+    except Exception:  # noqa: BLE001
+        flips = []
+    if flips:
+        first = flips[0]
+        result["direction_issues"] = flips
+        warnings.append(
+            f"the pack speed changes sign while moving ({first['from_kph']:+.1f} -> "
+            f"{first['to_kph']:+.1f} km/h at {first['time_s']:.2f} s); the pack "
+            "R/D direction is unreliable there, so the sync uses speed magnitude"
+        )
+    return result
+
+
+def _safe_duration(obj) -> float:
+    try:
+        value = obj.duration() if obj is not None else 0.0
+        return float(value) if value is not None else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _legacy_auto_align(pack, mf4, max_offset: float | None = None,
+                       coarse_step: float = 0.5, fine_step: float = 0.05,
+                       rate: float = 10.0) -> dict:
+    """Pre-0.11 multi-signal correlation + event search (fallback only)."""
     pack_profiles = pack_motion_series(pack)
     mf4_profiles, mf4_channels = _mf4_motion_series(mf4)
 
@@ -741,6 +823,36 @@ def nearest_frame(pack, pack_time: float) -> int | None:
     return None if best is None else int(best[1])
 
 
+def frame_at_time(pack, pack_time: float) -> int | None:
+    """Pack frame shown at ``pack_time`` using the real frame timestamps.
+
+    Packs do not run at a perfectly constant rate (frames without timestamps,
+    jitter), so ``round(t * fps)`` drifts by many frames over a recording.
+    Returns ``None`` when the time lies outside the recorded frames.
+    """
+    import bisect
+
+    if pack is None:
+        return None
+    try:
+        times = pack.frame_times()
+    except Exception:  # noqa: BLE001
+        return None
+    pairs = [(float(t), i) for i, t in enumerate(times) if t is not None]
+    if not pairs:
+        return None
+    pairs.sort()
+    stamps = [t for t, _ in pairs]
+    gap = (stamps[-1] - stamps[0]) / max(1, len(stamps) - 1) if len(stamps) > 1 else 0.04
+    t = float(pack_time)
+    if t < stamps[0] - gap or t > stamps[-1] + gap:
+        return None
+    pos = bisect.bisect_left(stamps, t)
+    candidates = [p for p in (pos - 1, pos) if 0 <= p < len(pairs)]
+    best = min(candidates, key=lambda p: abs(stamps[p] - t))
+    return int(pairs[best][1])
+
+
 def match_events(pack, mf4, offset: float,
                  tolerance: float = 0.75, events=None) -> list[dict]:
     """Check every MF4 event against the pack and map it to a pack frame.
@@ -776,7 +888,8 @@ def match_events(pack, mf4, offset: float,
                 or run[0] > pack_end + tolerance
             )
         ]
-        frame = nearest_frame(pack, pack_start)
+        # None when the event lies outside the recorded pack frames.
+        frame = frame_at_time(pack, pack_start)
         out.append({
             "kind": kind,
             "start": round(start, 4),
