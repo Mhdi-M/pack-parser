@@ -500,6 +500,74 @@ class LanesTab(QWidget):
             self.frameRequested.emit(int(data["frame"]))
 
 
+class SignsTab(QWidget):
+    """Traffic signs / lights seen by the camera and where they are."""
+
+    frameRequested = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        intro = QLabel(
+            "Traffic signs and lights from the camera's raw detector "
+            "(<code>obstacles_raw</code>). Detections of the same sign in nearby "
+            "frames are one sighting. <b>Side</b>: <i>top</i> = overhead (box centre "
+            "in the upper 30 % of the image), otherwise <i>left</i> / <i>right</i> "
+            "of the image centre. Double-click a row to open the frame where the "
+            "sign is largest."
+        )
+        intro.setObjectName("muted")
+        intro.setWordWrap(True)
+        self.btn_run = QPushButton("Analyse")
+        self.btn_run.setObjectName("primary")
+        top = QHBoxLayout()
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        top.addWidget(self.summary, 1)
+        top.addWidget(self.btn_run)
+        self.table = _table(["Frame", "Kind", "Side", "Frames", "Pack time s",
+                             "Seen for s", "Image x %", "Image y %", "Largest px",
+                             "Detections"])
+        self.table.itemDoubleClicked.connect(self._jump)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.addWidget(intro)
+        lay.addLayout(top)
+        lay.addWidget(self.table, 1)
+
+    def show_result(self, result: dict) -> None:
+        rows = result.get("sightings") or []
+        self.table.setRowCount(len(rows))
+        side_colours = {"left": theme.ACCENT, "right": theme.OK, "top": theme.WARN}
+        for row, s in enumerate(rows):
+            first, last = s.get("first_time_s"), s.get("last_time_s")
+            seen = (last - first) if first is not None and last is not None else None
+            _set_row(self.table, row, [
+                s.get("best_frame"), s.get("kind"), s.get("side") or "—",
+                f"{s.get('first_frame')}–{s.get('last_frame')}",
+                first, seen, s.get("x_pct"), s.get("y_pct"),
+                f"{s.get('max_width_px', 0):.0f}×{s.get('max_height_px', 0):.0f}",
+                s.get("detections"),
+            ], colour=QColor(side_colours.get(s.get("side"), theme.MUTED)),
+                colour_col=2, data=s)
+        by_side = result.get("by_side") or {}
+        by_kind = result.get("by_kind") or {}
+        if rows:
+            kinds = ", ".join(f"{n} {k.lower()}{'s' if n != 1 else ''}" for k, n in by_kind.items())
+            self.summary.setText(
+                f"<b>{len(rows)} sighting(s)</b> ({kinds}) from "
+                f"{result.get('detections', 0)} detection(s) · "
+                f"left <b>{by_side.get('left', 0)}</b> · right "
+                f"<b>{by_side.get('right', 0)}</b> · top <b>{by_side.get('top', 0)}</b>"
+            )
+        else:
+            self.summary.setText("No traffic signs or lights detected in this recording.")
+
+    def _jump(self, item) -> None:
+        data = self.table.item(item.row(), 0).data(Qt.ItemDataRole.UserRole)
+        if data and data.get("best_frame") is not None:
+            self.frameRequested.emit(int(data["best_frame"]))
+
+
 class CameraPair(QWidget):
     """Two camera frames at the same time relative to each run's AEB decision."""
 
@@ -1044,10 +1112,13 @@ class AnalysisPanel(QWidget):
         self.tabs = QTabWidget()
         self.events_tab = EventsTab()
         self.lanes_tab = LanesTab()
+        self.signs_tab = SignsTab()
+        self.signs_result: dict | None = None
         self.compare_tab = CompareTab()
         self.batch_tab = BatchTab()
         self.tabs.addTab(self.events_tab, "Events && delays")
         self.tabs.addTab(self.lanes_tab, "Lanes && LDW")
+        self.tabs.addTab(self.signs_tab, "Traffic signs")
         self.tabs.addTab(self.compare_tab, "Compare runs")
         self.tabs.addTab(self.batch_tab, "Batch dashboard")
         lay = QVBoxLayout(self)
@@ -1055,6 +1126,8 @@ class AnalysisPanel(QWidget):
         lay.addWidget(self.tabs)
         self.events_tab.btn_run.clicked.connect(self.analyse_events)
         self.lanes_tab.btn_run.clicked.connect(self.analyse_lanes)
+        self.signs_tab.btn_run.clicked.connect(self.analyse_signs)
+        self.signs_tab.frameRequested.connect(self.frameRequested)
         self.events_tab.frameRequested.connect(self.frameRequested)
         self.lanes_tab.frameRequested.connect(self.frameRequested)
         self.lanes_tab.seekRequested.connect(self.seekRequested)
@@ -1081,6 +1154,7 @@ class AnalysisPanel(QWidget):
         if changed:
             self.events_result = None
             self.lanes_result = None
+            self.signs_result = None
             if self.isVisible():
                 self._tab_changed(self.tabs.currentIndex())
 
@@ -1101,6 +1175,8 @@ class AnalysisPanel(QWidget):
             self.analyse_events()
         elif widget is self.lanes_tab and self.lanes_result is None and self.pack is not None:
             self.analyse_lanes()
+        elif widget is self.signs_tab and self.signs_result is None and self.pack is not None:
+            self.analyse_signs()
 
     def _start(self, fn, done, failed=None) -> Worker:
         worker = Worker(fn, self)
@@ -1147,6 +1223,20 @@ class AnalysisPanel(QWidget):
             self.lanes_tab.show_result(result)
 
         self._start(lambda _w: kpi.lane_review(pack, mf4, offset, criteria), done)
+
+    def analyse_signs(self) -> None:
+        if self.pack is None:
+            return
+        from ..signs import traffic_sign_review
+
+        pack = self.pack
+        self.signs_tab.summary.setText("Analysing…")
+
+        def done(result):
+            self.signs_result = result
+            self.signs_tab.show_result(result)
+
+        self._start(lambda _w: traffic_sign_review(pack), done)
 
     # -- compare -------------------------------------------------------------------
 

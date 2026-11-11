@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+import math
+
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -121,11 +123,27 @@ class MessageTree(QTreeWidget):
             FieldItem(f, self)
 
 
+#: Camera overlay line widths: deliberately hairline so the image stays readable.
+BOX_PEN = 0.8
+BOX_PEN_SELECTED = 1.3
+#: Traffic signs / lights (raw detector, image space only).
+SIGN_COLORS = {"Traffic light": "#7ee787", "Traffic light lens": "#7ee787"}
+SIGN_COLOR = "#f0abfc"
+
+#: Camera border while an MF4 warning / intervention is active.
+ALERT_COLORS = {"FCW": "#ffd400", "AEB": "#ff2d2d"}
+ALERT_WIDTH = 1.0
+#: One FCW pulse (bright -> dim -> bright), seconds.
+ALERT_PULSE_S = 0.8
+
+
 class ImageCanvas(QWidget):
     """Zoomable / pannable camera image with pack bounding boxes on top."""
 
     objectClicked = Signal(int)
     speedHudMoved = Signal(float, float)
+    #: A plain click on the image (not on a box, not a drag): play / pause.
+    playToggleRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -148,6 +166,8 @@ class ImageCanvas(QWidget):
         self.projection: dict = {}
         self.label_mode = "all"
         self.ego: dict = {}
+        self.signs: list[dict] = []
+        self.signs_visible = True
         self._hit: list[tuple[int, QPolygonF]] = []
         self._s = 1.0
         self._ox = 0.0
@@ -155,9 +175,22 @@ class ImageCanvas(QWidget):
         self.speed_hud = QPointF(0.5, 0.5)
         self._hud_rect = QRectF()
         self._hud_drag = False
+        # FCW / AEB border: AEB is a steady red frame, FCW a pulsing yellow one.
+        self.alert: str | None = None
+        self._pulse_clock = QElapsedTimer()
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(40)
+        self._pulse_timer.timeout.connect(self.update)
+        # A single click toggles playback, but only once it is clear the
+        # click is not the first half of a double-click (which fits the view).
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.timeout.connect(self.playToggleRequested)
         self.setToolTip(
-            "Drag elsewhere to pan; drag the live speed badge to move the speed "
-            "line horizontally and vertically. Double-click the badge to reset."
+            "Click to play / pause. Click a box to select it; drag to pan; "
+            "double-click to fit. Drag the live speed badge to move it, "
+            "double-click the badge to reset. With an MF4, the border pulses "
+            "yellow during FCW and turns solid red during AEB."
         )
 
     # -- api ---------------------------------------------------------------
@@ -198,6 +231,14 @@ class ImageCanvas(QWidget):
 
     def set_boxes(self, boxes: list) -> None:
         self.boxes = boxes
+        self.update()
+
+    def set_signs(self, signs: list[dict]) -> None:
+        self.signs = list(signs or [])
+        self.update()
+
+    def set_signs_visible(self, visible: bool) -> None:
+        self.signs_visible = bool(visible)
         self.update()
 
     def set_ground_truth(self, boxes: list, source_size=None) -> None:
@@ -264,6 +305,42 @@ class ImageCanvas(QWidget):
     def has_image(self) -> bool:
         return self._pix is not None
 
+    def set_alert(self, kind: str | None) -> None:
+        """Show the FCW (pulsing yellow) or AEB (steady red) border, or none."""
+        kind = (kind or "").upper() or None
+        if kind not in ALERT_COLORS:
+            kind = None
+        if kind == self.alert:
+            return
+        self.alert = kind
+        if kind == "FCW":
+            self._pulse_clock.start()
+            self._pulse_timer.start()
+        else:
+            self._pulse_timer.stop()
+        self.update()
+
+    def _paint_alert(self, p: QPainter, x: float, y: float, w: float, h: float) -> None:
+        if self.alert is None:
+            return
+        colour = QColor(ALERT_COLORS[self.alert])
+        if self.alert == "FCW":
+            t = self._pulse_clock.elapsed() / 1000.0 if self._pulse_clock.isValid() else 0.0
+            level = 0.5 + 0.5 * math.cos(2 * math.pi * t / ALERT_PULSE_S)
+            colour.setAlphaF(0.25 + 0.75 * level)
+        pen = QPen(colour, ALERT_WIDTH)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        half = ALERT_WIDTH / 2
+        # Keep the frame on screen even when the image is zoomed past the edges.
+        left = max(x, 0.0) + half
+        top = max(y, 0.0) + half
+        right = min(x + w, float(self.width())) - half
+        bottom = min(y + h, float(self.height())) - half
+        if right > left and bottom > top:
+            p.drawRect(QRectF(left, top, right - left, bottom - top))
+
     # -- painting ----------------------------------------------------------
 
     def _scale(self) -> float:
@@ -292,8 +369,10 @@ class ImageCanvas(QWidget):
         p.drawPixmap(int(ox), int(oy), int(w), int(h), self._pix)
         self._paint_lanes(p, s, ox, oy)
         self._paint_boxes(p, s, ox, oy)
+        self._paint_signs(p, s, ox, oy)
         self._paint_ground_truth(p, s, ox, oy)
         self._paint_hud(p, s, ox, oy)
+        self._paint_alert(p, ox, oy, w, h)
 
     def _paint_ground_truth(self, p: QPainter, s: float, ox: float, oy: float) -> None:
         boxes = getattr(self, "gt_boxes", None)
@@ -306,9 +385,9 @@ class ImageCanvas(QWidget):
         colour = QColor("#ff9f1c")
         p.save()
         p.setClipRect(QRectF(ox, oy, iw, ih))
-        pen = QPen(colour, 1.6, Qt.PenStyle.DashLine)
+        pen = QPen(colour, BOX_PEN, Qt.PenStyle.DashLine)
         font = self.font()
-        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+        font.setPointSizeF(max(6.5, font.pointSizeF() - 2.0))
         p.setFont(font)
         for box in boxes:
             u0, v0, u1, v1 = box["rect"]
@@ -321,11 +400,11 @@ class ImageCanvas(QWidget):
             p.drawRect(rect)
             text = f"MF4 #{box.get('id')}  {box.get('distance_m', 0):.1f} m"
             metrics = p.fontMetrics()
-            tag = QRectF(rect.left(), rect.bottom() + 2,
-                         metrics.horizontalAdvance(text) + 8, metrics.height() + 2)
+            tag = QRectF(rect.left(), rect.bottom() + 1,
+                         metrics.horizontalAdvance(text) + 6, metrics.height())
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(20, 20, 20, 190))
-            p.drawRoundedRect(tag, 3, 3)
+            p.setBrush(QColor(15, 15, 15, 140))
+            p.drawRoundedRect(tag, 2, 2)
             p.setPen(colour)
             p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
@@ -480,7 +559,7 @@ class ImageCanvas(QWidget):
         iw = self._pix.width() * s
         ih = self._pix.height() * s
         base = self.font()
-        base.setPointSizeF(max(7.5, base.pointSizeF() - 0.5))
+        base.setPointSizeF(max(6.5, base.pointSizeF() - 2.0))
         p.setFont(base)
         p.save()
         p.setClipRect(QRectF(ox, oy, iw, ih))
@@ -494,7 +573,8 @@ class ImageCanvas(QWidget):
                 continue
             colour = QColor(CLASS_COLORS.get(box.cls, "#6b7280"))
             selected = uid == self.selected_id
-            p.setPen(QPen(QColor("#ffffff") if selected else colour, 2.4 if selected else 1.4))
+            p.setPen(QPen(QColor("#ffffff") if selected else colour,
+                          BOX_PEN_SELECTED if selected else BOX_PEN))
             p.setBrush(Qt.BrushStyle.NoBrush)
 
             # Box pixels are in the perception image space; the JPEG is a preview.
@@ -511,7 +591,7 @@ class ImageCanvas(QWidget):
                 ])
                 if selected:
                     fill = QColor(colour)
-                    fill.setAlpha(45)
+                    fill.setAlpha(28)
                     p.setBrush(fill)
                 p.drawPolygon(poly)
                 p.setBrush(Qt.BrushStyle.NoBrush)
@@ -533,7 +613,7 @@ class ImageCanvas(QWidget):
                     QPointF(ox + x * iw, oy + y * ih) for x, y in norm_corners
                 ]
                 p.setPen(QPen(QColor("#ffffff") if selected else colour,
-                              2.0 if selected else 1.0))
+                              BOX_PEN_SELECTED if selected else BOX_PEN))
                 for a, b in BOX3D_EDGES:
                     p.drawLine(corners[a], corners[b])
                 self._hit.append((uid, QPolygonF(corners)))
@@ -542,7 +622,43 @@ class ImageCanvas(QWidget):
                     labels.append((top.x(), top.y(), box.label,
                                    colour.name(), selected))
         p.restore()
-        draw_label_badges(p, labels, QRectF(self.rect()), base)
+        draw_label_badges(p, labels, QRectF(self.rect()), base, compact=True)
+
+    def _paint_signs(self, p: QPainter, s: float, ox: float, oy: float) -> None:
+        """Traffic signs / lights: hairline box and a tiny 'kind · side' tag."""
+        if not self.signs or not self.signs_visible or self._pix is None:
+            return
+        iw = self._pix.width() * s
+        ih = self._pix.height() * s
+        font = self.font()
+        font.setPointSizeF(max(6.5, font.pointSizeF() - 2.0))
+        p.save()
+        p.setClipRect(QRectF(ox, oy, iw, ih))
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        for sign in self.signs:
+            norm = sign.get("norm_rect")
+            if not norm:
+                continue
+            colour = QColor(SIGN_COLORS.get(sign.get("kind"), SIGN_COLOR))
+            rect = QRectF(QPointF(ox + norm[0] * iw, oy + norm[1] * ih),
+                          QPointF(ox + norm[2] * iw, oy + norm[3] * ih))
+            p.setPen(QPen(colour, BOX_PEN))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(rect)
+            text = str(sign.get("kind") or "sign")
+            if sign.get("side"):
+                text += f" · {sign['side']}"
+            tag = QRectF(rect.left(), rect.top() - metrics.height() - 1,
+                         metrics.horizontalAdvance(text) + 6, metrics.height())
+            if tag.top() < oy:
+                tag.moveTop(rect.bottom() + 1)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(15, 15, 15, 140))
+            p.drawRoundedRect(tag, 2, 2)
+            p.setPen(colour)
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
 
     # -- interaction -------------------------------------------------------
 
@@ -607,10 +723,15 @@ class ImageCanvas(QWidget):
                     break
             else:
                 self.objectClicked.emit(-1)
+                if self._pix is not None:
+                    from PySide6.QtWidgets import QApplication
+
+                    self._click_timer.start(QApplication.doubleClickInterval())
         self._drag_from = None
         self._press_at = None
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self._click_timer.stop()  # a double-click fits; it never plays
         if self._hud_rect.contains(event.position()):
             self.reset_speed_hud()
         else:
@@ -754,6 +875,7 @@ class Viewer(QWidget):
             self.view_buttons[page] = button
         self.box_switch = SwitchButton("Boxes", checked=True)
         self.box_switch.toggled.connect(self._toggle_all_boxes)
+        self.box_switch.toggled.connect(lambda on: self.canvas.set_signs_visible(on))
         self.camera_views.addWidget(self.box_switch, priority=30)
         self.gt_switch = SwitchButton("MF4 truth", checked=False)
         self.gt_switch.setToolTip(
@@ -927,6 +1049,7 @@ class Viewer(QWidget):
         self.objects.visibilityToggled.connect(self._objects_hidden_changed)
         self.objects.objectActivated.connect(self._select_object)
         self.canvas.objectClicked.connect(self._select_object)
+        self.canvas.playToggleRequested.connect(self.toggle_play)
         self.bev.objectClicked.connect(self._select_object)
         self.scene3d.objectClicked.connect(self._select_object)
         self.timeline.seekRequested.connect(self._seek_time)
@@ -1014,6 +1137,7 @@ class Viewer(QWidget):
         self.gt_switch.setEnabled(mf4 is not None)
         if mf4 is None and self.gt_switch.isChecked():
             self.gt_switch.setChecked(False)
+        self._update_alert()
         if mf4 is None and self.ego_source == "mf4":
             self.ego_source = "pack"
             self._set_ego_combo("pack")
@@ -1023,6 +1147,37 @@ class Viewer(QWidget):
     def set_events(self, events, offset: float | None = None) -> None:
         self.timeline.set_events(events, offset)
         self.plots.set_events(events)
+        windows = []
+        for event in events or []:
+            kind = str(getattr(event, "kind", "") or "").upper()
+            if kind not in ("AEB", "FCW"):
+                continue
+            try:
+                windows.append((kind, float(event.start), float(event.end)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        self._alert_windows = windows
+        self._update_alert()
+
+    def alert_at(self, index: int | None = None) -> str | None:
+        """'AEB', 'FCW' or None for a frame (MF4 decision windows, synced clock)."""
+        if self.pack is None or self.mf4 is None:
+            return None
+        windows = getattr(self, "_alert_windows", None) or []
+        if not windows:
+            return None
+        index = self.frame_index if index is None else index
+        times = self._frame_times
+        if not (0 <= index < len(times)) or times[index] is None:
+            return None
+        t = float(times[index]) + float(self.offset)
+        active = {kind for kind, start, end in windows if start <= t <= end}
+        if "AEB" in active:
+            return "AEB"  # the intervention outranks the warning
+        return "FCW" if "FCW" in active else None
+
+    def _update_alert(self) -> None:
+        self.canvas.set_alert(self.alert_at())
 
     def set_reviews(self, reviews: dict | None) -> None:
         self.timeline.set_reviews(reviews)
@@ -1224,6 +1379,7 @@ class Viewer(QWidget):
         self.frame_spin.setValue(index)
         self.frame_spin.blockSignals(False)
         self._load_objects(index)
+        self._update_alert()
         self.timeline.set_frame(index)
         if self.join_panel.isVisible():
             self.join_panel.set_current_frame(index)
@@ -1381,6 +1537,7 @@ class Viewer(QWidget):
     def set_boxes_visible(self, visible: bool) -> None:
         """Show/hide every box and keep the Boxes ON/OFF switch in sync."""
         visible = bool(visible)
+        self.canvas.set_signs_visible(visible)
         if self.box_switch.isChecked() != visible:
             self.box_switch.setChecked(visible)
         else:
@@ -1559,6 +1716,10 @@ class Viewer(QWidget):
             self.canvas.set_lanes(lanes, homography, source_size, projection)
             self.canvas.set_ego(ego)
             self.canvas.set_boxes(boxes)
+            try:
+                self.canvas.set_signs(self.pack.signs_at(index))
+            except Exception:  # noqa: BLE001 - signs are optional evidence
+                self.canvas.set_signs([])
             self.canvas.set_ground_truth(self._ground_truth_at(index), source_size)
             self.canvas.set_hidden(hidden)
             self.canvas.set_selected(self.selected_id)

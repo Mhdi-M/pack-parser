@@ -741,6 +741,7 @@ class MainWindow(QMainWindow):
             lambda pack, mf4, frame: self.open_run(pack, mf4, frame)
         )
         self.viewer.frameChanged.connect(self.analysis_panel.set_frame)
+        self._install_music_notch()
         self._restore_speed_hud()
 
         self._build_toolbar()
@@ -838,8 +839,22 @@ class MainWindow(QMainWindow):
         else:
             self._hide_busy()
 
+    def _install_music_notch(self) -> None:
+        """Hidden extra: hold Ctrl and type M U S I C (see music_notch.py)."""
+        from .music_notch import MusicNotch, MusicSequence
+
+        self.music_notch = MusicNotch(self)
+        self.music_sequence = MusicSequence(self.pick_mf4, self)
+        self.music_sequence.triggered.connect(self.music_notch.play)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self.music_sequence)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        notch = getattr(self, "music_notch", None)
+        if notch is not None and notch.isVisible():
+            notch.reposition()
         if hasattr(self, "busy"):
             central = self.centralWidget()
             self.busy.setGeometry(
@@ -3146,6 +3161,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
+        sequence = getattr(self, "music_sequence", None)
+        app = QApplication.instance()
+        if sequence is not None and app is not None:
+            app.removeEventFilter(sequence)
+        notch = getattr(self, "music_notch", None)
+        if notch is not None and notch.player is not None:
+            notch.player.stop()
         if getattr(theme, "_TARGET", None) is self:
             theme._TARGET = None
         if self._sizes_applied:

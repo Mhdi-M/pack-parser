@@ -269,6 +269,10 @@ class AppApi:
           "Lane & LDW review: distance to line, LDW events (lead, TLC), crossings "
           "without LDW, lane confidence, pack vs MF4 lane agreement.",
           {"ego_half_width_m": "default 0.95", "series": "include per-frame series (false)"})
+        a("analysis.signs", self.analysis_signs,
+          "Traffic signs / lights seen by the camera (raw detector), grouped into "
+          "sightings with side (left / right / top), frames, image position and size.",
+          {"frame": "optional: only the detections on this frame"})
         a("analysis.summary", lambda p: self._clean_summary(self._summary_current(p)),
           "One-row KPI summary of the open run (as in the batch dashboard).")
         a("analysis.compare", self.analysis_compare,
@@ -841,6 +845,19 @@ class AppApi:
         if not p.get("series"):
             result.pop("series", None)
         return result
+
+    def analysis_signs(self, p):
+        from ..signs import traffic_sign_review
+
+        pack = self._pack()
+        if p.get("frame") is not None:
+            signs = pack.signs_at(int(p["frame"]))
+            return {"frame": int(p["frame"]), "signs": [
+                {k: v for k, v in s.items() if k != "norm_rect"} for s in signs]}
+        cached = self.w.analysis_panel.signs_result
+        if cached is not None and self.w.analysis_panel.pack is pack:
+            return dict(cached)
+        return traffic_sign_review(pack)
 
     def analysis_compare(self, p):
         self._pack()

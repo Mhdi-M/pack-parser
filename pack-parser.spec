@@ -17,7 +17,7 @@ a = Analysis(
         ("packparser/resources/guide", "packparser/resources/guide"),
         ("packparser/schemas/schema.json", "packparser/schemas"),
     ],
-    hiddenimports=["packparser.sync", "packparser.export_extras", "packparser.kpi", "packparser.event_extract", "packparser.ui.app_api", "packparser.ui.analysis_panel", "packparser.ui.guide_content"],
+    hiddenimports=["packparser.sync", "packparser.export_extras", "packparser.kpi", "packparser.event_extract", "packparser.ui.app_api", "packparser.ui.analysis_panel", "packparser.ui.guide_content", "packparser.signs", "packparser.ui.music_notch", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[

@@ -75,12 +75,22 @@ SECTIONS: list[dict] = [
                   "that crop scaled by exactly ¼ (456 × 234 pixels)."),
             ("bullets", [
                 "Click a box to select the object; it is highlighted in Camera, BEV and 3D.",
+                "<b>Traffic signs and lights</b> are drawn as thin pink (sign) or green "
+                "(light) boxes with their kind and side, e.g. <i>Traffic sign · right</i>. "
+                "They come from the camera's raw detector (<code>obstacles_raw</code>), "
+                "so they have no track id or distance. Analysis → <b>Traffic signs</b> "
+                "lists every sighting.",
                 "<b>Labels</b>: all, nearest 8 or selected only. <b>Boxes ON/OFF</b> hides "
                 "every box.",
                 "The chip in the top-left corner shows lane count, lane confidence and "
                 "the projection source.",
                 "Drag the speed badge to move it; double-click to reset.",
-                "Mouse wheel zooms, drag pans, <b>Fit</b> resets.",
+                "<b>Click the image</b> to play, click again to pause. Mouse wheel "
+                "zooms, drag pans, double-click or <b>Fit</b> resets.",
+                "With an MF4 loaded, the camera border shows the vehicle decision: "
+                "<b>pulsing yellow</b> while FCW is active, <b>solid red</b> while AEB "
+                "is active (AEB wins when both are). The windows come from the MF4 "
+                "decision signals on the synchronised clock.",
             ]),
             ("note", "The preview JPEG is 464 pixels wide but only the first 456 columns "
                      "are camera image (the image channel reports a 464-pixel stride). "
@@ -378,6 +388,31 @@ SECTIONS: list[dict] = [
                      "validity, so a lost lane is never reported as a crossing."),
             ("tip", "Set <b>Ego half width</b> for your vehicle first: 10 cm too small "
                     "makes every LDW look 10 cm earlier and can hide crossings."),
+        ],
+    },
+    {
+        "id": "signs",
+        "title": "Traffic signs",
+        "lead": "Which signs and lights the camera saw, and where.",
+        "blocks": [
+            ("p", "Analysis → <b>Traffic signs</b> lists every sign and traffic light the "
+                  "camera detected. Detections of the same kind in nearby frames "
+                  "(within 12 frames, centre moving less than 12 % of the image) are "
+                  "one <b>sighting</b>."),
+            ("table", [
+                ("Side: top", "Box centre in the upper 30 % of the image: an overhead or "
+                              "gantry sign above the road"),
+                ("Side: left / right", "Otherwise, by the box centre against the image centre"),
+                ("Frame", "The frame where the sign is largest; double-click opens it"),
+                ("Image x / y %", "Box centre as a share of the image width / height"),
+                ("Largest px", "Biggest box size in perception-image pixels"),
+            ]),
+            ("note", "Source: <code>obstacles_raw</code> (models Traffic sign, Traffic "
+                     "light, Road sign, Speed camera). It is the detector's raw output: "
+                     "no tracking, no distance, no sign class (speed limit etc.). On the 10 "
+                     "reference packs: 12 sightings from 27 detections."),
+            ("tip", "Agents: <code>analysis.signs</code> returns the same list; with "
+                    "<code>{\"frame\": n}</code> it returns the detections of one frame."),
         ],
     },
     {

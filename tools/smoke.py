@@ -672,7 +672,7 @@ def check_analysis() -> None:
     edges = standstill_edges(t, v)
     assert standstill_check(edges, edges, 0.0)["status"] == "confirmed"
     panel = AnalysisPanel()
-    assert panel.tabs.count() == 4
+    assert panel.tabs.count() == 5 and panel.tabs.tabText(2) == "Traffic signs"
     assert hasattr(panel.batch_tab, "files") and hasattr(panel.batch_tab, "btn_extract")
     panel.close()
     print("analysis: KPIs, standstill clue, event extraction, ground truth, Analysis panel OK")

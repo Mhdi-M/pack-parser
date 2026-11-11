@@ -389,6 +389,18 @@ class Pack:
         self._objects[index] = boxes
         return boxes
 
+    def signs_at(self, index: int) -> list[dict]:
+        """Traffic signs / lights of one frame (raw detector, image space only)."""
+        cache = self.__dict__.setdefault("_signs", {})
+        cached = cache.get(index)
+        if cached is not None:
+            return cached
+        from .signs import signs_from_channels
+
+        signs = signs_from_channels(self.channels_at(index), self.source_image_size())
+        cache[index] = signs
+        return signs
+
     def preview_valid_size(self) -> tuple[int, int] | None:
         """Width/height of the real image inside the preview JPEG.
 

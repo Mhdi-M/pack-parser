@@ -80,7 +80,8 @@ def lane_colour(lane: dict, index: int = 0) -> str:
     return first if index == 0 else second
 
 
-def draw_label_badges(p: QPainter, labels: list, bounds, font: QFont) -> None:
+def draw_label_badges(p: QPainter, labels: list, bounds, font: QFont,
+                      compact: bool = False) -> None:
     """Draw object labels with a greedy collision-avoiding layout.
 
     Boxes close together used to paint their names on top of each other.  Each
@@ -100,8 +101,9 @@ def draw_label_badges(p: QPainter, labels: list, bounds, font: QFont) -> None:
         text = str(text)
         max_width = max(48.0, bounds.width() - 6.0)
         text = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_width - 13.0))
-        width = min(max_width, fm.horizontalAdvance(text) + 13.0)
-        height = fm.height() + 5
+        pad = 7.0 if compact else 13.0
+        width = min(max_width, fm.horizontalAdvance(text) + pad)
+        height = fm.height() + (1 if compact else 5)
         tx = min(max(bounds.left() + 2.0, float(x)), bounds.right() - width - 2.0)
         ty = float(y) - height
         if ty < bounds.top() + 2.0:
@@ -121,11 +123,12 @@ def draw_label_badges(p: QPainter, labels: list, bounds, font: QFont) -> None:
             continue
         placed.append(QRectF(rect))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(9, 14, 22, 215))
-        p.drawRoundedRect(rect, 4.0, 4.0)
+        p.setBrush(QColor(9, 14, 22, 140 if compact else 215))
+        radius = 2.0 if compact else 4.0
+        p.drawRoundedRect(rect, radius, radius)
         p.setPen(QColor("#ffffff") if selected else QColor(colour))
         p.drawText(
-            rect.adjusted(6.0, 0.0, -4.0, 0.0),
+            rect.adjusted(3.0 if compact else 6.0, 0.0, -2.0 if compact else -4.0, 0.0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             text,
         )
