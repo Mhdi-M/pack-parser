@@ -328,6 +328,15 @@ class LeftPanel(QWidget):
                                    "many frames carry it")
         self.tabs.setTabToolTip(1, "Every frame with its camera-image and message byte sizes")
         self.tabs.setTabToolTip(2, "Signals of the attached MF4 measurement")
+
+    def add_frame_pages(self, can_panel, message_tree) -> None:
+        """CAN and Message tables of the current frame, after Channels/Frames/MF4."""
+        self.tabs.addTab(can_panel, "CAN")
+        self.tabs.setTabToolTip(self.tabs.count() - 1,
+                                "Every decoded channel value of the current frame")
+        self.tabs.addTab(message_tree, "Message")
+        self.tabs.setTabToolTip(self.tabs.count() - 1,
+                                "Raw protobuf message tree of the current frame")
         self.channels.setToolTip("Channels advertised by the recording header")
         self.frames.setToolTip("Frames in recording order; click to show one")
         self.frames.currentRowChanged.connect(self.frameSelected)
@@ -534,6 +543,7 @@ class MainWindow(QMainWindow):
         self.viewer = Viewer()
         self.agent = AgentPanel()
         self.left = LeftPanel()
+        self.left.add_frame_pages(self.viewer.can_panel, self.viewer.tree)
         self.left.setMinimumWidth(230)
         self.viewer.setMinimumWidth(560)
         self.agent.setMinimumWidth(360)
@@ -737,6 +747,10 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._install_layout_controls()
         self.left.tabs.currentChanged.connect(self._sync_layout_actions)
+        self.left.tabs.currentChanged.connect(
+            lambda index: self.viewer.refresh_browser_page(self.left.tabs.widget(index))
+        )
+        self.viewer.browserPageRequested.connect(self._show_left_page)
         self.api = AppApi(self)
         self._build_status_bar()
         self._start_ipc()
@@ -902,7 +916,7 @@ class MainWindow(QMainWindow):
         # them one click away at the top of the View menu instead.
         first = menu.actions()[0] if menu.actions() else None
         for page in (self.viewer.can_panel, self.viewer.tree):
-            action = self._tab_actions.get(("viewer", page))
+            action = self._tab_actions.get(("left", page))
             if action is None:
                 continue
             if first is not None:
@@ -2915,6 +2929,8 @@ class MainWindow(QMainWindow):
         if action in tabs:
             page = tabs[action]
             viewer.show_page(page)
+            if page in viewer.browser_pages:
+                return f"switched the Browser panel to {self.left.tabs.tabText(self.left.tabs.indexOf(page))}"
             index = viewer.tabs.indexOf(page)
             return f"switched to {viewer.tabs.tabText(index)}"
         if action in ("signals", "plots", "compare", "join", "events", "explain"):
@@ -2926,6 +2942,8 @@ class MainWindow(QMainWindow):
             "left_channels": self.left.channels,
             "left_frames": self.left.frames,
             "left_mf4": self.left.mf4,
+            "left_can": viewer.can_panel,
+            "left_message": viewer.tree,
         }
         if action in left_tabs:
             page = left_tabs[action]

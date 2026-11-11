@@ -679,6 +679,8 @@ class Viewer(QWidget):
     compareRequested = Signal()
     speedHudChanged = Signal(float, float)
     viewsChanged = Signal()
+    #: CAN and Message live in the Browser panel; asks the window to show one.
+    browserPageRequested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -710,12 +712,13 @@ class Viewer(QWidget):
 
         # Secondary views live beside the always-visible camera.  The camera
         # is deliberately not a tab: it can never be covered or left behind.
+        # CAN and Message are frame-level tables: they sit in the Browser
+        # panel after Channels, Frames and MF4 (see MainWindow).
+        self.browser_pages = (self.can_panel, self.tree)
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.can_panel, "CAN")
         self.tabs.addTab(self.objects, "Objects")
         self.tabs.addTab(self.bev, "BEV")
         self.tabs.addTab(self.scene3d, "3D")
-        self.tabs.addTab(self.tree, "Message")
         self.tabs.addTab(self.overview, "Pack info")
         self.tabs.addTab(self.odometry, "Odometry")
         self.tabs.setMovable(True)
@@ -1049,6 +1052,10 @@ class Viewer(QWidget):
 
     def show_page(self, widget: QWidget) -> None:
         """Reveal one secondary view beside the camera and select it."""
+        if widget in self.browser_pages:
+            self.browserPageRequested.emit(widget)
+            self.refresh_browser_page(widget)
+            return
         index = self.tabs.indexOf(widget)
         if index < 0:
             if widget is self.canvas:
@@ -1073,6 +1080,15 @@ class Viewer(QWidget):
             self.tabs.tabBar().setTabVisible(index, False)
         self.view_pane.setVisible(False)
         self.viewsChanged.emit()
+
+    def refresh_browser_page(self, widget: QWidget | None = None) -> None:
+        """Bring CAN / Message (Browser panel) up to the current frame."""
+        if self.pack is None:
+            return
+        if widget is self.can_panel or (widget is None and self.can_panel.isVisible()):
+            self.can_panel.set_frame(self.frame_index)
+        if widget is self.tree or (widget is None and self.tree.isVisible()):
+            self._load_message(self.frame_index)
 
     def current_key(self) -> str:
         """Stable name of the visible secondary view ('camera' when closed)."""
@@ -1211,10 +1227,9 @@ class Viewer(QWidget):
         self.timeline.set_frame(index)
         if self.join_panel.isVisible():
             self.join_panel.set_current_frame(index)
-        current = self.tabs.currentWidget()
-        if current is self.can_panel:
+        if self.can_panel.isVisible():
             self.can_panel.set_frame(index)
-        if current is self.tree:
+        if self.tree.isVisible():
             self._load_message(index)
         self.frameChanged.emit(index)
 
@@ -1223,7 +1238,7 @@ class Viewer(QWidget):
         self.signals.set_paused(playing)
         if not playing:
             self.play_timer.stop()
-            if self.tabs.currentWidget() is self.can_panel and self.pack is not None:
+            if self.can_panel.isVisible() and self.pack is not None:
                 self.can_panel.set_frame(self.frame_index)
             return
         if self.pack is None:

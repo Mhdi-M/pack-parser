@@ -490,7 +490,8 @@ SECTIONS: list[dict] = [
         "lead": "Open only what you need.",
         "blocks": [
             ("table", [
-                ("Browser", "Channels in the recording, frame list, MF4 signal list"),
+                ("Browser", "Channels, Frames, MF4 signal list, then CAN (decoded values of the "
+                            "current frame) and Message (raw protobuf tree)"),
                 ("MF4 & Sync", "Pack + MF4 table, Signals, Plots, Compare, Events, Explain"),
                 ("Agent", "Chat with your own OpenAI-compatible endpoint and the source-code link"),
                 ("Analysis", "Event delays & KPIs, Lanes & LDW, Compare runs, Batch dashboard"),

@@ -214,21 +214,25 @@ class WidgetTests(unittest.TestCase):
             if action.text().replace("&", "") == "View"
         )
         for page in (viewer.can_panel, viewer.tree):
-            action = window._tab_actions[("viewer", page)]
+            action = window._tab_actions[("left", page)]
             self.assertTrue(action.isCheckable())
             self.assertIn(action, toolbars_menu.actions())
 
         window.stack.setCurrentIndex(1)
         window.show()
         self.app.processEvents()
-        can_action = window._tab_actions[("viewer", viewer.can_panel)]
-        can_action.setChecked(True)
+        # CAN and Message sit in the Browser panel after Channels/Frames/MF4.
+        left = window.left.tabs
+        self.assertEqual(["Channels", "Frames", "MF4", "CAN", "Message"],
+                         [left.tabText(i) for i in range(left.count())])
+        self.assertEqual(-1, viewer.tabs.indexOf(viewer.can_panel))
+        viewer.show_page(viewer.can_panel)
         self.app.processEvents()
-        self.assertTrue(viewer.view_pane.isVisible())
-        self.assertIs(viewer.tabs.currentWidget(), viewer.can_panel)
-        can_action.setChecked(False)
-        self.app.processEvents()
+        self.assertIs(left.currentWidget(), viewer.can_panel)
         self.assertFalse(viewer.view_pane.isVisible())
+        viewer.show_key("message")
+        self.app.processEvents()
+        self.assertIs(left.currentWidget(), viewer.tree)
 
         # The taller scrubbing timeline is enforced by the viewer.
         self.assertGreaterEqual(viewer.timeline.minimumHeight(), 120)

@@ -11,9 +11,10 @@ venv/
 .coverage
 htmlcov/
 
-# packaged builds are never committed (113 MB each); publish the exe as a
-# GitLab Release asset or rebuild it with PyInstaller (see README)
+# packaged builds: only the current root executable is committed, through
+# Git LFS (see .gitattributes), so a rebuild never grows the git history
 *.exe
+!/Pack Parser.exe
 *.spec.bak
 *.pdb
 *.ilk

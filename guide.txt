@@ -127,8 +127,9 @@ Center tabs:
     previous/next, play, a 0.25x-4x playback-speed selector and scrubber, so it
     never competes with the timeline. At 1x replay follows the pack frame
     timestamps, so it matches the real recording speed.
-  - CAN and Message open from the View menu or a tab strip's Layout button;
-    the Logs tab stays in the Workbench.
+  - CAN and Message are the last two tabs of the Browser panel, after
+    Channels, Frames and MF4 (also one click in the View menu); the Logs tab
+    stays in the Workbench.
   - CAN: decoded values for the current frame (speed, yaw, yaw rate, odometry,
     objects, lanes, flags), with filtering.
   - Objects: object table, selection and hide/show.

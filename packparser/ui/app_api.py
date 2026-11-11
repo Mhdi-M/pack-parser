@@ -676,6 +676,8 @@ class AppApi:
         if key not in VIEW_KEYS:
             raise ValueError(f"unknown view '{key}'; use one of {', '.join(VIEW_KEYS)}")
         self.w.viewer.show_key(key)
+        if key in ("can", "message"):
+            return {"view": key, "where": "Browser panel"}
         return {"view": self.w.viewer.current_key()}
 
     def panel_show(self, p):

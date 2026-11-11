@@ -94,7 +94,8 @@ synchronisation, saving and agent access. No feature was removed.
 
 v0.10.6 (unreleased) focuses the app on the recording itself. The camera is
 permanent: **Objects**, **BEV**, **3D**, **Pack info** and **Odometry** sit across
-its top, while **CAN** and **Message** open from the upper **Toolbars** menu and
+its top, while **CAN** and **Message** are the last tabs of the **Browser** panel
+(after Channels, Frames and MF4) and
 **Logs** stays in the Workbench. **Channels** and **Frames** live only inside the
 **Sections** box, the Split page stays gone, and the compact **Workbench** is
 docked on the right by default. **Sections**, **Agent & Code** and **Sync with
@@ -246,13 +247,15 @@ MF4-authoritative event windows, corrected 3D view and private agent key from
 
 ### Use a clone without Python
 
-The one-file Windows build, **`Pack Parser.exe`**, is not stored in git (it is
-~113 MB and every rebuild would grow the history by that much). Download it from
-the project's **GitLab Releases** page, or build it in a minute with
+Every clone contains the current one-file Windows build at the repository root:
+double-click **`Pack Parser.exe`**. It is stored with **Git LFS** (~113 MB), so a
+new build replaces the file without growing the git history; Git for Windows
+includes LFS, and `git lfs pull` fetches it if a clone shows a small pointer file
+instead. To build it yourself run
 `py -3.12 -m PyInstaller --noconfirm pack-parser.spec` (see
-[Build the double-click app](#build-the-double-click-app)); copy
-`dist\Pack Parser.exe` anywhere and double-click it. It needs no Python, no `pip`
-and no network connection; the recovered schema and the MF4 reader are bundled.
+[Build the double-click app](#build-the-double-click-app)). It needs no Python,
+no `pip` and no network connection; the recovered schema and the MF4 reader are
+bundled.
 Recordings are not committed (they are large and often private), so open your
 own `.pack` and optional `.MF4` from the start screen.
 
@@ -332,7 +335,7 @@ brackets in the app's navy/teal/orange product palette.
 * **Left** ΓÇö three tabs: channels advertised by the recording, the frame list, and
   **MF4** (optional: load a measurement, filter 5240 signals, tick the ones to export).
 * **Center** — a permanent **Camera** with scene views across its top and a
-  **Toolbars** menu for CAN and Message, while Logs stays in the Workbench:
+  View menu shortcut to CAN and Message (Browser panel), while Logs stays in the Workbench:
   * **Camera** ΓÇö zoom/pan and fit; the pack's boxes are drawn over the preview
     with their pixel size (`74x63 px`); the source rectangle is used when present
     and a 3D wireframe is only the fallback, so one object never gets two offset

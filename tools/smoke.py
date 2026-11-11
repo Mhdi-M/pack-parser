@@ -294,10 +294,12 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
 
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
-    assert window.viewer.tabs.count() == 7, window.viewer.tabs.count()
-    assert window.viewer.tabs.tabText(3) == "3D"
-    assert window.viewer.tabs.tabText(5) == "Pack info"
-    assert window.viewer.tabs.tabText(6) == "Odometry"
+    assert window.viewer.tabs.count() == 5, window.viewer.tabs.count()
+    assert window.viewer.tabs.tabText(2) == "3D"
+    assert window.viewer.tabs.tabText(3) == "Pack info"
+    assert window.viewer.tabs.tabText(4) == "Odometry"
+    assert [window.left.tabs.tabText(i) for i in range(window.left.tabs.count())] == [
+        "Channels", "Frames", "MF4", "CAN", "Message"]
     assert window.viewer.view_pane.isVisible() is False
     assert window.viewer.current_key() == "camera"
     assert not hasattr(window.viewer, "view_toolbar")
@@ -308,7 +310,7 @@ def check_ui(pack_path: str | None = None, mf4_path: str | None = None) -> None:
     )
     assert window.viewer.timeline.minimumHeight() >= 120
     for page in (window.viewer.can_panel, window.viewer.tree):
-        assert window._tab_actions[("viewer", page)].isCheckable()
+        assert window._tab_actions[("left", page)].isCheckable()
     assert window.act_guide.text() == "Guide"
     assert not hasattr(window, "ipc_light")
     assert not hasattr(window, "ipc_light_top")
