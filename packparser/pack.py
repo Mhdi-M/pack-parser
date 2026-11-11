@@ -535,18 +535,31 @@ class Pack:
 
     # -- timing -------------------------------------------------------------
 
+    def frame_clocks(self) -> list[int | None]:
+        """Raw camera clock of every frame in microseconds (``None`` if absent).
+
+        The clock counts from the camera/SoC start.  The MF4 logs the same clock
+        (``fusion_req_j3_sync.sync_message_output_1.image_timestamp`` in ms), so
+        it links pack frames to MF4 records without any signal matching.
+        """
+        if getattr(self, "_frame_clocks", None) is not None:
+            return self._frame_clocks
+        self._frame_clocks = [
+            self._frame_clock_of(frame.message) if frame.message else None
+            for frame in self.frames
+        ]
+        return self._frame_clocks
+
     def frame_times(self) -> list[float | None]:
         """Seconds per frame relative to the first timestamped frame.
 
         The frame protobuf carries a microsecond clock at field path 7.4.3.2.22
-        (a millisecond copy at 4.4). Values are relative to an arbitrary boot
-        epoch, so only differences are meaningful.
+        (a millisecond copy at 4.4). Values are relative to the camera start,
+        so only differences are meaningful here (see :meth:`frame_clocks`).
         """
         if getattr(self, "_frame_times", None) is not None:
             return self._frame_times
-        raw: list[int | None] = []
-        for frame in self.frames:
-            raw.append(self._frame_clock_of(frame.message) if frame.message else None)
+        raw = self.frame_clocks()
         first = next((v for v in raw if v is not None), None)
         if first is None:
             # No clock field (e.g. a synthetic pack): assume the reference frame

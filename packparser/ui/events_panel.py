@@ -539,6 +539,32 @@ class EventsPanel(QWidget):
                         f"correlation {item.get('correlation', '—')}, "
                         f"samples {item.get('samples', '—')}"
                     )
+        standstill = self.sync.get("standstill") or {}
+        camera = self.sync.get("camera_clock") or {}
+        if standstill or camera:
+            lines.append("")
+            lines.append("Independent checks:")
+        if standstill:
+            lines.append(f"  stop / move-off: {standstill.get('status')} · {standstill.get('summary')}")
+            for item in standstill.get("matched") or []:
+                lines.append(
+                    f"    {item.get('kind')}: pack {item.get('pack_s')} s -> MF4 "
+                    f"{item.get('mf4_s')} s (residual {item.get('residual_s'):+.3f} s)"
+                )
+        if camera:
+            if camera.get("status") == "overlap":
+                lines.append(
+                    f"  camera clock: {camera.get('check', 'overlap')} · image offset "
+                    f"{camera.get('image_offset_s')} s + pipeline {camera.get('pipeline_s')} s "
+                    f"= {camera.get('expected_offset_s')} s"
+                    + (f" (residual {camera['residual_s']:+.3f} s)" if camera.get("residual_s") is not None else "")
+                    + f" · {camera.get('frames_matched')}/{camera.get('frames')} frames"
+                )
+            else:
+                lines.append(
+                    f"  camera clock: no overlap · pack {camera.get('pack_clock_s')} s, "
+                    f"MF4 {camera.get('mf4_clock_s')} s since camera start"
+                )
         warnings = [str(w) for w in self.sync.get("warnings") or [] if w]
         if warnings:
             lines.append("")

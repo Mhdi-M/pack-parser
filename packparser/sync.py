@@ -34,6 +34,15 @@ Algorithm
    agent) can see exactly why the offset is trusted.
 4. When the prior says the files do not overlap and no strong unique signal
    match exists, the result is ``ok=False`` with ``mismatch=True``.
+5. Camera clock (third, independent clue).  Every pack frame carries the
+   camera clock (µs since the camera start) and the MF4 logs the same clock
+   as ``fusion_req_j3_sync.sync_message_output_1.image_timestamp``.  The MF4
+   time at which each pack frame's image was logged gives an offset that needs
+   no signal matching.  It is a fixed pipeline latency
+   (:data:`CAMERA_PIPELINE_S`) earlier than the speed offset on every reference
+   pair (0.17–0.25 s), so it replaces the file clocks as the prior, confirms
+   the speed match, and proves a mismatch when the clock ranges do not overlap
+   (the camera restarted between the recordings).
 
 ``offset`` keeps the established meaning ``mf4_time = offset + pack_time``.
 """
@@ -47,6 +56,7 @@ from pathlib import Path
 
 __all__ = [
     "recording_prior",
+    "camera_clock",
     "speed_profiles",
     "synchronise",
     "direction_issues",
@@ -57,6 +67,14 @@ _PACK_TIME = re.compile(r"(\d{8})-(\d{6})_(\d{3})(?:_\d+)?\.pack$", re.IGNORECAS
 
 PRIOR_WINDOW_S = 3.0
 FINE_STEP_S = 0.01
+#: MF4 channel that logs the camera clock of the image fusion used (ms).
+CAMERA_CLOCK_CHANNEL = "fusion_req_j3_sync.sync_message_output_1.image_timestamp"
+#: Speed offset minus camera-clock offset on the 9 matching reference pairs:
+#: mean 0.201 s, range 0.165–0.247 s (the MF4 ego speed is logged that much
+#: later than fusion logs the image).
+CAMERA_PIPELINE_S = 0.20
+#: The speed offset must lie within this of camera offset + pipeline.
+CAMERA_TOLERANCE_S = 0.15
 COARSE_STEP_S = 0.1
 MIN_MOTION_KPH = 3.0
 
@@ -125,6 +143,74 @@ def recording_prior(pack, mf4) -> dict | None:
         "accuracy_s": 1.0,
         "source": "pack file name + MF4 header start time",
     }
+
+
+def camera_clock(pack, mf4) -> dict | None:
+    """Offset from the camera clock shared by the pack frames and the MF4.
+
+    ``image_offset_s`` = median over frames of (MF4 time at which the MF4 logged
+    that frame's camera timestamp − pack time).  ``expected_offset_s`` adds the
+    measured pipeline latency and is directly comparable with the speed offset.
+    ``status`` is ``overlap`` or ``no-overlap``; ``None`` when either file has no
+    camera clock.
+    """
+    import numpy as np
+
+    try:
+        raw = pack.frame_clocks()
+    except Exception:  # noqa: BLE001
+        return None
+    clocks = np.array([np.nan if v is None else float(v) / 1e6 for v in raw], dtype=float)
+    if not np.isfinite(clocks).any():
+        return None
+    try:
+        if CAMERA_CLOCK_CHANNEL not in set(mf4.signal_names()):
+            return None
+        ts, values = mf4.signal(CAMERA_CLOCK_CHANNEL)
+    except Exception:  # noqa: BLE001
+        return None
+    if ts is None or values is None or len(ts) < 5:
+        return None
+    ts = np.asarray(ts, dtype=float)
+    values = np.asarray(values, dtype=float) / 1000.0  # ms -> s
+    keep = np.isfinite(values) & (values > 0)
+    ts, values = ts[keep], values[keep]
+    if len(ts) < 5:
+        return None
+    order = np.argsort(values)
+    ts, values = ts[order], values[order]
+    first = float(np.nanmin(clocks))
+    result = {
+        "channel": CAMERA_CLOCK_CHANNEL,
+        "pack_clock_s": [round(first, 3), round(float(np.nanmax(clocks)), 3)],
+        "mf4_clock_s": [round(float(values[0]), 3), round(float(values[-1]), 3)],
+        "pipeline_s": CAMERA_PIPELINE_S,
+    }
+    inside = np.isfinite(clocks) & (clocks >= values[0]) & (clocks <= values[-1])
+    result["frames_matched"] = int(inside.sum())
+    result["frames"] = int(np.isfinite(clocks).sum())
+    if inside.sum() < 3:
+        result["status"] = "no-overlap"
+        return result
+    offsets = np.interp(clocks[inside], values, ts) - (clocks[inside] - first)
+    image_offset = float(np.median(offsets))
+    result.update({
+        "status": "overlap",
+        "image_offset_s": round(image_offset, 3),
+        "expected_offset_s": round(image_offset + CAMERA_PIPELINE_S, 3),
+        "spread_s": round(float(np.percentile(offsets, 95) - np.percentile(offsets, 5)), 3),
+    })
+    return result
+
+
+def _camera_text(camera: dict) -> str:
+    p0, p1 = camera["pack_clock_s"]
+    m0, m1 = camera["mf4_clock_s"]
+    return (
+        f"The camera clocks do not overlap: pack frames {p0:.1f}-{p1:.1f} s, MF4 "
+        f"{m0:.1f}-{m1:.1f} s after the camera start (the camera restarted "
+        "between the two recordings)."
+    )
 
 
 def speed_profiles(pack, mf4):
@@ -218,15 +304,33 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
 
     prior = recording_prior(pack, mf4)
     profiles = speed_profiles(pack, mf4)
+    camera = camera_clock(pack, mf4)
     base = {
         "prior": prior,
         "method": "",
         "evidence": [],
         "warnings": [],
         "event_checks": {},
+        "camera_clock": camera,
     }
+    camera_ok = camera is not None and camera.get("status") == "overlap"
 
     if profiles is None:
+        if camera_ok:
+            return {
+                **base,
+                "ok": True,
+                "mismatch": False,
+                "offset": camera["expected_offset_s"],
+                "confidence": 0.8,
+                "score": None,
+                "quality": "fair",
+                "method": "camera clock (no shared speed signal)",
+                "warnings": base["warnings"] + [
+                    "no shared speed signal; the offset comes from the camera clock "
+                    f"plus the typical {CAMERA_PIPELINE_S:.2f} s pipeline latency"
+                ],
+            }
         if prior is None:
             return None
         ok = prior["overlap_s"] > 0
@@ -246,6 +350,10 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         )
         if not ok:
             result["reason"] = _mismatch_text(prior)
+        if camera is not None and camera.get("status") == "no-overlap":
+            result.update({"ok": False, "mismatch": True, "quality": "mismatch",
+                           "confidence": 0.0})
+            result["reason"] = (result.get("reason") + " " if result.get("reason") else "") + _camera_text(camera)
         return result
 
     pt, pv, mt, mv, channel = profiles
@@ -275,7 +383,21 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
     centre = None
     window = prior_window
     used_prior = False
-    if prior is not None:
+    used_camera = False
+    if camera_ok:
+        # The camera clock is shared by both files: a far better prior than the
+        # file names (which were 4.6 s apart on one reference run).
+        centre = camera["expected_offset_s"]
+        window = 1.0
+        used_camera = True
+        if prior is not None and abs(prior["offset"] - centre) > 1.5:
+            base["warnings"].append(
+                f"the file clocks suggest {prior['offset']:+.2f} s but the camera clock "
+                f"shared by both files gives {centre:+.2f} s; the PC and logger clocks "
+                f"disagree by {centre - prior['offset']:+.1f} s"
+            )
+            base["clock_disagreement_s"] = round(centre - prior["offset"], 3)
+    elif prior is not None:
         centre = prior["offset"]
         used_prior = True
     elif global_best is not None:
@@ -285,7 +407,25 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         return None
 
     fine = _refine(pt, pv, mt, mv, centre, window, min_overlap)
-    prior_mismatch = prior is not None and prior["overlap_s"] < min_overlap
+    prior_mismatch = (not used_camera and prior is not None
+                      and prior["overlap_s"] < min_overlap)
+    if camera is not None and camera.get("status") == "no-overlap":
+        # Proof of different recordings: the camera restarted in between.
+        reason = _camera_text(camera)
+        if prior is not None and prior["overlap_s"] < min_overlap:
+            reason = _mismatch_text(prior) + " " + reason
+        return {
+            **base,
+            "ok": False,
+            "mismatch": True,
+            "offset": prior["offset"] if prior is not None else 0.0,
+            "confidence": 0.0,
+            "score": None,
+            "quality": "mismatch",
+            "method": "camera clock",
+            "reason": reason,
+            "speed_rmse_kph": None,
+        }
 
     if prior_mismatch:
         # The clocks say the files do not overlap.  Accept a signal match only
@@ -386,6 +526,13 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         )
         quality, confidence = "poor", min(confidence, 0.3)
 
+    if used_camera and fine["motion"] < MIN_MOTION_KPH:
+        fine["offset"] = camera["expected_offset_s"]
+        quality, confidence = "fair", 0.8
+        base["warnings"].append(
+            "the vehicle barely moves in the overlap; the offset comes from the "
+            f"camera clock plus the typical {CAMERA_PIPELINE_S:.2f} s pipeline latency"
+        )
     standstill = standstill_check(pack_edges, mf4_edges, float(fine["offset"]))
     if standstill["status"] == "disagree" and quality == "good":
         quality, confidence = "fair", min(confidence, 0.65)
@@ -395,6 +542,17 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         )
     if anchored:
         quality, confidence = _quality(fine["rmse"], fine["sharpness"], fine["overlap"] / short)
+    if camera_ok:
+        residual = float(fine["offset"]) - camera["expected_offset_s"]
+        camera["residual_s"] = round(residual, 3)
+        camera["check"] = "confirmed" if abs(residual) <= CAMERA_TOLERANCE_S else "disagree"
+        if camera["check"] == "disagree" and fine["motion"] >= MIN_MOTION_KPH and quality == "good":
+            quality, confidence = "fair", min(confidence, 0.65)
+            base["warnings"].append(
+                f"the speed match is {residual:+.2f} s from the camera clock "
+                f"(+{CAMERA_PIPELINE_S:.2f} s pipeline); expected within "
+                f"±{CAMERA_TOLERANCE_S:.2f} s — check the offset"
+            )
 
     corr = None
     try:
@@ -406,7 +564,9 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         corr = None
 
     method = "speed-magnitude match"
-    if used_prior:
+    if used_camera:
+        method += " around camera-clock prior"
+    elif used_prior:
         method += " around file-clock prior"
     elif anchored:
         method += " anchored on standstill transitions"
@@ -414,6 +574,8 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         method += " (global search)"
     if standstill["status"] == "confirmed":
         method += " + standstill check"
+    if camera_ok and camera.get("check") == "confirmed":
+        method += " + camera clock check"
     evidence = [{
         "signal": "speed",
         "channel": channel,
@@ -444,6 +606,8 @@ def synchronise(pack, mf4, prior_window: float = PRIOR_WINDOW_S) -> dict | None:
         "mf4_signals": {"speed": channel},
         "standstill": standstill,
     }
+    if used_camera and fine["motion"] < MIN_MOTION_KPH:
+        result["method"] = "camera clock (vehicle not moving)"
     if prior is not None:
         result["prior_delta_s"] = round(result["offset"] - prior["offset"], 3)
     if quality == "poor" and not result.get("reason"):

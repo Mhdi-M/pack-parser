@@ -355,6 +355,11 @@ def run(folder: Path, out: Path, heavy_presets_for: str | None = None) -> int:
     w("        parabolic refinement). Quality from residual, sharpness (RMSE at ±0.2 s /")
     w("        minimum), coverage and uniqueness (second-best / best over a global scan).")
     w("        No overlap by the file clocks and no strong unique speed match = mismatch.")
+    w("        Camera clock: pack frames and MF4 (fusion_req_j3_sync image_timestamp)")
+    w("        share the camera clock; it gives the prior (± 1 s window) when present,")
+    w("        must agree with the speed offset within ±0.15 s after the 0.20 s")
+    w("        pipeline latency, and non-overlapping clock ranges prove a mismatch.")
+    w("        Standstill: stops / move-offs (0.5 km/h crossing) must agree within 0.5 s.")
     w("Boxes   Rects are perception-crop pixels (runtime_env.crop_area, 1824 wide).")
     w("        The image channel reports width 456 / stride 464: the preview is the crop")
     w("        scaled by 1/4 and the last 8 JPEG columns are padding. Checked: valid")
@@ -407,6 +412,23 @@ def run(folder: Path, out: Path, heavy_presets_for: str | None = None) -> int:
                 standstill = (sync.get("raw") or {}).get("standstill") or {}
                 if standstill:
                     w(f"          standstill: {standstill.get('status')} · {standstill.get('summary')}")
+                    from packparser.align import frame_at_time
+
+                    for item in standstill.get("matched") or []:
+                        w(f"            {item['kind']:5s} pack {item['pack_s']:7.3f} s (frame "
+                          f"{frame_at_time(pack, item['pack_s'])}) -> MF4 {item['mf4_s']:7.3f} s · "
+                          f"offset {item['mf4_s'] - item['pack_s']:.3f} s · residual "
+                          f"{item['residual_s']:+.3f} s")
+                camera = (sync.get("raw") or {}).get("camera_clock") or {}
+                if camera.get("status") == "overlap":
+                    w(f"          camera clock: {camera.get('check')} · image offset "
+                      f"{camera['image_offset_s']:.3f} s + pipeline {camera['pipeline_s']:.2f} s = "
+                      f"{camera['expected_offset_s']:.3f} s (residual {camera.get('residual_s', 0):+.3f} s, "
+                      f"{camera['frames_matched']}/{camera['frames']} frames, spread "
+                      f"{camera['spread_s']:.3f} s)")
+                elif camera:
+                    w(f"          camera clock: no overlap · pack {camera.get('pack_clock_s')} s, "
+                      f"MF4 {camera.get('mf4_clock_s')} s since camera start")
                 if sync.get("accel_lag_s") is not None:
                     w(f"          check: pack accel_x best matches MF4 {sync['accel_lag_s']:+.2f} s "
                       f"later (corr {sync['accel_corr']})")

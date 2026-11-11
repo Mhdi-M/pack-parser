@@ -1,6 +1,6 @@
 PACK PARSER — RECORDING VALIDATION REPORT
 ==============================================================================
-Generated: 2026-11-10T17:35:47+03:30
+Generated: 2026-11-11T10:35:27+03:30
 App version: 0.11.0 · Python 3.12.10 · Windows-11-10.0.26300-SP0
 Folder: D:\Pack MF4s files  (10 recordings)
 
@@ -12,6 +12,11 @@ Sync    mf4_time = offset + pack_time. Prior = pack file-name wall clock minus
         parabolic refinement). Quality from residual, sharpness (RMSE at ±0.2 s /
         minimum), coverage and uniqueness (second-best / best over a global scan).
         No overlap by the file clocks and no strong unique speed match = mismatch.
+        Camera clock: pack frames and MF4 (fusion_req_j3_sync image_timestamp)
+        share the camera clock; it gives the prior (± 1 s window) when present,
+        must agree with the speed offset within ±0.15 s after the 0.20 s
+        pipeline latency, and non-overlapping clock ranges prove a mismatch.
+        Standstill: stops / move-offs (0.5 km/h crossing) must agree within 0.5 s.
 Boxes   Rects are perception-crop pixels (runtime_env.crop_area, 1824 wide).
         The image channel reports width 456 / stride 464: the preview is the crop
         scaled by 1/4 and the last 8 JPEG columns are padding. Checked: valid
@@ -24,16 +29,16 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260906-180412_482_0.pack (95.8 MB)
   mf4 : Recorder_2026-09-06_18-00-08.MF4 (7.4 MB)
 
-  PARSER  OK · 925 frames · 25.0 fps · 40.419 s · 65 channels · opened in 0.15 s
+  PARSER  OK · 925 frames · 25.0 fps · 40.419 s · 65 channels · opened in 0.14 s
 
-  SYNC    MISMATCH · offset 227.482 s · prior 227.482 s (Δ —) · 0.25 s
-          the pack and the MF4 do not overlap in time: the pack starts 2026-09-06T18:04:12.482+03:30 (40.4 s long), the MF4 starts 2026-09-06T18:00:25.000+03:30 (23.7 s long). They are probably from different test runs.
+  SYNC    MISMATCH · offset 227.482 s · prior 227.482 s (Δ —) · 0.16 s
+          the pack and the MF4 do not overlap in time: the pack starts 2026-09-06T18:04:12.482+03:30 (40.4 s long), the MF4 starts 2026-09-06T18:00:25.000+03:30 (23.7 s long). They are probably from different test runs. The camera clocks do not overlap: pack frames 104.1-144.6 s, MF4 819.0-842.6 s after the camera start (the camera restarted between the two recordings).
 
   BOXES   preview (456, 234) · source (1824.0, 936.0) · 230 boxes sampled · 1 fully outside
           width/(f·W/X) median 1.103 (p10 1.036, p90 1.173) · height median 1.009
           edge alignment on 7 large boxes: best shift median 0 px, mean -1.14 px, within ±1 px 71%
 
-  SAVE    review    OK · 935 files · 22.2 MB · 13.3 s
+  SAVE    review    OK · 935 files · 22.2 MB · 12.8 s
   SAVE    analysis  OK · 10 files · 6.2 MB · 0.8 s
   SAVE    asammdf   OK · 6 files · 0.2 MB · 0.0 s
   SAVE    objects   OK · 3 files · 0.4 MB · 0.1 s
@@ -43,11 +48,15 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260906-181112_250_0.pack (39.3 MB)
   mf4 : Recorder_2026-09-06_18-10-53.MF4 (7.7 MB)
 
-  PARSER  OK · 391 frames · 25.0 fps · 17.128 s · 67 channels · opened in 0.11 s
+  PARSER  OK · 391 frames · 25.0 fps · 17.128 s · 67 channels · opened in 0.10 s
 
-  SYNC    GOOD · offset 2.350 s · prior 2.250 s (Δ 0.100) · 0.12 s
-          speed residual 0.405 km/h · sharpness 3.36 · uniqueness 17.5× · global search 2.32 s · coverage 1.00
+  SYNC    GOOD · offset 2.350 s · prior 2.250 s (Δ 0.100) · 0.1 s
+          speed residual 0.406 km/h · sharpness 3.36 · uniqueness 17.5× · global search 2.32 s · coverage 1.00
           standstill: confirmed · 3 transition(s) matched, stops +0.15 s, starts -0.10 s, stop/start mean +0.03 s
+            stop  pack   0.411 s (frame 9) -> MF4   2.845 s · offset 2.434 s · residual +0.084 s
+            start pack   1.953 s (frame 45) -> MF4   4.204 s · offset 2.251 s · residual -0.099 s
+            stop  pack  15.829 s (frame 359) -> MF4  18.395 s · offset 2.566 s · residual +0.216 s
+          camera clock: confirmed · image offset 2.127 s + pipeline 0.20 s = 2.327 s (residual +0.023 s, 391/391 frames, spread 0.086 s)
           check: pack accel_x best matches MF4 +0.22 s later (corr 0.881)
           FCW: MF4 15.600 s -> pack 13.250 s = frame 299 (25-fps count would say 331) · pack flag +0.76 s
           AEB: MF4 16.450 s -> pack 14.100 s = frame 318 (25-fps count would say 352) · pack flag +0.51 s
@@ -59,7 +68,7 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.073 (p10 1.023, p90 1.149) · height median 1.016
           edge alignment on 5 large boxes: best shift median -2 px, mean -1.60 px, within ±1 px 0%
 
-  SAVE    review    OK · 403 files · 11.0 MB · 4.5 s
+  SAVE    review    OK · 403 files · 11.0 MB · 4.4 s
   SAVE    analysis  OK · 11 files · 2.4 MB · 0.5 s
   SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
   SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
@@ -71,9 +80,11 @@ Saving  Each preset is written to a temporary folder and its files verified.
 
   PARSER  OK · 700 frames · 25.0 fps · 29.614 s · 65 channels · opened in 0.14 s
 
-  SYNC    GOOD · offset 3.044 s · prior 3.050 s (Δ -0.006) · 0.16 s
+  SYNC    GOOD · offset 3.044 s · prior 3.050 s (Δ -0.006) · 0.14 s
           speed residual 0.188 km/h · sharpness 4.23 · uniqueness 27.3× · global search 3.04 s · coverage 1.00
           standstill: confirmed · 1 transition(s) matched, stops +0.20 s
+            stop  pack  26.910 s (frame 634) -> MF4  30.152 s · offset 3.242 s · residual +0.197 s
+          camera clock: confirmed · image offset 2.839 s + pipeline 0.20 s = 3.039 s (residual +0.005 s, 700/700 frames, spread 0.079 s)
           check: pack accel_x best matches MF4 +0.24 s later (corr 0.947)
           FCW: MF4 26.654 s -> pack 23.610 s = frame 553 (25-fps count would say 590) · no pack flag
           AEB: MF4 27.153 s -> pack 24.109 s = frame 565 (25-fps count would say 603) · no pack flag
@@ -87,8 +98,8 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.076 (p10 1.005, p90 1.445) · height median 1.065
           edge alignment on 39 large boxes: best shift median 0 px, mean -0.31 px, within ±1 px 59%
 
-  SAVE    review    OK · 712 files · 19.8 MB · 8.7 s
-  SAVE    analysis  OK · 11 files · 5.0 MB · 1.0 s
+  SAVE    review    OK · 712 files · 19.8 MB · 7.9 s
+  SAVE    analysis  OK · 11 files · 5.0 MB · 0.9 s
   SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
   SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
 
@@ -97,15 +108,16 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260802-101111_557_0.pack (72.6 MB)
   mf4 : Recorder_2026-08-02_10-10-53_No_FP_Spd_40km_turn_left_prev_params.MF4 (10.2 MB)
 
-  PARSER  OK · 652 frames · 25.0 fps · 28.173 s · 58 channels · opened in 0.15 s
+  PARSER  OK · 652 frames · 25.0 fps · 28.173 s · 58 channels · opened in 0.14 s
 
-  SYNC    GOOD · offset 7.162 s · prior 2.557 s (Δ 4.605) · 0.16 s
+  SYNC    GOOD · offset 7.162 s · prior 2.557 s (Δ 4.605) · 0.14 s
           speed residual 0.139 km/h · sharpness 3.03 · uniqueness 16.8× · global search 7.18 s · coverage 1.00
           standstill: unavailable · no stop or start of the vehicle in both recordings
+          camera clock: confirmed · image offset 6.980 s + pipeline 0.20 s = 7.180 s (residual -0.018 s, 652/652 frames, spread 0.115 s)
           check: pack accel_x best matches MF4 +0.12 s later (corr 0.966)
           LDW: MF4 29.602 s -> pack 22.440 s = frame 518 (25-fps count would say 561) · no pack flag
           LDW: MF4 36.702 s -> pack 29.540 s = frame None (25-fps count would say 739) · no pack flag
-          note: the file clocks suggest +2.56 s but the speed profiles match uniquely at +7.16 s (residual 0.14 vs 2.62 km/h); the PC and logger clocks disagree by +4.6 s
+          note: the file clocks suggest +2.56 s but the camera clock shared by both files gives +7.18 s; the PC and logger clocks disagree by +4.6 s
           note: LDW occurs in the MF4 but the pack has no LDW flag; its position comes from the clock synchronisation
 
   SPEED   badge vs MF4 over 652 frames: median 0.081 · p95 0.270 · max 0.79 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
@@ -114,7 +126,7 @@ Saving  Each preset is written to a temporary folder and its files verified.
   BOXES   preview (456, 234) · source (1824.0, 936.0) · 53 boxes sampled · 6 fully outside
           width/(f·W/X) median 1.495 (p10 1.212, p90 1.770) · height median 1.030
 
-  SAVE    review    OK · 664 files · 18.2 MB · 9.3 s
+  SAVE    review    OK · 664 files · 18.2 MB · 8.8 s
   SAVE    analysis  OK · 11 files · 4.8 MB · 0.8 s
   SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
   SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
@@ -126,19 +138,20 @@ Saving  Each preset is written to a temporary folder and its files verified.
 
   PARSER  OK · 318 frames · 25.0 fps · 13.847 s · 71 channels · opened in 0.07 s
 
-  SYNC    GOOD · offset 3.795 s · prior 4.413 s (Δ -0.618) · 0.11 s
-          speed residual 0.126 km/h · sharpness 6.02 · uniqueness 30.4× · global search 3.76 s · coverage 1.00
+  SYNC    GOOD · offset 3.796 s · prior 4.413 s (Δ -0.617) · 0.07 s
+          speed residual 0.127 km/h · sharpness 5.98 · uniqueness 30.4× · global search 3.76 s · coverage 1.00
           standstill: unavailable · no stop or start of the vehicle in both recordings
+          camera clock: confirmed · image offset 3.630 s + pipeline 0.20 s = 3.830 s (residual -0.034 s, 318/318 frames, spread 0.164 s)
           check: pack accel_x best matches MF4 +0.10 s later (corr 0.985)
 
-  SPEED   badge vs MF4 over 318 frames: median 0.088 · p95 0.247 · max 0.56 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
+  SPEED   badge vs MF4 over 318 frames: median 0.087 · p95 0.246 · max 0.56 km/h · gear from Odometry.gear, 0 frame(s) with a wrong speed sign corrected
   KPI     verdict no AEB · AEB at None km/h, TTC None s · FCW lead None s · brake delay None s · peak decel None m/s² · min gap None m · camera flag lag None s · LDW 0 · crossings w/o LDW 0
 
   BOXES   preview (456, 234) · source (1824.0, 936.0) · 84 boxes sampled · 5 fully outside
           width/(f·W/X) median 1.090 (p10 1.033, p90 1.825) · height median 1.048
           edge alignment on 6 large boxes: best shift median 0.5 px, mean 0.67 px, within ±1 px 33%
 
-  SAVE    review    OK · 330 files · 7.6 MB · 4.0 s
+  SAVE    review    OK · 330 files · 7.6 MB · 3.6 s
   SAVE    analysis  OK · 11 files · 1.8 MB · 0.3 s
   SAVE    asammdf   OK · 7 files · 0.1 MB · 0.1 s
   SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
@@ -148,11 +161,13 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260805-095453_210_0.pack (32.5 MB)
   mf4 : Recorder_2026-08-05_09-54-31_30CMDist.MF4 (9.9 MB)
 
-  PARSER  OK · 377 frames · 25.0 fps · 15.047 s · 69 channels · opened in 0.06 s
+  PARSER  OK · 377 frames · 25.0 fps · 15.047 s · 69 channels · opened in 0.07 s
 
   SYNC    GOOD · offset 5.493 s · prior 5.210 s (Δ 0.283) · 0.11 s
-          speed residual 0.230 km/h · sharpness 3.80 · uniqueness 21.2× · global search 5.52 s · coverage 1.00
+          speed residual 0.230 km/h · sharpness 3.81 · uniqueness 21.2× · global search 5.52 s · coverage 1.00
           standstill: confirmed · 1 transition(s) matched, stops +0.21 s
+            stop  pack  11.040 s (frame 276) -> MF4  16.745 s · offset 5.705 s · residual +0.212 s
+          camera clock: confirmed · image offset 5.246 s + pipeline 0.20 s = 5.446 s (residual +0.047 s, 377/377 frames, spread 0.082 s)
           check: pack accel_x best matches MF4 +0.32 s later (corr 0.892)
           FCW: MF4 13.603 s -> pack 8.110 s = frame 203 (25-fps count would say 203) · pack flag +0.69 s
           AEB: MF4 14.303 s -> pack 8.810 s = frame 220 (25-fps count would say 220) · pack flag +0.88 s
@@ -164,7 +179,7 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.063 (p10 0.997, p90 2.150) · height median 0.942
           edge alignment on 4 large boxes: best shift median -1.0 px, mean -0.75 px, within ±1 px 50%
 
-  SAVE    review    OK · 389 files · 8.2 MB · 3.2 s
+  SAVE    review    OK · 389 files · 8.2 MB · 3.1 s
   SAVE    analysis  OK · 11 files · 1.4 MB · 0.3 s
   SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
   SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
@@ -174,13 +189,16 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260905-153536_685_0.pack (101.7 MB)
   mf4 : Recorder_2026-09-05_15-35-18.MF4 (8.0 MB)
 
-  PARSER  OK · 991 frames · 25.0 fps · 44.181 s · 70 channels · opened in 0.17 s
+  PARSER  OK · 991 frames · 25.0 fps · 44.181 s · 70 channels · opened in 0.16 s
           warning: 2 frame(s) have no timestamp
           warning: odometry speed sign disagrees with Odometry.gear on 41 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
 
-  SYNC    GOOD · offset 2.834 s · prior 2.685 s (Δ 0.149) · 0.22 s
-          speed residual 0.160 km/h · sharpness 4.59 · uniqueness 2.2× · global search 2.87 s · coverage 0.90
+  SYNC    GOOD · offset 2.834 s · prior 2.685 s (Δ 0.149) · 0.16 s
+          speed residual 0.161 km/h · sharpness 4.58 · uniqueness 2.2× · global search 2.87 s · coverage 0.90
           standstill: confirmed · 2 transition(s) matched, stops +0.17 s, starts -0.09 s, stop/start mean +0.04 s
+            start pack   5.020 s (frame 117) -> MF4   7.765 s · offset 2.745 s · residual -0.088 s
+            stop  pack  17.717 s (frame 409) -> MF4  20.723 s · offset 3.006 s · residual +0.172 s
+          camera clock: confirmed · image offset 2.651 s + pipeline 0.20 s = 2.851 s (residual -0.017 s, 553/989 frames, spread 0.115 s)
           check: pack accel_x best matches MF4 +0.24 s later (corr 0.925)
           FCW: MF4 17.951 s -> pack 15.117 s = frame 347 (25-fps count would say 378) · pack flag +0.65 s
           AEB: MF4 18.701 s -> pack 15.867 s = frame 365 (25-fps count would say 397) · pack flag +0.50 s
@@ -192,8 +210,8 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.124 (p10 1.036, p90 1.373) · height median 1.015
           edge alignment on 8 large boxes: best shift median 2.0 px, mean 2.25 px, within ±1 px 38%
 
-  SAVE    review    OK · 1003 files · 26.4 MB · 11.4 s
-  SAVE    analysis  OK · 11 files · 4.2 MB · 1.0 s
+  SAVE    review    OK · 1003 files · 26.4 MB · 10.6 s
+  SAVE    analysis  OK · 11 files · 4.2 MB · 0.9 s
   SAVE    asammdf   OK · 7 files · 0.3 MB · 0.4 s
   SAVE    objects   OK · 3 files · 0.5 MB · 0.1 s
 
@@ -202,12 +220,14 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260905-154116_587_0.pack (48.4 MB)
   mf4 : Recorder_2026-09-05_15-40-56.MF4 (10.1 MB)
 
-  PARSER  OK · 476 frames · 25.0 fps · 20.489 s · 68 channels · opened in 0.14 s
+  PARSER  OK · 476 frames · 25.0 fps · 20.489 s · 68 channels · opened in 0.11 s
           warning: 2 frame(s) have no timestamp
 
-  SYNC    GOOD · offset 3.932 s · prior 4.587 s (Δ -0.655) · 0.13 s
-          speed residual 0.274 km/h · sharpness 3.52 · uniqueness 19.8× · global search 3.96 s · coverage 1.00
+  SYNC    GOOD · offset 3.932 s · prior 4.587 s (Δ -0.655) · 0.12 s
+          speed residual 0.273 km/h · sharpness 3.52 · uniqueness 19.8× · global search 3.96 s · coverage 1.00
           standstill: confirmed · 1 transition(s) matched, stops +0.26 s
+            stop  pack  17.432 s (frame 404) -> MF4  21.621 s · offset 4.189 s · residual +0.257 s
+          camera clock: confirmed · image offset 3.765 s + pipeline 0.20 s = 3.965 s (residual -0.033 s, 474/474 frames, spread 0.105 s)
           check: pack accel_x best matches MF4 +0.30 s later (corr 0.902)
           FCW: MF4 18.801 s -> pack 14.869 s = frame 342 (25-fps count would say 372) · pack flag +0.66 s
           AEB: MF4 19.602 s -> pack 15.669 s = frame 361 (25-fps count would say 392) · pack flag +0.42 s
@@ -219,7 +239,7 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.107 (p10 1.027, p90 1.398) · height median 1.028
           edge alignment on 6 large boxes: best shift median 0.5 px, mean 0.33 px, within ±1 px 33%
 
-  SAVE    review    OK · 488 files · 12.7 MB · 5.8 s
+  SAVE    review    OK · 488 files · 12.7 MB · 5.2 s
   SAVE    analysis  OK · 11 files · 2.2 MB · 0.5 s
   SAVE    asammdf   OK · 7 files · 0.1 MB · 0.2 s
   SAVE    objects   OK · 3 files · 0.2 MB · 0.0 s
@@ -229,13 +249,17 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260908-093744_513_0.pack (61.5 MB)
   mf4 : Recorder_2026-09-08_09-37-05.MF4 (14.0 MB)
 
-  PARSER  OK · 619 frames · 25.0 fps · 27.252 s · 64 channels · opened in 0.12 s
+  PARSER  OK · 619 frames · 25.0 fps · 27.252 s · 64 channels · opened in 0.09 s
           warning: 1 frame(s) have no timestamp
           warning: odometry speed sign disagrees with Odometry.gear on 27 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
 
-  SYNC    GOOD · offset 21.955 s · prior 22.513 s (Δ -0.558) · 0.2 s
-          speed residual 0.263 km/h · sharpness 4.29 · uniqueness 7.2× · global search 22.00 s · coverage 1.00
+  SYNC    GOOD · offset 21.955 s · prior 22.513 s (Δ -0.558) · 0.16 s
+          speed residual 0.263 km/h · sharpness 4.28 · uniqueness 7.2× · global search 22.00 s · coverage 1.00
           standstill: confirmed · 3 transition(s) matched, stops +0.09 s, starts -0.07 s, stop/start mean +0.01 s
+            stop  pack   1.720 s (frame 43) -> MF4  23.703 s · offset 21.983 s · residual +0.028 s
+            start pack   5.620 s (frame 140) -> MF4  27.505 s · offset 21.885 s · residual -0.070 s
+            stop  pack  23.907 s (frame 584) -> MF4  46.004 s · offset 22.097 s · residual +0.143 s
+          camera clock: confirmed · image offset 21.732 s + pipeline 0.20 s = 21.932 s (residual +0.023 s, 618/618 frames, spread 0.110 s)
           check: pack accel_x best matches MF4 +0.14 s later (corr 0.828)
           FCW: MF4 42.503 s -> pack 20.548 s = frame 504 (25-fps count would say 514) · pack flag +0.70 s
           AEB: MF4 43.403 s -> pack 21.448 s = frame 525 (25-fps count would say 536) · pack flag +0.64 s
@@ -247,9 +271,9 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.051 (p10 0.979, p90 1.346) · height median 0.965
           edge alignment on 6 large boxes: best shift median 2.0 px, mean 1.50 px, within ±1 px 17%
 
-  SAVE    review    OK · 631 files · 17.8 MB · 6.3 s
+  SAVE    review    OK · 631 files · 17.8 MB · 5.4 s
   SAVE    analysis  OK · 11 files · 3.0 MB · 0.6 s
-  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.2 s
   SAVE    objects   OK · 3 files · 0.1 MB · 0.0 s
 
 ##############################################################################
@@ -257,13 +281,17 @@ Saving  Each preset is written to a temporary folder and its files verified.
   pack: ADAS_20260910-110103_209_0.pack (78.7 MB)
   mf4 : Recorder_2026-09-10_11-00-08.MF4 (17.7 MB)
 
-  PARSER  OK · 809 frames · 25.0 fps · 33.536 s · 63 channels · opened in 0.19 s
+  PARSER  OK · 809 frames · 25.0 fps · 33.536 s · 63 channels · opened in 0.13 s
           warning: 2 frame(s) have no timestamp
           warning: odometry speed sign disagrees with Odometry.gear on 132 frame(s); the gear (lever position) is used, so the speed shown is correct and the direction follows the gear
 
-  SYNC    GOOD · offset 36.996 s · prior 37.209 s (Δ -0.213) · 0.25 s
+  SYNC    GOOD · offset 36.996 s · prior 37.209 s (Δ -0.213) · 0.22 s
           speed residual 0.242 km/h · sharpness 4.22 · uniqueness 26.0× · global search 37.02 s · coverage 1.00
           standstill: confirmed · 3 transition(s) matched, stops +0.11 s, starts -0.12 s, stop/start mean -0.01 s
+            stop  pack   7.840 s (frame 194) -> MF4  44.896 s · offset 37.056 s · residual +0.060 s
+            start pack  10.623 s (frame 263) -> MF4  47.501 s · offset 36.878 s · residual -0.118 s
+            stop  pack  30.974 s (frame 746) -> MF4  68.124 s · offset 37.150 s · residual +0.155 s
+          camera clock: confirmed · image offset 36.783 s + pipeline 0.20 s = 36.983 s (residual +0.013 s, 807/807 frames, spread 0.112 s)
           check: pack accel_x best matches MF4 +0.22 s later (corr 0.697)
           FCW: MF4 64.303 s -> pack 27.307 s = frame 660 (25-fps count would say 683) · pack flag +0.51 s
           AEB: MF4 64.653 s -> pack 27.657 s = frame 668 (25-fps count would say 691) · pack flag +1.44 s
@@ -275,12 +303,12 @@ Saving  Each preset is written to a temporary folder and its files verified.
           width/(f·W/X) median 1.062 (p10 1.017, p90 1.397) · height median 1.007
           edge alignment on 5 large boxes: best shift median -2 px, mean -2.00 px, within ±1 px 0%
 
-  SAVE    review    OK · 821 files · 21.7 MB · 8.8 s
-  SAVE    analysis  OK · 11 files · 3.5 MB · 0.8 s
-  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.4 s
+  SAVE    review    OK · 821 files · 21.7 MB · 8.4 s
+  SAVE    analysis  OK · 11 files · 3.5 MB · 0.7 s
+  SAVE    asammdf   OK · 7 files · 0.2 MB · 0.3 s
   SAVE    objects   OK · 3 files · 0.3 MB · 0.0 s
-  SAVE    mf4       OK · 13 files · 291.3 MB · 9.5 s
-  SAVE    complete  OK · 2441 files · 1927.4 MB · 152.8 s
+  SAVE    mf4       OK · 13 files · 291.3 MB · 8.8 s
+  SAVE    complete  OK · 2441 files · 1927.4 MB · 143.6 s
 
 ==============================================================================
 TOTALS
@@ -289,4 +317,4 @@ TOTALS
   sync good             9 · mismatch detected 1
   save presets passed   42/42
   box edge alignment    86 large boxes, best shift median +0.0 px, mean -0.09 px, within ±1 px 44% (0 = boxes on the image edges)
-  total time            286 s
+  total time            267 s

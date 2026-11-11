@@ -1774,6 +1774,8 @@ class MainWindow(QMainWindow):
             "method": result.get("method"),
             "confidence": result.get("confidence"),
             "speed_rmse_kph": result.get("speed_rmse_kph"),
+            "standstill": (result.get("standstill") or {}).get("summary"),
+            "camera_clock": result.get("camera_clock"),
             "warnings": list(result.get("warnings") or []),
             "reason": result.get("reason"),
             "mismatch": bool(result.get("mismatch")),
@@ -1800,6 +1802,11 @@ class MainWindow(QMainWindow):
                 f"{info.get('method')}\nspeed residual "
                 f"{info.get('speed_rmse_kph')} km/h · confidence {info.get('confidence')}"
             )
+            camera = info.get("camera_clock") or {}
+            if camera.get("residual_s") is not None:
+                tip += f"\ncamera clock: {camera.get('check')} ({camera['residual_s']:+.3f} s)"
+            if info.get("standstill"):
+                tip += f"\nstop / move-off: {info['standstill']}"
         elif state in ("fair", "clock-only"):
             colour = theme.WARN
             label = "Synced (check)" if state == "fair" else "Synced by file clocks"

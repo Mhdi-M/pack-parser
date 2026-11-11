@@ -117,6 +117,13 @@ SECTIONS: list[dict] = [
                 "the MF4 header holds the logger start in whole seconds. "
                 "Prior = pack start − MF4 start, good to about ±1 s. It also tells "
                 "whether the two files overlap in time at all.",
+                "<b>Camera clock (prior).</b> Every pack frame carries the camera "
+                "clock (µs since the camera started) and the MF4 logs the same clock "
+                "(<code>fusion_req_j3_sync.sync_message_output_1.image_timestamp</code>). "
+                "The MF4 time at which each frame's image was logged gives an offset "
+                "with no signal matching at all; adding the measured 0.20 s pipeline "
+                "latency makes it directly comparable with the speed offset. When "
+                "present it replaces the file clocks as the starting point (±1 s).",
                 "<b>Speed match.</b> Pack odometry speed and the MF4 ego speed "
                 "(<code>sm_req_ego_motion.velocity.x.value</code>) are compared as "
                 "magnitudes. For each candidate offset in ±3 s around the prior, in "
@@ -134,6 +141,10 @@ SECTIONS: list[dict] = [
                 "within 0.5 s of each other. This independent clue confirms the offset, "
                 "or picks it when the speed alone is ambiguous and the file clocks are "
                 "missing. If it disagrees, a <i>good</i> result is lowered to <i>fair</i>.",
+                "<b>Camera clock check.</b> The final offset must lie within ±0.15 s of "
+                "camera offset + 0.20 s, otherwise <i>good</i> is lowered to "
+                "<i>fair</i>. If the clock ranges do not overlap at all, the camera "
+                "restarted between the recordings: proof of different runs.",
                 "<b>Quality gate.</b> Residual, sharpness and coverage decide the grade "
                 "(table below); files that do not overlap and have no strong unique "
                 "speed match are reported as <b>do not match</b>.",
@@ -155,6 +166,17 @@ SECTIONS: list[dict] = [
                 ("● Manual offset (amber)", "You changed the offset by hand"),
                 ("● Do not match (red)", "The pack and MF4 are from different runs"),
             ]),
+            ("table", [
+                ("Reference runs", "Speed offset − (camera offset + 0.20 s): −0.03…+0.05 s on all 9 pairs"),
+                ("Stops", "MF4 reaches 0.5 km/h 0.09–0.26 s after the pack frame"),
+                ("Move-offs", "MF4 passes 0.5 km/h 0.07–0.12 s before the pack frame"),
+                ("Stop/start mean", "−0.01…+0.04 s: the wheel-speed dead zone cancels out"),
+                ("Camera pipeline", "Image logged 0.17–0.25 s before the MF4 speed shows the "
+                                    "same moment; constant per run (spread ±0.03 s)"),
+            ]),
+            ("tip", "MF4 &amp; Sync → <b>Sync details…</b> lists every stop and move-off with "
+                    "its pack time, MF4 time and residual, and the camera clock result. "
+                    "The chip tooltip shows both checks."),
             ("tip", "Data → Synchronisation controls lets you nudge the offset, centre "
                     "it on the events or make the current frame coincide with an MF4 time. "
                     "The sync result (offset, prior, residual, sharpness, standstill "
@@ -177,8 +199,11 @@ SECTIONS: list[dict] = [
             ("p", "A red <b>Do not match</b> chip means the evidence says the two files "
                   "were recorded during different runs. Test procedures repeat the same "
                   "manoeuvre, so a wrong MF4 can look similar at first glance; the app "
-                  "therefore checks three independent things."),
+                  "therefore checks four independent things."),
             ("table", [
+                ("Camera clock", "The strongest proof: pack frames and MF4 share the camera "
+                                 "clock. Ranges that do not overlap mean the camera restarted "
+                                 "between the two recordings."),
                 ("Time overlap", "From the file clocks. On matching pairs they agree within "
                                  "0.7 s (one run: 4.6 s). Minutes apart = different runs."),
                 ("Speed shape", "Best RMSE anywhere the moving parts overlap. Matching pairs: "
@@ -193,6 +218,9 @@ SECTIONS: list[dict] = [
                 "lasts 23.7 s, so it ended at 18:00:49 — 3 min 23 s before the pack "
                 "began. On the same day, the 18-10-53 pair agrees within 0.1 s, so the "
                 "clocks were fine.",
+                "Camera clock: the pack frames are 104–145 s after the camera started, "
+                "the MF4 logged images 819–843 s after it. The camera was restarted "
+                "between the two recordings, so they cannot be the same run.",
                 "Forcing the best possible alignment (−18.7 s) still leaves a 6.2 km/h "
                 "speed residual, 15–45 times worse than any matching pair.",
                 "The events do not shift together: move-off −20.0 s, stop −17.8 s, "
