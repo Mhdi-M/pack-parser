@@ -108,42 +108,106 @@ SECTIONS: list[dict] = [
         "title": "Synchronising pack and MF4",
         "lead": "The offset is measured for every file pair, never assumed.",
         "blocks": [
+            ("p", "<b>Definition.</b> MF4 time = pack time + offset. Every KPI, frame "
+                  "jump and saved table uses this one number, so it is measured from "
+                  "the data each time a pair is loaded."),
             ("steps", [
-                "<b>File clocks.</b> The pack file name holds the wall-clock start "
-                "(<code>ADAS_20260910-110103_209_0.pack</code> → 11:01:03.209). The MF4 "
-                "header holds its own start. The difference is a first estimate "
-                "(±1 s) and shows whether the files overlap at all.",
-                "<b>Speed match.</b> The ego speed magnitude of the pack and the MF4 is "
-                "compared around that estimate in 10 ms steps; the best match is "
-                "refined below one step. A search over every overlapping offset runs "
-                "as well: if it finds a clearly better, unique match, the speed "
-                "evidence wins and the app tells you how far the PC and logger "
-                "clocks were apart (4.6 s on one reference run).",
-                "<b>Standstill check.</b> The moments the vehicle comes to rest or "
-                "moves off are found in both recordings and must line up (within "
-                "0.5 s). This independent clue confirms the offset, or picks it when "
-                "the speed alone is ambiguous and the file clocks are missing.",
-                "<b>Quality check.</b> The residual speed difference, the sharpness of "
-                "the optimum, the overlap and the standstill check decide good / fair / "
-                "poor; files from different runs are reported as a mismatch.",
+                "<b>File clocks (prior).</b> The pack file name holds the PC wall-clock "
+                "start (<code>ADAS_20260910-110103_209_0.pack</code> → 11:01:03.209); "
+                "the MF4 header holds the logger start in whole seconds. "
+                "Prior = pack start − MF4 start, good to about ±1 s. It also tells "
+                "whether the two files overlap in time at all.",
+                "<b>Speed match.</b> Pack odometry speed and the MF4 ego speed "
+                "(<code>sm_req_ego_motion.velocity.x.value</code>) are compared as "
+                "magnitudes. For each candidate offset in ±3 s around the prior, in "
+                "10 ms steps: RMSE = √ mean (|v<sub>pack</sub>(t)| − "
+                "|v<sub>MF4</sub>(t + offset)|)². A parabola through the three lowest "
+                "points refines the minimum below one step.",
+                "<b>Global search.</b> The same RMSE is computed for every offset where "
+                "the files overlap. If it finds a match that is clearly better, unique "
+                "and sharp (RMSE ≤ 1.5 km/h), the speed evidence wins over the file "
+                "clocks and the app reports how far the PC and logger clocks were "
+                "apart (4.6 s on one reference run).",
+                "<b>Standstill check.</b> Stops and move-offs are found in both speed "
+                "traces (hysteresis: rest ≤ 0.3 km/h, moving ≥ 1.5 km/h, time taken "
+                "where the speed crosses 0.5 km/h). At the chosen offset they must land "
+                "within 0.5 s of each other. This independent clue confirms the offset, "
+                "or picks it when the speed alone is ambiguous and the file clocks are "
+                "missing. If it disagrees, a <i>good</i> result is lowered to <i>fair</i>.",
+                "<b>Quality gate.</b> Residual, sharpness and coverage decide the grade "
+                "(table below); files that do not overlap and have no strong unique "
+                "speed match are reported as <b>do not match</b>.",
             ]),
             ("table", [
-                ("● Synced (green)", "Measured and verified: residual ≤ 1.5 km/h, unique optimum"),
-                ("● Synced (check) (amber)", "Usable but weaker evidence — look at the event table"),
+                ("Residual (RMSE)", "Speed difference left at the best offset. Reference runs: "
+                                    "0.19–0.41 km/h."),
+                ("Sharpness", "Mean RMSE 0.2 s either side of the optimum ÷ RMSE at the optimum. "
+                              "High = a narrow, well-defined minimum; ≈ 1 = flat, any offset fits."),
+                ("Coverage", "Share of the shorter recording that overlaps the other at the offset."),
+                ("good", "RMSE ≤ 1.5 km/h, sharpness ≥ 1.5, coverage ≥ 60 %"),
+                ("fair", "RMSE ≤ 3.0 km/h, sharpness ≥ 1.15, coverage ≥ 40 %"),
+                ("poor", "Anything weaker: verify the offset by hand before trusting KPIs"),
+                ("clock-only", "No usable speed (e.g. vehicle never moved): the file clocks are used"),
+            ]),
+            ("table", [
+                ("● Synced (green)", "Measured and verified: good quality"),
+                ("● Synced (check) (amber)", "fair, poor or clock-only — look at the event table"),
                 ("● Manual offset (amber)", "You changed the offset by hand"),
                 ("● Do not match (red)", "The pack and MF4 are from different runs"),
             ]),
-            ("p", "<b>Definition:</b> MF4 time = pack time + offset. On the reference "
-                  "runs the residual is 0.19–0.41 km/h."),
             ("tip", "Data → Synchronisation controls lets you nudge the offset, centre "
-                    "it on the events or make the current frame coincide with an MF4 time."),
+                    "it on the events or make the current frame coincide with an MF4 time. "
+                    "The sync result (offset, prior, residual, sharpness, standstill "
+                    "check) is written into every saved manifest."),
             ("note", "Stop/start timing on the reference runs: the MF4 reaches 0 km/h "
-                     "0.1-0.26 s after the pack and leaves 0 km/h about 0.1 s before it "
+                     "0.06–0.26 s after the pack and leaves 0 km/h about 0.1 s before it "
                      "(the wheel-speed odometry reads 0 below a few km/h). The mean of "
                      "the stop and start residuals is within ±0.04 s on every run."),
             ("warn", "Pack acceleration lags about 0.25 s and pack AEB/FCW flags start "
                      "0.5–1.5 s after the vehicle decision, so neither is used to place "
-                     "the offset."),
+                     "the offset. Aligning on the camera flags would make every delay "
+                     "look 0.5–1 s shorter than it is."),
+        ],
+    },
+    {
+        "id": "sync-mismatch",
+        "title": "When pack and MF4 do not match",
+        "lead": "Why the app refuses a pair, and how to check it yourself.",
+        "blocks": [
+            ("p", "A red <b>Do not match</b> chip means the evidence says the two files "
+                  "were recorded during different runs. Test procedures repeat the same "
+                  "manoeuvre, so a wrong MF4 can look similar at first glance; the app "
+                  "therefore checks three independent things."),
+            ("table", [
+                ("Time overlap", "From the file clocks. On matching pairs they agree within "
+                                 "0.7 s (one run: 4.6 s). Minutes apart = different runs."),
+                ("Speed shape", "Best RMSE anywhere the moving parts overlap. Matching pairs: "
+                                "0.13–0.41 km/h. Different runs of the same test: several km/h."),
+                ("Standstill and events", "Move-off, stop, FCW and AEB must all shift by "
+                                          "the same offset (within about 0.5 s)."),
+            ]),
+            ("p", "<b>Worked example</b> — reference folder "
+                  "<code>2026-09-06_18-00-08-CCRS-veh2-noload-20Kph</code>:"),
+            ("bullets", [
+                "Pack starts 18:04:12.48 and lasts 40.4 s; the MF4 starts 18:00:25 and "
+                "lasts 23.7 s, so it ended at 18:00:49 — 3 min 23 s before the pack "
+                "began. On the same day, the 18-10-53 pair agrees within 0.1 s, so the "
+                "clocks were fine.",
+                "Forcing the best possible alignment (−18.7 s) still leaves a 6.2 km/h "
+                "speed residual, 15–45 times worse than any matching pair.",
+                "The events do not shift together: move-off −20.0 s, stop −17.8 s, "
+                "FCW −18.5 s, AEB −18.4 s. In the pack the vehicle stops 1.2 s after the "
+                "camera AEB flag, in the MF4 2.0 s after the AEB decision.",
+                "Conclusion: both files are CCRS 20 km/h runs of the same vehicle, but "
+                "not the same run. The MF4 of the 18:04 run is missing (the logger file "
+                "of the earlier attempt was copied instead).",
+            ]),
+            ("tip", "If you know better (for example the logger clock was reset), set "
+                    "the offset in Data → Synchronisation controls. The chip turns "
+                    "<b>Manual offset</b> and every export records that the offset was "
+                    "set by hand."),
+            ("warn", "Never report KPIs from a mismatched pair: delays, TTC and camera "
+                     "lag would be computed against another run's decisions."),
         ],
     },
     {
@@ -151,66 +215,141 @@ SECTIONS: list[dict] = [
         "title": "Events and review",
         "lead": "AEB, FCW and LDW windows from the MF4, mapped to pack frames.",
         "blocks": [
+            ("table", [
+                ("AEB", "<code>sm_pro_state_machine_can_out.aeb_aeb_act</code> ≥ 1 "
+                        "(else <code>sm_req_safety_decision.intervention_decision</code>)"),
+                ("FCW", "<code>sm_req_safety_decision.warning_decision</code> ≥ 1"),
+                ("LDW", "<code>sm_req_lateral_decision.ldw_trigger_side</code> ≠ 0 "
+                        "(a side enum: any non-zero value is a trigger)"),
+                ("Window rules", "Active samples closer than 0.5 s are merged; a window must "
+                                 "last ≥ 0.2 s and have ≥ 2 samples (no single-sample glitches)"),
+            ]),
             ("bullets", [
-                "MF4 & Sync → <b>Events</b> lists each window with its source signal, "
+                "MF4 &amp; Sync → <b>Events</b> lists each window with its source signal, "
                 "duration and the pack frame at its start.",
                 "<b>Pack evidence</b> says whether the pack has the same flag; "
-                "<b>MF4 only</b> marks events the camera did not flag (always LDW).",
+                "<b>MF4 only</b> marks events the camera did not flag (always LDW: the "
+                "pack has no LDW flag).",
                 "Double-click a row to jump there; tick <b>Reviewed</b> and add a note.",
                 "<b>Explain</b> shows why an event fired with the decision signals.",
                 "File → Export HTML event report writes a self-contained review file.",
             ]),
-            ("note", "Frames are found from the real frame timestamps. Packs do not "
-                     "record at a perfectly constant rate, so counting at 25 fps would "
-                     "place events up to about a second late."),
+            ("note", "Frames are found from the real frame timestamps: frame = the first "
+                     "frame at or after (MF4 start − offset). Packs do not record at a "
+                     "perfectly constant rate, so counting at 25 fps would place events "
+                     "up to 37 frames (about 1.5 s) late."),
         ],
     },
     {
         "id": "analysis",
         "title": "Analysis: delays & KPIs",
-        "lead": "How fast did the system warn, decide and brake?",
+        "lead": "How fast did the system warn, decide and brake — and how to read it.",
         "blocks": [
             ("p", "Open the <b>Analysis</b> panel from the toolbar. <b>Events &amp; delays</b> "
-                  "measures every AEB and FCW decision of the MF4:"),
+                  "measures every AEB and FCW window of the MF4. All times are on the "
+                  "MF4 clock; t<sub>0</sub> is the first active sample of the AEB "
+                  "window (the decision)."),
             ("table", [
-                ("FCW lead", "AEB decision time minus the preceding FCW decision"),
-                ("CAN delay", "AEB decision to AEB active on the CAN output"),
-                ("Brake delay", "AEB decision to ego deceleration below -1 m/s²"),
-                ("Decel 50 %", "AEB decision to half of the requested deceleration"),
-                ("Peak / requested decel", "Measured minimum acceleration vs the AEB request"),
-                ("Speed drop, stopped", "Speed at the decision minus the minimum after it"),
-                ("TTC, target, min gap", "cipv_ttc (or distance / closing speed) and the emergency-target distance"),
-                ("Camera lag", "Pack camera AEB/FCW flag minus the MF4 decision"),
+                ("Speed at decision", "Ego speed at t<sub>0</sub> (the sync speed channel), km/h"),
+                ("FCW lead", "t<sub>0</sub> − start of the last FCW window in the 6 s before "
+                             "the AEB (up to 50 ms after it). Empty = no warning before the brake."),
+                ("CAN delay", "First <code>aeb_aeb_act</code> &gt; 0.5 (from t<sub>0</sub> − 0.5 s) "
+                              "− t<sub>0</sub>. 0 ms means the CAN output is in the same "
+                              "logger cycle (≈ 50 ms resolution)."),
+                ("Prefill lead", "t<sub>0</sub> − first <code>prefill_activate</code> in the 3 s "
+                                 "before: brake pre-pressure ahead of the decision"),
+                ("Brake delay", "First <code>sm_req_ego_motion.acceleration.x</code> ≤ −1 m/s² "
+                                "after t<sub>0</sub> (up to 1.5 s after the window) − t<sub>0</sub>. "
+                                "Fallback signal: <code>sm_req_can_in_chassis.lng_accel_val</code>."),
+                ("Decel 50 %", "Time until the measured acceleration reaches half of the "
+                               "requested deceleration — how quickly the brake builds up"),
+                ("Requested / peak decel", "Most negative <code>aeb_deceleration</code> request "
+                                           "vs the most negative measured acceleration"),
+                ("Speed reduction, stopped", "Speed at t<sub>0</sub> − minimum speed in the "
+                                             "3 s after the window; stopped = minimum &lt; 0.5 km/h"),
+                ("TTC", "<code>fusion_req_j3_obstacle.obstacle_header.cipv_ttc</code> at "
+                        "t<sub>0</sub> when valid and 0–50 s; else target distance ÷ closing "
+                        "speed (the source column says which)"),
+                ("Target distance, min gap", "<code>sm_req_emergency_target.kinematic."
+                                             "frenet_dist_front_to_near_x</code> at t<sub>0</sub> "
+                                             "and its minimum in the 3 s after the window"),
+                ("Camera lag", "Pack camera AEB/FCW flag start − MF4 decision (nearest flag "
+                               "within 5 s). Positive = the camera flag came later."),
+                ("Pack accel lag", "Run level: shift (−0.8…+0.8 s) that best correlates "
+                                   "pack and MF4 acceleration; shown only when r &gt; 0.4"),
+            ]),
+            ("p", "<b>Verdict.</b> An AEB passes when every known check passes:"),
+            ("bullets", [
+                "<b>Warning before brake</b>: an FCW preceded the AEB (lead ≥ 0).",
+                "<b>Collision avoided</b>: min gap &gt; <i>Min gap</i> (default 0 m). "
+                "Without a target distance in the MF4 the pack stop distance is used.",
+                "Optional, off until you set a value: <b>Min FCW lead</b> (e.g. 0.6 s) and "
+                "<b>Max brake delay</b> (e.g. 1.0 s) — use your project's requirement.",
+                "A check with no data is <i>unknown</i>, never a pass; with no known "
+                "check the verdict is n/a. Runs without an AEB window show <b>no AEB</b>.",
             ]),
             ("p", "The chart under the table shows speed, acceleration and the AEB "
                   "request around the selected event, with the decision, FCW and brake "
-                  "onset marked."),
-            ("tip", "Verdict = warning before brake and collision avoided. Tick <b>Min FCW "
-                    "lead</b> or <b>Max brake delay</b> to add the timing limits of your project."),
-            ("note", "Measured on the reference runs: CAN output 0 ms after the decision, "
-                     "brake onset 0.85-1.15 s, camera flags 0.5-1.0 s after the MF4 "
-                     "decision, pack acceleration 0.1-0.3 s behind the MF4."),
+                  "onset marked. Read it left to right: FCW → decision → CAN → "
+                  "acceleration crosses −1 m/s² → peak decel → stop."),
+            ("note", "Reference runs (CCRS/CCRM, 13–40 km/h): FCW lead 0.35–0.9 s, CAN "
+                     "0 ms, brake onset 0.85–1.15 s, peak decel −3.5 to −5.3 m/s², TTC "
+                     "1.1–2.0 s, min gap 4.7–8.4 m, camera flags 0.54–0.97 s after the "
+                     "MF4 decision. Values far outside these ranges deserve a look at "
+                     "the chart before they go into a report."),
+            ("warn", "Brake delay is measured on the vehicle's acceleration, so it "
+                     "includes the actuator and the vehicle response, not only the "
+                     "software. Compare runs of the same vehicle and load only. The "
+                     "criteria are review aids, not a certification procedure (Euro NCAP "
+                     "or UN R152 have their own test and scoring rules)."),
         ],
     },
     {
         "id": "lanes",
         "title": "Lanes & LDW review",
-        "lead": "Distance to the line, warnings and crossings.",
+        "lead": "Distance to the line, warnings, crossings and lane quality.",
         "blocks": [
-            ("bullets", [
-                "The chart shows the distance from each side of the ego to the left and "
-                "right line (MF4 LDW lane model) with LDW windows shaded and crossings "
-                "marked. Click to seek.",
-                "<b>LDW events</b>: side, distance and lateral speed at the warning, time "
-                "to line crossing, the actual crossing and the warning lead.",
-                "<b>Crossings without LDW</b>: the line was crossed (more than 10 cm for at "
-                "least 0.3 s) with no warning: a lane change or a missed warning to review.",
-                "Lane quality: pack lane confidence and how well the pack and MF4 lines agree.",
+            ("p", "<b>Distance to line.</b> The MF4 LDW lane model gives each line's "
+                  "lateral offset at the vehicle, c0 "
+                  "(<code>sm_req_ldw_lane_model.left/right_boundary.poly_line.c0</code>, "
+                  "fallback <code>fusion_req_j3_lane.lka_*_lane_b.lane_model_c0</code>). "
+                  "Distance = |c0| − ego half width. Positive = inside the lane, "
+                  "negative = the side of the vehicle is over the line."),
+            ("table", [
+                ("Side", "The line closest to the vehicle when the LDW window starts"),
+                ("DLC", "Distance to that line at the warning, m"),
+                ("Lateral speed", "Change of the distance over the 0.5 s before the warning; "
+                                  "positive = drifting towards the line"),
+                ("TLC", "Time to line crossing = DLC ÷ lateral speed (when drifting &gt; 0.02 m/s)"),
+                ("Crossing, warning lead", "First sample with distance &lt; 0 after the warning; "
+                                           "lead = crossing − warning (must be ≥ the min LDW lead, 0 s)"),
+                ("Trigger value", "<code>ldw_trigger_side</code> enum at the warning"),
+                ("Lane confidence", "MF4 boundary confidence (0–100) at the warning"),
             ]),
-            ("tip", "Set <b>Ego half width</b> to the half width of the vehicle so the "
-                    "distance is measured from its side, not its centre."),
-            ("note", "Samples where the MF4 lane confidence is below 50 (lane lost) are "
-                     "ignored, so a lost lane is never reported as a crossing."),
+            ("p", "<b>Crossings without LDW</b> are moments the line was crossed with no "
+                  "warning. To count, the side must be more than the crossing margin "
+                  "(10 cm) over the line for at least the crossing time (0.3 s), "
+                  "coming from a valid inside sample, and no LDW window may be within 2 s. "
+                  "Each one is either a deliberate lane change (indicator on, LDW "
+                  "suppressed) or a missed warning — open the frame and decide."),
+            ("table", [
+                ("Ego half width", "0.95 m, set in the panel: half of the vehicle width (mirrors excluded)"),
+                ("Min lane confidence", "50: samples below it are treated as lane lost"),
+                ("Crossing margin / time", "0.10 m / 0.30 s: no flicker on the line"),
+                ("Min LDW lead", "0 s: the warning must come before the crossing"),
+                ("Changing them", "Fixed in the window; scripts and agents pass "
+                                  "<code>criteria</code> to the lane review"),
+            ]),
+            ("p", "<b>Lane quality.</b> Median pack lane confidence per side, and pack vs "
+                  "MF4 agreement: the pack line offset at x ≈ 0 compared with |c0| "
+                  "(median and 90th percentile, frames within 1.5 m only). A low match "
+                  "rate usually means the pack reports a different line (e.g. a road "
+                  "edge 7 m away) on that side, not a calibration error."),
+            ("note", "A lost lane reports confidence 0 and c0 collapsing to 0 m. The "
+                     "nearest confidence sample (not an interpolated one) decides "
+                     "validity, so a lost lane is never reported as a crossing."),
+            ("tip", "Set <b>Ego half width</b> for your vehicle first: 10 cm too small "
+                    "makes every LDW look 10 cm earlier and can hide crossings."),
         ],
     },
     {
@@ -226,6 +365,19 @@ SECTIONS: list[dict] = [
                 "<b>Cameras side by side</b> shows both runs at the same time relative to "
                 "their AEB decision; move the slider to step through the event.",
             ]),
+            ("p", "Each run is synchronised on its own and summarised with the same "
+                  "metrics as the batch dashboard: verdict, sync quality, speed and TTC "
+                  "at AEB, FCW lead, brake delay, peak decel, min gap, camera lag, LDW "
+                  "count and crossings. B − A is shown for numbers; a positive brake "
+                  "delay difference means B brakes later."),
+            ("bullets", [
+                "Compare like with like: same scenario, target speed, load and vehicle. "
+                "A 2-ton load alone changes peak decel and stopping distance.",
+                "Differences below the measurement resolution are noise: about 50 ms "
+                "for MF4 timing, one frame (40 ms) for camera lag, 0.4 km/h for speed.",
+                "Check both sync chips first: a fair/poor sync on one run shifts every "
+                "pack-based value of that run.",
+            ]),
             ("tip", "MF4 &amp; Sync → Compare still offers the detailed pack, MF4 and code comparisons."),
         ],
     },
@@ -239,13 +391,22 @@ SECTIONS: list[dict] = [
                 "and MF4 is listed; tick the ones you want (<b>Add files…</b> adds files "
                 "from anywhere). A pack is paired with the ticked MF4 in its folder.",
                 "<b>Run dashboard</b>: one KPI row per run, with pass / fail / no AEB / "
-                "files that do not match.",
+                "files do not match / error.",
                 "<b>Extract events</b>: choose AEB, FCW, LDW, camera-only flags, MF4 "
                 "truth on the pictures and ±1 s frames.",
                 "The results window opens: a picture, the frame and every value of each "
                 "event. Double-click a row to open that recording at that frame.",
                 "<b>Open results page</b> shows the same in your browser; "
                 "<b>Open CSV</b> gives the table.",
+            ]),
+            ("table", [
+                ("Pairing", "One pack + one MF4 in a folder = a pair. Several packs or MF4s "
+                            "in one folder: tick the ones that belong together."),
+                ("Each row", "Synchronised independently, then the same KPIs as the "
+                             "Analysis panel (first AEB of the run) and the lane review"),
+                ("files do not match", "The sync found different runs; no KPIs are computed"),
+                ("error", "The file could not be read; the message is in the row"),
+                ("Export", "CSV (one row per run) and an HTML page with the criteria used"),
             ]),
             ("table", [
                 ("images/*.png", "The event frame with boxes, lanes, MF4 truth and a header"),
@@ -257,7 +418,42 @@ SECTIONS: list[dict] = [
             ("tip", "Each picture shows the first frame at or after the event start, so "
                     "the event is already active in it. Events outside the pack are "
                     "listed in the CSV without a picture."),
-            ("note", "All 10 reference runs take about 20 seconds."),
+            ("tip", "Agents and scripts can run the same: <code>analysis.batch</code> and "
+                    "<code>analysis.extract</code> (see Agent access), then read "
+                    "<code>events.csv</code>."),
+            ("note", "All 10 reference runs take about 20 seconds. Results on them: 9 "
+                     "pairs synchronised good, 1 folder correctly reported as files that "
+                     "do not match (see <i>When pack and MF4 do not match</i>)."),
+        ],
+    },
+    {
+        "id": "pitfalls",
+        "title": "Analysis pitfalls",
+        "lead": "Checks before a number goes into a report.",
+        "blocks": [
+            ("table", [
+                ("Sync not green", "Every pack-based value (frames, camera lag, pictures) "
+                                   "depends on it. Fix or confirm the offset first."),
+                ("Empty FCW lead", "No FCW in the 6 s before the AEB: a real finding, or "
+                                   "the FCW signal is missing from the MF4 (check Signals)."),
+                ("Very short brake delay", "Driver braking before the AEB, or acceleration "
+                                           "already below −1 m/s² — look at the chart."),
+                ("TTC from distance", "When cipv_ttc is invalid, distance ÷ closing speed "
+                                      "is used; it assumes constant speeds."),
+                ("Min gap from pack", "Without an MF4 target distance the pack stop "
+                                      "distance stands in; it is a camera estimate."),
+                ("Many crossings", "Usually lane changes or a wrong ego half width, not "
+                                   "missed warnings."),
+                ("Camera lag ≈ 1 s", "Expected: pack flags follow the MF4 decision by "
+                                     "0.5–1.0 s; they are a display state, not the decision."),
+            ]),
+            ("steps", [
+                "Sync chip green; residual well below 1 km/h.",
+                "Open the event chart: FCW → decision → brake onset in that order.",
+                "Look at the event frame: the target in the boxes is the one that "
+                "triggered (MF4 truth helps).",
+                "Write the criteria next to the result (the HTML export does it).",
+            ]),
         ],
     },
     {
@@ -354,7 +550,8 @@ SECTIONS: list[dict] = [
         "lead": "Common situations and what to do.",
         "blocks": [
             ("table", [
-                ("Sync chip is red", "The MF4 belongs to another run — load the matching file"),
+                ("Sync chip is red", "The MF4 belongs to another run — load the matching file "
+                                     "(see When pack and MF4 do not match)"),
                 ("Sync chip is amber", "Check the event table; adjust in the sync controls if needed"),
                 ("No MF4 groups in Save data", "Load an MF4 first; they are disabled without one"),
                 ("Agent cannot connect remotely", "Enable network access, use the token, allow the firewall"),
