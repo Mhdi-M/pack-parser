@@ -11,8 +11,7 @@ venv/
 .coverage
 htmlcov/
 
-# packaged builds: only the current root executable is committed, through
-# Git LFS (see .gitattributes), so a rebuild never grows the git history
+# packaged builds: only the current root executable is committed
 *.exe
 !/Pack Parser.exe
 *.spec.bak

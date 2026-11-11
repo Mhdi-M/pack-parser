@@ -248,10 +248,8 @@ MF4-authoritative event windows, corrected 3D view and private agent key from
 ### Use a clone without Python
 
 Every clone contains the current one-file Windows build at the repository root:
-double-click **`Pack Parser.exe`**. It is stored with **Git LFS** (~113 MB), so a
-new build replaces the file without growing the git history; Git for Windows
-includes LFS, and `git lfs pull` fetches it if a clone shows a small pointer file
-instead. To build it yourself run
+double-click **`Pack Parser.exe`** (~118 MB, an ordinary file in git). To build
+it yourself run
 `py -3.12 -m PyInstaller --noconfirm pack-parser.spec` (see
 [Build the double-click app](#build-the-double-click-app)). It needs no Python,
 no `pip` and no network connection; the recovered schema and the MF4 reader are
